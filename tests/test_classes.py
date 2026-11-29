@@ -1,6 +1,4 @@
 """Default classes (classes.py): parsing, chains, fields, presets, limits, events."""
-from pathlib import Path
-
 import pytest
 import voluptuous as vol
 
@@ -10,7 +8,7 @@ from custom_components.gungors.classes import (
     Instance, Resolver, matches, parse_config, parse_time_expr,
 )
 
-TEXT = (Path(__file__).parent / "fixtures" / "classes.yaml").read_text()
+from custom_components.gungors.defaults import BUILTIN_TEXT as TEXT
 
 
 @pytest.fixture

@@ -84,7 +84,13 @@ import voluptuous as vol
 
 from homeassistant.components.climate import HVACMode
 from homeassistant.components.cover import CoverState
-from homeassistant.const import ATTR_AREA_ID, ATTR_ENTITY_ID, STATE_ON, STATE_UNAVAILABLE
+from homeassistant.const import (
+    ATTR_AREA_ID,
+    ATTR_ENTITY_ID,
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+)
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import (
     area_registry as ar,
@@ -97,7 +103,6 @@ from homeassistant.util import color as color_util
 
 from ..const import DOMAIN
 from ..core import CLAIMS, ENTITIES, SOURCE_PHYSICAL, SOURCE_REMOTE, Feature, Request, register
-from ..defaults import async_get_defaults
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -463,6 +468,11 @@ class Buttons(_ButtonBase):
                 await self._btn_action(args)
                 return
             target = self._btn_target(args.get("target"))
+            # The default class's event for the gesture; the old function when it has none.
+            if function in ("light", "climate", "cover") and not args.get(gesture) and (
+                await self._btn_event(function, gesture, target)
+            ):
+                return
             if function == "light":
                 await self._btn_light(gesture, args, target)
             elif function == "climate":
@@ -474,6 +484,63 @@ class Buttons(_ButtonBase):
         except Exception:  # noqa: BLE001  (a press must never break the wrapper)
             _LOGGER.exception("%s: %s failed", self.entity_id, slot)
 
+    # --- class events --------------------------------------------------------------
+
+    async def _btn_event(self, domain: str, gesture: str, target: dict[str, Any]) -> bool:
+        """The gesture as an event of the targets' default class (defaults.py).
+
+        One decision for the whole target (the first lit entity's, else the first's):
+        a list toggles or cycles from it. False when the class does not define the
+        event, so the button's old function runs.
+        """
+        entities = self._btn_entities(target, domain)
+        if domain == "cover":
+            entities = self._btn_expand(entities)
+        handled = [(e, ent) for e in entities if (ent := _gungors(self.hass, e)) is not None
+                   and hasattr(ent, "gw_event_choice")]
+        if not handled:
+            return False
+        event = f"on_{gesture}"
+        lit = [p for p in handled if self.hass.states.get(p[0]).state not in (STATE_OFF, "closed")]
+        lead = (lit or handled)[0][1]
+        preset = lead.gw_event_choice(event)
+        if preset is None:
+            return False
+        if domain == "cover" and gesture == "single":
+            moving = [e for e in entities if self.hass.states.get(e).state in (
+                CoverState.OPENING, CoverState.CLOSING)]
+            if moving:
+                # A press while a cover moves stops it (as the wall buttons always did).
+                for entity_id in moving:
+                    await self._btn_send(
+                        entity_id, {"stop": True}, ("cover", "stop_cover"), {}, physical=True
+                    )
+                return True
+        warn = False
+        for entity_id, entity in handled:
+            data = entity.gw_preset_data(preset)
+            if not data:
+                continue
+            if domain == "light":
+                adjusted = await self._btn_set(entity_id, data, preset)
+                warn |= adjusted and preset != "on"
+            elif domain == "climate":
+                heats = data.get("hvac_mode") == HVACMode.HEAT
+                warn |= await self._btn_send(
+                    entity_id, data, ("climate", "turn_on" if heats else "turn_off"), {},
+                    preset=preset,
+                )
+            else:
+                warn |= await self._btn_send(entity_id, data, ("cover", "set_cover_position"),
+                                             {}, physical=True, preset=preset)
+        _LOGGER.debug("%s: %s %s -> %s", self.entity_id, domain, event, preset)
+        if warn:
+            await self._btn_warn(target)
+        elif domain == "climate":
+            await self._btn_blink(self._btn_entities(target, "light"),
+                                  BLUE if preset == "off" else GREEN, FEEDBACK_TOGGLE)
+        return True
+
     # --- light -------------------------------------------------------------------
 
     def _btn_presets(self, entity_id: str) -> dict[str, dict[str, Any]]:
@@ -482,7 +549,7 @@ class Buttons(_ButtonBase):
         presets = getattr(entity, "gw_presets", None)
         if presets is not None:
             return presets()
-        return async_get_defaults(self.hass).resolve(entity_id)
+        return {}  # not a gungors entity: no presets
 
     def _btn_preset_data(self, entity_id: str, name: str) -> dict[str, Any]:
         """The request that applies preset `name` to an entity now."""

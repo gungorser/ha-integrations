@@ -46,7 +46,8 @@ async def _entry(hass: HomeAssistant, options: dict) -> MockConfigEntry:
 
 
 def dim(hass: HomeAssistant) -> float:
-    return async_get_defaults(hass).resolve("light.x")["dim"]["brightness"]
+    manager = async_get_defaults(hass)
+    return manager.values(manager.fixed()[-1], "light", "dim")["brightness"]
 
 
 async def test_yaml_is_imported_into_an_entry(hass: HomeAssistant) -> None:
@@ -62,11 +63,10 @@ async def test_yaml_is_imported_into_an_entry(hass: HomeAssistant) -> None:
     entries = hass.config_entries.async_entries(DOMAIN)
     assert len(entries) == 1
     options = entries[0].options
-    # The older presets are kept (a rollback) and turned into the chain.
+    # The older presets are kept (a rollback); the built-in classes apply.
     assert options["presets"]["light"]["dim"] == {"brightness_pct": 20}
-    assert "name: gece" in options["defaults"]
-    assert dim(hass) == 20.0
-    assert async_get_defaults(hass).resolve("light.x")["night"] == {"color": (255, 0, 0)}
+    assert options["defaults"] == BUILTIN_TEXT
+    assert dim(hass) == 50.0
     assert options["immich"]["users"] == {"sercan": "k1", "melike": "k2"}
     assert options["immich"]["partou"]["password"] == "pw"
     assert options["immich"]["partou"]["after"] == "18:00"
@@ -82,9 +82,9 @@ async def test_entry_wins_and_yaml_gets_a_repair(hass: HomeAssistant) -> None:
     config = {DOMAIN: {"presets": {"light": {"dim": {"brightness_pct": 20}}}}}
     assert await async_setup_component(hass, DOMAIN, config)
     await hass.async_block_till_done()
-    # The entry's older presets became its chain once.
-    assert dim(hass) == 30.0
-    assert "brightness_pct: 30" in entry.options["defaults"]
+    # An entry without classes gets the built-in ones.
+    assert dim(hass) == 50.0
+    assert entry.options["defaults"] == BUILTIN_TEXT
     assert entry.options["presets"] == {"light": {"dim": {"brightness_pct": 30}}}
     assert ir.async_get(hass).async_get_issue(DOMAIN, "yaml_ignored") is not None
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
@@ -124,17 +124,17 @@ async def test_defaults_form_checks_and_applies(hass: HomeAssistant) -> None:
     shown = voluptuous_serialize.convert(result["data_schema"], custom_serializer=cv.custom_serializer)
     assert shown[0]["name"] == "defaults"
     for bad in (
-        "- name: global\n  light:\n    dim: {rgb_color: red}\n",  # dim is brightness only
-        "- name: x\n  parent: nowhere\n",
-        "- name: x\n  when: [{condition: nonsense}]\n",
-        "not: a list",
+        "classes:\n  global:\n    defaults: {light: {dim: {volume: 3}}}\n",
+        "classes:\n  x:\n    base: nowhere\n",
+        "classes:\n  x:\n    events: {on_exit: {light: 'off'}}\n",
+        "- name: global\n",  # the older chain
     ):
         result = await hass.config_entries.options.async_configure(
             result["flow_id"], {"defaults": bad}
         )
         assert result["type"] is FlowResultType.FORM, bad
         assert result["errors"] == {"base": "invalid"}
-    text = "- name: global\n  light:\n    dim: {brightness_pct: 25}\n"
+    text = "classes:\n  global:\n    ui: fixed\n    defaults: {light: {dim: {brightness_pct: 25}}}\n"
     result = await hass.config_entries.options.async_configure(result["flow_id"], {"defaults": text})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()

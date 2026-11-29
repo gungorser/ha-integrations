@@ -1,3 +1,6 @@
+# The built-in default classes (gungors Configure > Varsayılanlar starts from these).
+# on / off are built in for every domain (light on: the remembered state; climate on:
+# heating at the remembered temperature; cover on: open, off: closed), never defined.
 fields:
   wakeup_time:        {default: "07:00", selector: {time: {}}}
   kaan_sleep_time:    {default: "19:30", selector: {time: {}}}

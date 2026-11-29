@@ -228,17 +228,22 @@ async def test_one_button_model(hass: HomeAssistant, calls) -> None:
 
 
 async def test_light_single(hass: HomeAssistant, calls) -> None:
+    """global on_single [on, off]: toggles; on is the remembered state."""
     await setup_all(hass)
     await setup_button(hass, {"buttons": {1: "light"}})
+    lamp(hass, True, 200, rgb=(255, 255, 255))
+    await hass.async_block_till_done()
     await press(hass, "1_single")  # on -> off
     assert lamp_calls(calls, "turn_off")
-    await press(hass, "1_single")  # off -> default (white, 100 %)
+    lamp(hass, False)
+    await hass.async_block_till_done()
+    await press(hass, "1_single")  # off -> on, as it was
     data = lamp_calls(calls, "turn_on")[-1]
-    assert data["brightness"] == 255
+    assert data["brightness"] == 200
     assert tuple(data["rgb_color"]) == (255, 255, 255)
 
-
 async def test_light_double_toggles_brightness(hass: HomeAssistant, calls) -> None:
+    """global on_double [off, dim]: a lit light goes to dim, at dim off, off to dim."""
     await setup_all(hass)
     await setup_button(hass, {"buttons": {1: "light"}})
     lamp(hass, True, 200, rgb=(255, 0, 0))
@@ -246,49 +251,48 @@ async def test_light_double_toggles_brightness(hass: HomeAssistant, calls) -> No
     calls.clear()
     await press(hass, "1_double")  # -> dim, colour kept
     data = lamp_calls(calls, "turn_on")[-1]
-    assert data["brightness"] == round(10 * 255 / 100)
+    assert data["brightness"] == 128
     assert tuple(data["rgb_color"]) == (255, 0, 0)
-    lamp(hass, True, round(10 * 255 / 100), rgb=(255, 0, 0))
+    lamp(hass, True, 128, rgb=(255, 0, 0))
     await hass.async_block_till_done()
-    await press(hass, "1_double")  # at dim -> default brightness
-    assert lamp_calls(calls, "turn_on")[-1]["brightness"] == 255
-    # All off: on at dim in the remembered colour.
+    await press(hass, "1_double")  # at dim -> off
+    assert lamp_calls(calls, "turn_off")
     lamp(hass, False)
     await hass.async_block_till_done()
-    await press(hass, "1_double")
+    await press(hass, "1_double")  # off -> dim in the remembered colour
     data = lamp_calls(calls, "turn_on")[-1]
-    assert data["brightness"] == round(10 * 255 / 100)
+    assert data["brightness"] == 128
     assert tuple(data["rgb_color"]) == (255, 0, 0)
 
-
 async def test_light_hold_toggles_colour(hass: HomeAssistant, calls) -> None:
+    """global on_hold [warm, white]: cycles the colour, the brightness stays."""
     await setup_all(hass)
     await setup_button(hass, {"buttons": {1: "light"}})
     lamp(hass, True, 100, rgb=(255, 255, 255))
     await hass.async_block_till_done()
     calls.clear()
-    await press(hass, "1_hold")  # -> night, brightness kept
+    await press(hass, "1_hold")  # -> warm
     data = lamp_calls(calls, "turn_on")[-1]
-    assert tuple(data["rgb_color"]) == (255, 0, 0)
+    assert data["color_temp_kelvin"] == 2200 and "rgb_color" not in data
     assert data["brightness"] == 100
-    lamp(hass, True, 100, rgb=(255, 0, 0))
-    await hass.async_block_till_done()
-    await press(hass, "1_hold")
-    assert tuple(lamp_calls(calls, "turn_on")[-1]["rgb_color"]) == (255, 255, 255)
+    await press(hass, "1_hold")  # warm -> white
+    data = lamp_calls(calls, "turn_on")[-1]
+    assert tuple(data["rgb_color"]) == (255, 255, 255)
     lamp(hass, False)
     await hass.async_block_till_done()
     calls.clear()
-    await press(hass, "1_hold")  # all off: on in night at the remembered brightness
+    await press(hass, "1_hold")  # off: on in the next one at the remembered brightness
     data = lamp_calls(calls, "turn_on")[-1]
-    assert tuple(data["rgb_color"]) == (255, 0, 0)
+    assert data["color_temp_kelvin"] == 2200
     assert data["brightness"] == 100
 
-
 async def test_presets_from_yaml_and_args(hass: HomeAssistant, calls) -> None:
+    """Classes from YAML; a button's own preset name runs its old function."""
     assert await async_setup_component(
         hass, "gungors",
-        {"gungors": {"defaults": "- name: global\n  light:\n    dim: {brightness_pct: 20}\n"
-                                 "    night: {rgb_color: [255, 180, 100]}\n"}},
+        {"gungors": {"defaults": "classes:\n  global:\n    ui: fixed\n    defaults:\n"
+                                 "      light: {dim: {brightness_pct: 20}}\n"
+                                 "    events: {on_double: {light: [dim, 'off']}}\n"}},
     )
     await setup_all(hass)
     await setup_button(hass, {"buttons": {1: {"light": {"hold": "dim"}}}})
@@ -301,7 +305,6 @@ async def test_presets_from_yaml_and_args(hass: HomeAssistant, calls) -> None:
     await hass.async_block_till_done()
     await press(hass, "1_hold")  # named dim
     assert lamp_calls(calls, "turn_on")[-1]["brightness"] == round(20 * 255 / 100)
-
 
 async def test_rule_limit_warns(hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory) -> None:
     await setup_all(hass)
@@ -500,22 +503,8 @@ async def test_blink_during_blink_restores_first(hass: HomeAssistant, calls, mon
 # --- presets as program defaults -----------------------------------------------------
 
 
-async def test_older_presets_become_the_chain(hass: HomeAssistant, calls) -> None:
-    assert await async_setup_component(
-        hass, "gungors",
-        {"gungors": {"presets": {"light": {"default": {"state": "off", "rgb_color": [255, 200, 150]}}}}},
-    )
-    await setup_all(hass)
-    await setup_button(hass, {"buttons": {1: "light"}})
-    assert "255, 200, 150" in hass.states.get("calendar.program").attributes["defaults"]
-    lamp(hass, False)
-    await hass.async_block_till_done()
-    await press(hass, "1_single")
-    assert tuple(lamp_calls(calls, "turn_on")[-1]["rgb_color"]) == (255, 200, 150)
-
-
 async def test_light_hold_back_with_a_white_only_light(hass: HomeAssistant, calls) -> None:
-    """A brightness-only light in the target does not keep the colour from going back."""
+    """One decision for the target: a brightness-only light does not change it."""
     plain = "light.salon_plain"
     await setup_all(hass)
     await setup_button(hass, {"buttons": {1: "light"}}, target={"entity_id": [LIGHT, plain]})
@@ -524,13 +513,10 @@ async def test_light_hold_back_with_a_white_only_light(hass: HomeAssistant, call
                                         "color_mode": "brightness", "brightness": 100})
     await hass.async_block_till_done()
     calls.clear()
-    await press(hass, "1_hold")  # -> night
-    assert tuple(lamp_calls(calls, "turn_on")[-1]["rgb_color"]) == (255, 0, 0)
-    lamp(hass, True, 100, rgb=(255, 0, 0))
-    await hass.async_block_till_done()
-    await press(hass, "1_hold")  # the colour light is at night -> back
+    await press(hass, "1_hold")  # -> warm
+    assert lamp_calls(calls, "turn_on")[-1]["color_temp_kelvin"] == 2200
+    await press(hass, "1_hold")  # -> white
     assert tuple(lamp_calls(calls, "turn_on")[-1]["rgb_color"]) == (255, 255, 255)
-
 
 async def test_program_name_ignores_accents(hass: HomeAssistant, calls) -> None:
     """`Kaan gündüz uyku` on the button starts the stored `kaan gunduz uyku`."""
