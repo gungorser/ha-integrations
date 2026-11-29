@@ -374,12 +374,35 @@ class ProgramManager:
             raise HomeAssistantError(f"Program entry not saved: {err}") from err
         uid = touched.uid if isinstance(touched, Event) else touched
         if uid is not None:
+            self._sync_instance(candidate, uid)
             self.check(candidate, uid)
         self.calendar = candidate
         self.pinned &= {e.uid for e in candidate.events} | set(self.timeless)
         await self._async_save()
         self._changed()
         await self.async_refresh()
+
+    @staticmethod
+    def _sync_instance(calendar: Calendar, uid: str) -> None:
+        """Entries of a class program with the same name are one instance with several
+        timings: an edit of one gives the others its class, target and fields (each
+        keeps its own times and sun-relative start / end)."""
+        event = next((e for e in calendar.events if e.uid == uid), None)
+        if event is None:
+            return
+        program, _ = parse_instance(event)
+        if program is None or program.klass is None or program.timeless is not None:
+            return
+        key = name_key(event.summary or "")
+        for other in calendar.events:
+            if other.uid == uid or name_key(other.summary or "") != key:
+                continue
+            theirs, _ = parse_instance(other)
+            if theirs is None or theirs.klass is None or theirs.timeless is not None:
+                continue
+            synced = replace(theirs, klass=program.klass, target=program.target, fields=program.fields)
+            if synced != theirs:
+                other.description = dump_program(synced)
 
     async def _async_save(self) -> None:
         data: dict[str, Any] = {
@@ -966,6 +989,9 @@ class ProgramManager:
                     "start": i.start.isoformat(),
                     "end": i.end.isoformat(),
                     "rules": rules,
+                    # one layer per instance: same-name entries of a class are its timings
+                    **({"layer": f"program:{name_key(i.summary)}"}
+                       if i.program is not None and i.program.klass else {}),
                     **({"instance": ClassInstance(
                         i.summary, i.program.klass, i.program.target, dict(i.program.fields)
                     )} if i.program is not None and i.program.klass else {}),

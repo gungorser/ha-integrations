@@ -149,3 +149,28 @@ async def test_request_to_a_moving_cover_stops_it(hass: HomeAssistant, calls) ->
     await hass.async_block_till_done()
     assert calls.of("cover", "stop_cover", BLIND)
     assert not calls.of("cover", "set_cover_position", BLIND)
+
+
+async def test_same_name_entries_are_one_instance(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """Class entries with the same name are timings of one instance: an edit of one
+    gives the others its fields, and back-to-back timings are one layer (no new entry)."""
+    from custom_components.gungors.program import async_get_manager
+
+    await setup_all(hass)
+    await add_entry(hass, "Yatak", bedroom(heat="cozy"), timedelta(minutes=1), timedelta(hours=2))
+    await add_entry(hass, "yatak", bedroom(heat="warm"), timedelta(hours=1), timedelta(hours=4))
+    descriptions = [parse_program(e.description) for e in async_get_manager(hass).calendar.events]
+    assert [dict(p.fields) for p in descriptions] == [{"heat": "warm"}, {"heat": "warm"}]
+    await tick(hass, freezer, timedelta(minutes=1, seconds=2))
+    assert hass.states.get(LIGHT).attributes["layer"] == "program:yatak"
+    assert hass.states.get(TRV).attributes["temperature"] == 23
+    # A hand change stays when the first timing ends and the second goes on.
+    await hass.services.async_call(
+        "climate", "set_temperature", {"entity_id": THERMOSTAT, "temperature": 24}, blocking=True
+    )
+    await hass.async_block_till_done()
+    await tick(hass, freezer, timedelta(hours=2))
+    assert hass.states.get(LIGHT).attributes["layer"] == "program:yatak"
+    assert hass.states.get(TRV).attributes["temperature"] == 24
