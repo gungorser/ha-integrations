@@ -30,7 +30,7 @@ entry that breaks a rule is not created and the log says why.
 
 | Feature | Domains | Value | What it does |
 |---|---|---|---|
-| `program` | all | - or `{<attr>: <default>, preheat: {rate, max}}` | Follows the active entries of `calendar.program` (below); put it first. The value overrides the calendar's defaults for this entity; `preheat` (climate) reaches a coming program's set temperature by its start (below) |
+| `program` | all | - or `{preheat: {rate, max}}` | The presets of the default chain (below), clamped by the active entries of `calendar.program`; keeps the selected preset; put it first. `preheat` (climate) reaches a coming program's temperature `min` by its start (below) |
 | `link` | all | entity id, or a list (group) | The original the wrapper drives; the wrapper is unavailable while it is. With only `link` the wrapper is the original: it keeps no state of its own and changes only when the original reports; other features change the behaviour. Cover: a cover or an `input_number`/`number` 0-100 (a list: their average). Climate: a climate (mode and target are the thermostat's). Light: a light or a switch |
 | `direction` | cover | - or `{start_timeout, stop_silence}` | Movement tracking for blinds that only report positions (IKEA via Z2M) |
 | `travel_time` | cover | - or `{z2m_base_topic}` | Position estimation for curtain motors that report only at the end (Tuya via Z2M) |
@@ -54,7 +54,9 @@ Attributes other repositories read: cover `actual_position`, `pending_position`,
 `calibrated`, `position_source`, `open_time`, `close_time`; climate `hvac_action`,
 `physical_thermostat`, `control_output`, `heater_value`, `kp`, `ki`,
 `kd`, `pid_i`, `pid_mode`, `preheat`, `preheat_last` (with `program: {preheat: ...}`); every entity with `program`:
-`program` (its active programs: `uid`, `summary`, `start`, `end`, `rules`). A group wrapper has `entity_id`
+`program` (its active programs: `uid`, `summary`, `start`, `end`, `rules`), `preset` (the selected
+preset), `presets` (their values now, clamped), `program_suspended` (the end of a suspension, only
+while one runs). A group wrapper has `entity_id`
 (its members) so `expand()` works.
 
 Cover `toggle` is one tap, the same on every gungors cover: moving -> stop, closed -> open,
@@ -66,21 +68,19 @@ while closing stop the cover too (IKEA blinds do this themselves, Tuya motors ig
 Services: `gungors.set_pid_gain`, `gungors.set_pid_mode`,
 `gungors.clear_integral`, `gungors.blink` (lights: `rgb_color`, `count`; flashes the original
 and puts it back as it was; not a request, so no rule or `occupancy` sees it; a real request
-ends it), `gungors.reload` (reloads the YAML of all platforms and the presets; Python changes
-still need a restart).
+ends it), `gungors.reload` (reloads the YAML of all platforms; Python changes still need a
+restart).
 
 ## Configure (UI)
 
 Since 1.20.0 gungors has one config entry (Settings > Devices & services > Gungor
-Customizations, `config_flow.py`, logo in `brand/`). Configure (1.24.0) opens a menu Presets /
+Customizations, `config_flow.py`, logo in `brand/`). Configure opens a menu Varsayılanlar /
 Services; Services is a menu Immich / Budget Thuis. Forms use closed sections that their header
 opens and closes (Home Assistant does not nest sections, so the menus give the upper level).
 Each form saves on submit:
 
-- Presets: sections Light, Climate, Cover holding the five presets (light default/dim/night,
-  climate default, cover default) as prefixed fields (`dim_brightness_pct`); an empty field
-  is not applied. Light and climate take an optional `templates` mapping (attribute: template)
-  over the typed fields; the cover position is a template field (a number works too).
+- Varsayılanlar (2.0.0): the default chain (below) as YAML in one text box, checked on save
+  (an error names the link and the axis).
 - Services > Immich: sections general, users, people, trips, faceless photos, Partou. Users are a list (add /
   remove, name + API key; HA's list editor also edits it as YAML); a stored key shows empty and
   stays when left empty. People and the trip details are YAML fields. An empty address turns
@@ -92,35 +92,77 @@ Each form saves on submit:
   without it, copy the link (do not click) into the page that follows. Empty
   e-mail: off.
 
-Saving applies at once (no restart, no `gungors.reload`). The entry options keep the YAML
-shape (`{"presets": {...}, "immich": {...}}`). Wrappers, features and the program calendar stay
-in YAML.
+Saving applies at once (no restart, no `gungors.reload`). The entry options hold
+`{"defaults": "<the chain YAML>", "immich": {...}, ...}`. Wrappers, features and the program
+calendar stay in YAML.
 
-Migration: on the first start without an entry, `gungors: presets:` and `gungors: immich:` from
-YAML are imported into a new entry (secrets included). With an entry, these YAML keys are
-ignored (still accepted, so a restart never fails) and a Repairs warning asks to remove them.
+Migration: on the first start without an entry, `gungors: defaults:` (or the older `presets:`)
+and `gungors: immich:` from YAML are imported into a new entry (secrets included). With an
+entry, these YAML keys are ignored (still accepted, so a restart never fails) and a Repairs
+warning asks to remove them. gungors 2.0 turns the entry's older `presets` (Configure >
+Presetler) into the chain once: light `default` gives `on` its brightness and colour, `dim`
+and `night` stay, a cover sun template becomes `global` 100 plus `gece` 0; the `presets` key is
+kept so a rollback to 1.x still finds it.
 
-## Presets
+## Default chain and presets
 
-Named attribute sets per domain, shared by the program defaults and the pushbuttons
-(`presets.py`); set in the UI (Configure > Presetler), shown here in the stored shape:
+Pushbuttons have none of the UI's freedom: they act by named presets. Each domain has fixed
+presets; their values come from a chain of links (`defaults.py`; Configure > Varsayılanlar):
+
+| Domain | Preset | Axes | Built-in |
+|---|---|---|---|
+| light | `off` | state | off |
+| light | `on` | brightness, colour | white 100 % |
+| light | `dim` | brightness only | 10 % |
+| light | `night` | colour only | red |
+| climate | `off` | state (heat at a temperature too) | off |
+| climate | `heat` | temperature | 21 °C |
+| cover | `savecost` | position | 100 (`gece`: 0) |
 
 ```yaml
-gungors:
-  presets:
-    light:
-      default: {state: "off", rgb_color: [255, 255, 255], brightness_pct: 100}
-      dim: {brightness_pct: 10}
-      night: {rgb_color: [255, 0, 0]}
-    climate:
-      default: {state: "off"}
-    cover:
-      default: {current_position: "{{ 100 if is_state('sun.sun', 'above_horizon') else 0 }}"}
+- name: global                 # always the root, first
+  light:
+    on: {rgb_color: white, brightness_pct: 100}
+    dim: {brightness_pct: 10}
+    night: {rgb_color: red}
+  climate:
+    heat: {temperature: 21}
+  cover:
+    savecost: {current_position: 100}
+- name: gece                   # the built-in chain has this link too
+  when: [{condition: state, entity_id: sun.sun, state: below_horizon}]
+  cover:
+    savecost: {current_position: 0}
+- name: salon
+  target: {area_id: salon}      # area ids/names, entity ids; a list = or
+  light:
+    on: {rgb_color: yellow}
+- name: winter
+  when: [{condition: state, entity_id: input_boolean.winter, state: "on"}]
+  climate:
+    off: {state: heat, temperature: 5}
 ```
 
-Attribute names as in the program rules; a value may be a template. A preset sets only the
-attributes it lists. `default` is also the domain's program default (over the calendar's older
-`defaults:`). Presets missing from the YAML have the built-in values above.
+- A link sets only what it names; the rest comes from its parent: `parent:` (a link above it)
+  or else the active link before it. A link whose parent is not active sits on that one's
+  parent. `target` limits a link to areas or entities, `when` (Home Assistant conditions, all
+  must hold; checked on their entities' changes and every minute) switches it on and off.
+  Neither changes the order: later links override earlier ones along their chain. Two sibling
+  branches that set the same axis on one entity conflict: a warning in the log, the earlier
+  one wins. The result is worked out again every time, so a restart gives the same chain.
+- Axes (Home Assistant's names): light `brightness_pct`, `rgb_color` (a name or `[r, g, b]`),
+  `color_temp_kelvin`, `state`; climate `state` (`heat`/`off`), `temperature`; cover
+  `current_position`. `dim` carries only brightness, `night` only colour.
+- Programs (below) are links above the chain that only clamp its values.
+- Each entity with `program` keeps its selected preset (restored over a restart): a preset
+  request (a pushbutton, a rerun) selects it, turning on or off otherwise selects `on`/`heat`
+  or `off`, a UI change keeps it. Whenever the selected preset's values change (a link's
+  condition, a program's start, end or pause, a suspension's end) and when gungors starts,
+  the selected preset runs once again; nothing is sent when its values did not change. It
+  never locks. On the first start of 2.0 the selection is taken from the state and nothing
+  is sent.
+- A light remembers its brightness and colour while off: `on` sets both from the preset,
+  `dim` only the brightness and `night` only the colour of the remembered state.
 
 ## Pushbuttons
 
@@ -156,15 +198,18 @@ event:
   form still reads.
 - Slots are `<button>_<gesture>` (`single`, `double`, `hold`; a one-button model's are button
   1's). The `custom` feature (`{<slot>: {action, target, data}}`) takes any slot left free.
-- `light`: single off / on at `default`; double toggles the brightness between `dim` and
-  `default`; hold toggles the colour between `night` and `default` (args `single:`, `double:`,
-  `hold:` name other presets).
-- `climate`: toggles (one blink: green on, blue off). `program`: starts or stops the timeless
-  program (two blinks).
+- `light`: single `off` / `on`; double `dim` (at `dim` already: back to `on`'s brightness);
+  hold `night` (in `night` already: back to `on`'s colour). An off light turns on with its
+  remembered state plus the gesture's axis. The presets are each light's own (its chain,
+  clamped by its programs), so a press never breaks a program (args `single:`, `double:`,
+  `hold:` name another preset). Five single presses on, off, on, off, on, each within 3 s,
+  suspend a light's programs for a minute (sudo): it lights at the chain's own `on`.
+- `climate`: toggles `off` / `heat` (one blink: green on, blue off; red when a program keeps the
+  heating on). `program`: starts or stops the timeless program (two blinks).
 - `cover`: single open, double close (physical: through an open window), a press while it moves stops it; hold closes the whole
   floor with a backup scene, or restores it.
-- A request a program rule limits is applied as the rule allows and the lights blink twice in red
-  (not when a single press turns lights on: its preset may be limited, e.g. dimmer at night).
+- A press a program still changed (an `off` a brightness floor keeps on) blinks the lights twice
+  in red.
 - `relay: {1: switch.yemek_1}` (wall switches whose key LEDs are wired to relays without a load):
   the relay is on while the key's function is on (`light` a target light on, `climate` not off,
   `cover` not closed, `program` running, `custom` a target `on`). It is written only when it
@@ -178,16 +223,19 @@ Tests: `pip install pytest-homeassistant-custom-component`, then `pytest`.
 ## Programs
 
 `calendar.program` (`calendar: - platform: gungors`, see `calendar.py`) holds the programs.
-Each entry is a time window (it may repeat) whose description is the program, in YAML, the
-rules grouped by domain:
+Each entry is a time window (it may repeat) whose description is the program, in YAML: limits
+grouped by domain, then by axis (format 5, gungors 2.0):
 
 ```yaml
-target: [Salon, light.melike]
+target: {area_id: bebek}         # or [Salon, light.melike]: area ids/names, entity ids
 light:
-  state: "on"
-  brightness_pct: {min: 50, on_start: true, allow: 1}
+  brightness_pct: {max: 30}      # min and/or max; a fixed value is min = max
+  rgb_color: [red]               # a choice of colours (names or [r, g, b])
+  enforced_presets: [dim]        # optional: keep the light at these presets
 climate:
-  temperature: {max: 21}
+  temperature: {min: 23}
+cover:
+  current_position: {max: 15}
 ```
 
 - `target`: area ids or names and entity ids (entities with the `program` feature). Areas
@@ -199,55 +247,33 @@ climate:
   night); an occurrence whose sun start comes at or after its fixed end is left out. The
   entry's stored time then only marks the day; the calendar, conflicts and the card all use
   the real times.
-- `light`, `climate`, `cover`: one rule per attribute, a value (`eq`) or `{min, max}`, plus
-  the flags `on_start: true` and `allow: <minutes>` (`{eq: 21, on_start: true, allow: 30}`). Attributes, named as in Home Assistant:
-  light `state` (`"on"`/`"off"`), `brightness_pct`, `rgb_color` (`[r, g, b]` or a name),
-  `color_temp_kelvin`; climate `state` (the HVAC mode, `heat`/`off`), `temperature`; cover
-  `current_position`. `min`/`max` only for brightness_pct, temperature and current_position.
-  A rule only touches the targeted entities of its domain. (The older names `on`,
-  `brightness`, `color`, `color_temp`, `hvac_mode`, `position` and the older form with every
-  attribute under one `rules:` key are still read; saved entries were rewritten once with
-  the new names.)
-- Every rule keeps the device from leaving it; an off light or heating satisfies it (an
-  exact `state` rule aside). `on_start` also brings the device into the rule when the
-  program starts: a brightness, colour or colour temperature rule turns the light on, a
-  temperature rule turns the heating on, a one-sided limit moves to that limit. Only at the
-  start: turning the light or heating off afterwards is free. (The older `set: true` reads
-  as `on_start: true`; saved entries were rewritten once.)
-- `allow: <minutes>`: a user's request, a wall button or the device itself (a wall switch)
-  may go against the rule, on the second try. The first one is not applied and opens a
-  10 s initiate window: a user gets a popup naming the rule with a "Yine de uygula" button
-  (`gungors.program_allow`, target the entity), a wall button is refused silently (no warning
-  blink), a change at the device is brought back. The same kind of request
-  again within the 10 s (UI after UI, button after button, device after device; a UI request
-  never counts as a press's repeat or the other way round), or the popup's button, is
-  applied as given (the user gets a popup that it is temporary) and an allowance window opens: the allowing rules are lifted for that many
-  minutes (further changes are free, the window does not grow), then the device returns to
-  the state it had before, brought into the rules. Automations still follow the rule.
-  Several programs' rules on one attribute allow only when all do (the shortest time). The
-  window closes without a return when its rules end (end, pause) and is forgotten over a
-  restart. The entity attribute `program_allow` (`attributes`, `until`) shows an open
-  window.
-- An entry that two programs' rules can't both hold on an entity while they overlap is
-  refused with an error (also from Home Assistant's calendar dialog), as is an unreadable one.
-- While active: a user's request (dashboard, app, a script they run) that breaks a rule is
-  brought to the nearest allowed value and a browser_mod popup on their browsers says so. Automations, wall switches and dials, and the state at the start are brought to
-  the nearest allowed value without asking.
-- When an on_start rule ends the device returns to its defaults (calendar `defaults`,
-  overridable per entity with `- program: {<n>: <value>}`: light `state: "off"`,
-  `rgb_color: [255, 255, 255]`; climate `state: "off"`; cover `current_position:
-  "{{ 100 if is_state('sun.sun', 'above_horizon') else 0 }}"`, merged per domain with the
-  calendar's YAML `defaults:`, which are the only place to change them: edit the YAML, then
-  `gungors.reload`; the program card's defaults tab only shows them); other rules just lift.
-  A default may be a template: it is rendered when
-  applied and applied again whenever its result changes (the cover one at sunrise and
-  sunset), unless an on_start rule holds the attribute. Defaults never lock. (The older cover
-  `position: sun` reads as the sun template; entries saved before the set/let flag were
-  turned into on_start rules once.)
+- Axes: light `brightness_pct`, `rgb_color`, `color_temp_kelvin`; climate `temperature`;
+  cover `current_position`. A program sets no values: it clamps every preset of the chain
+  (`min` lifts `off`, `max` lowers `on`; a colour goes to the nearest of the list) and every
+  request. A light brightness `min` above 0 or any climate temperature `min` makes the device
+  impossible to turn off (`off` is then on / heating at the `min`). `enforced_presets` (light
+  `off`/`on`/`dim`/`night`, climate `off`/`heat`, cover `savecost`) keeps the domain at those
+  presets (`[dim, night]` both axes; `on` can't go with `dim` or `night`).
+- Older entries (format 4) are read and written again once: `eq` or a plain number -> min =
+  max, an exact colour -> a list of one, light `state: "off"` -> `enforced_presets: [off]`,
+  climate `state` -> `enforced_presets`, light `state: "on"`, `on_start`, `set` and `allow`
+  are dropped (logged). The store as it was stays in `.storage/gungors.program.format4`.
+- While active: a user's request (dashboard, app, a script they run) outside the limits is
+  brought to the nearest allowed value and a browser_mod popup on their browsers says so, with
+  "Yine de uygula" (`gungors.program_allow`, target the entity): that suspends the programs
+  for this entity for one minute and applies the request as given. Automations are clamped
+  silently; wall switches and dials are brought back. When a suspension ends the selected
+  preset runs again. Suspensions are forgotten over a restart.
+- An entry that two programs can't both hold on an entity while they overlap (limits that
+  don't meet, colour lists without a common colour, different enforced presets, `off`
+  enforced against a floor) is refused with an error (also from Home Assistant's calendar
+  dialog), as is an unreadable one.
+- The calendar's older `defaults:` option is ignored (a warning); its `defaults` attribute
+  shows the chain in use as text.
 
 - `gungors.pause_program` / `gungors.resume_program` (target `calendar.program`, field
-  `uid`): a paused running occurrence counts as ended (its on_start rules return the device to
-  its defaults) until it is resumed, which applies it again as at a start, or until it ends. The
+  `uid`): a paused running occurrence counts as ended (its limits lift, the selected presets
+  run again) until it is resumed, which applies it again as at a start, or until it ends. The
   calendar's `paused` attribute lists the paused entries' uids.
 - Timeless programs (`baby sleep`: no time of their own, started when needed) are kept by
   gungors, not in the calendar: `gungors.save_timeless_program` (`summary`, `description` as
@@ -268,13 +294,13 @@ climate:
   the run still resumes them): their occurrence stays paused until its own end, as if
   the user had paused it ("ended early for that day").
 - Preheat: a thermostat with `- program: {preheat: {rate: 1.5}}` (°C per hour; `max`
-  how early at most, 3 h when not given) is at a program's on_start temperature (`eq`, or the
-  `min` of a range) by the program's start. (target - room temperature) / rate before the
+  how early at most, 3 h when not given) is at a program's temperature `min` by the
+  program's start. (target - room temperature) / rate before the
   start the program's temperature rule applies as if it had started: requests are brought
   to it like any rule, and it goes before the temperature rules of programs running then.
   Once open the window stays open until the start (also over a restart); pausing the
   program (`gungors.pause_program` works on it then, the pause lasts until its end) or
-  deleting it closes it and the heating returns as at an on_start rule's end. Programs with
+  deleting it closes it and the heating returns as at a program's end. Programs with
   `climate: preheat: false` and timeless runs are not preheated for. The thermostat's
   `preheat` attribute is the plan (`target`, `at`, `start`, `rate`, `active`),
   `preheat_last` the latest outcome (`reached`, `late_min`); the calendar's `preheating`

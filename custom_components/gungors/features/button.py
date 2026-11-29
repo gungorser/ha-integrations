@@ -32,20 +32,23 @@ wrapper's, else the linked device's area. Each function uses its domain's
 entities of the target. Entities a gungors wrapper drives (the hidden
 originals) are never targeted. A custom function's `target` is its action's.
 
-`light` (presets.py: `default`, `dim`, `night`; a button may name others with
-`single:`, `double:`, `hold:`):
+`light` (the presets of each light, defaults.py: `off`, `on`, `dim`, `night`,
+clamped by its programs; `single:` / `double:` / `hold:` may name another preset):
 
-- single: a light of the target on -> all off; all off -> on with `default`.
-- double (brightness): the lit lights at `dim` -> back to `default`'s
-  brightness, otherwise to `dim`; the colour stays. All off -> on in `default`'s
-  colour at `dim`.
-- hold (colour): the lit lights in `night` -> back to `default`'s colour,
-  otherwise to `night`; the brightness stays. All off -> nothing.
-- In general a press toggles the lit lights between its preset and `default`, in
-  the attributes the preset carries.
+- single: a light of the target on -> all `off`; all off -> all `on`.
+- double (brightness): the lit lights at `dim` -> back to `on`'s brightness,
+  otherwise to `dim`; the colour stays. All off -> on at `dim` in their
+  remembered colour.
+- hold (colour): the lit lights in `night` -> back to `on`'s colour, otherwise to
+  `night`; the brightness stays. All off -> on in `night` at their remembered
+  brightness.
+- Each press selects its preset on the light (features/program.py), and five
+  single presses (on, off, on, off, on, 3 s apart at most) suspend a light's
+  programs for a minute (sudo).
 
-`climate`: toggle: one of the target on -> all off, all off -> all heat. The
-lights blink once: green on, blue off.
+`climate`: toggle: one of the target on -> all `off`, all off -> all `heat` (the
+presets). The lights blink once: green on, blue off; a red warning when a program
+keeps the heating on.
 
 `program` (a timeless program's name or uid, `duration:` optional): start the
 program, or stop its run. The lights blink twice: green started, blue stopped.
@@ -94,6 +97,7 @@ from homeassistant.util import color as color_util
 
 from ..const import DOMAIN
 from ..core import CLAIMS, ENTITIES, SOURCE_PHYSICAL, SOURCE_REMOTE, Feature, Request, register
+from ..defaults import async_get_defaults
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -385,12 +389,14 @@ class _ButtonBase(Feature):
         return result
 
     async def _btn_send(self, entity_id: str, data: dict[str, Any], service: tuple[str, str],
-                        service_data: dict[str, Any], physical: bool = False) -> bool:
+                        service_data: dict[str, Any], physical: bool = False,
+                        preset: str | None = None) -> bool:
         """A request to a gungors entity (True if a rule changed it) or a service call."""
         entity = _gungors(self.hass, entity_id)
         if entity is not None:
             request = Request(
-                dict(data), source=SOURCE_PHYSICAL if physical else SOURCE_REMOTE, tags={TAG}
+                dict(data), source=SOURCE_PHYSICAL if physical else SOURCE_REMOTE, tags={TAG},
+                preset=preset,
             )
             await entity.gw_request(request)
             return request.adjusted
@@ -470,14 +476,50 @@ class Buttons(_ButtonBase):
 
     # --- light -------------------------------------------------------------------
 
-    def _btn_preset(self, name: str) -> dict[str, Any]:
-        from ..presets import preset  # noqa: PLC0415
+    def _btn_presets(self, entity_id: str) -> dict[str, dict[str, Any]]:
+        """An entity's presets now (its programs' clamp included)."""
+        entity = _gungors(self.hass, entity_id)
+        presets = getattr(entity, "gw_presets", None)
+        if presets is not None:
+            return presets()
+        return async_get_defaults(self.hass).resolve(entity_id)
 
-        values = preset(self.hass, "light", name)
+    def _btn_preset_data(self, entity_id: str, name: str) -> dict[str, Any]:
+        """The request that applies preset `name` to an entity now."""
+        entity = _gungors(self.hass, entity_id)
+        func = getattr(entity, "gw_preset_data", None)
+        if func is not None:
+            return func(name)
+        presets = self._btn_presets(entity_id)
+        values = presets.get(name)
         if values is None:
-            _LOGGER.warning("%s: no light preset '%s'", self.entity_id, name)
+            _LOGGER.warning("%s: no preset '%s' for %s", self.entity_id, name, entity_id)
             return {}
-        return values
+        if entity_id.startswith("climate."):
+            if values.get("hvac_mode") == "heat":
+                return {"hvac_mode": HVACMode.HEAT, "temperature": values.get("temperature", 21)}
+            return {"hvac_mode": HVACMode.OFF}
+        if values.get("on") is False:
+            return {"on": False}
+        if name in ("dim", "night"):
+            state = self._btn_light_data(presets.get("on", {}))
+            current = self.hass.states.get(entity_id)
+            if current is not None and current.state == STATE_ON:
+                attrs = current.attributes
+                if attrs.get("brightness") is not None:
+                    state["brightness"] = attrs["brightness"]
+                if attrs.get("color_mode") == "color_temp" and attrs.get("color_temp_kelvin"):
+                    state.pop("rgb_color", None)
+                    state["color_temp_kelvin"] = attrs["color_temp_kelvin"]
+                elif attrs.get("rgb_color") is not None:
+                    state.pop("color_temp_kelvin", None)
+                    state["rgb_color"] = tuple(attrs["rgb_color"])
+            axis = self._btn_light_data(values)
+            if name == "night" and axis:
+                state.pop("rgb_color", None)
+                state.pop("color_temp_kelvin", None)
+            return {"on": True, **state, **axis}
+        return {"on": True, **self._btn_light_data(values)}
 
     @staticmethod
     def _btn_light_data(values: dict[str, Any]) -> dict[str, Any]:
@@ -529,52 +571,63 @@ class Buttons(_ButtonBase):
                 return False
         return True
 
-    async def _btn_lights(self, lights: list[str], on: bool, data: dict[str, Any]) -> bool:
-        adjusted = False
-        for entity_id in lights:
-            payload = {"on": on, "transition": TRANSITION, **data}
-            service = ("light", "turn_on" if on else "turn_off")
-            sent = {"transition": TRANSITION, **(data if on else {})}
-            adjusted |= await self._btn_send(entity_id, payload, service, sent)
-        return adjusted
+    async def _btn_set(self, entity_id: str, data: dict[str, Any], preset: str) -> bool:
+        """One light to `data` (a preset's request); True if a rule changed it."""
+        on = bool(data.get("on"))
+        payload = {"transition": TRANSITION, **data}
+        sent = {k: v for k, v in payload.items() if k != "on"} if on else {"transition": TRANSITION}
+        service = ("light", "turn_on" if on else "turn_off")
+        return await self._btn_send(entity_id, payload, service, sent, preset=preset)
 
     async def _btn_light(self, gesture: str, args: dict[str, Any], target: dict[str, Any]) -> None:
         lights = self._btn_entities(target, "light")
         if not lights:
             return
         lit = [e for e in lights if self.hass.states.get(e).state == STATE_ON]
-        default = self._btn_preset("default")
-        name = args.get(gesture) or {"single": "default", "double": "dim", "hold": "night"}[gesture]
-        chosen = self._btn_preset(name)
-        adjusted = False
+        warn = False
         if gesture == "single":
-            if lit:
-                adjusted = await self._btn_lights(lights, False, {})
-            else:
-                # Turned on in its preset: a rule that limits it (e.g. dimmer at
-                # night) is expected there, so no warning.
-                await self._btn_lights(lights, True, self._btn_light_data({**default, **chosen}))
-        elif not lit:
-            if gesture == "double":
-                # On in the default's other axes at this preset.
-                adjusted = await self._btn_lights(
-                    lights, True, self._btn_light_data({**default, **chosen})
-                )
-            else:
-                return
+            name = args.get("single") or ("off" if lit else "on")
+            for entity_id in lights:
+                data = self._btn_preset_data(entity_id, name)
+                if not data:
+                    continue
+                adjusted = await self._btn_set(entity_id, data, name)
+                # An `off` a program keeps on (a brightness floor): say so.
+                warn |= adjusted or (name == "off" and bool(data.get("on")))
         else:
-            # Judged only on what each light can show (a white-only light never
-            # shows `night`'s colour); no light can show it -> to the preset.
-            shown = {e: self._btn_shown(e, chosen) for e in lit}
-            judged = [e for e in lit if shown[e]]
-            back = bool(judged) and all(self._btn_at(e, shown[e]) for e in judged)
-            values = {k: default[k] for k in chosen if k in default} if back else chosen
-            data = self._btn_light_data(values)
-            if not data:
-                return
-            adjusted = await self._btn_lights(lit, True, data)
-        if adjusted:
+            name = args.get(gesture) or {"double": "dim", "hold": "night"}[gesture]
+            if not lit:
+                for entity_id in lights:
+                    data = self._btn_preset_data(entity_id, name)
+                    if data:
+                        warn |= await self._btn_set(entity_id, data, name)
+            else:
+                # Judged only on what each light can show (a white-only light never
+                # shows `night`'s colour); no light can show it -> to the preset.
+                chosen = {e: self._btn_shown(e, self._btn_axis(e, name)) for e in lit}
+                judged = [e for e in lit if chosen[e]]
+                back = bool(judged) and all(self._btn_at(e, chosen[e]) for e in judged)
+                for entity_id in lit:
+                    if back:
+                        # Back to `on` on this preset's axis; the other axis stays.
+                        axis = self._btn_axis(entity_id, name)
+                        on = self._btn_presets(entity_id).get("on", {})
+                        values = {k: on[k] for k in on if k in axis or (
+                            k in ("color", "color_temp") and ("color" in axis or "color_temp" in axis)
+                        )}
+                        data = {"on": True, **self._btn_light_data(values)}
+                        preset = "on"
+                    else:
+                        data = self._btn_preset_data(entity_id, name)
+                        preset = name
+                    if data:
+                        warn |= await self._btn_set(entity_id, data, preset)
+        if warn:
             await self._btn_warn(target)
+
+    def _btn_axis(self, entity_id: str, name: str) -> dict[str, Any]:
+        """A preset's own values, without its state."""
+        return {k: v for k, v in (self._btn_presets(entity_id).get(name) or {}).items() if k != "on"}
 
     # --- climate -----------------------------------------------------------------
 
@@ -606,13 +659,17 @@ class Buttons(_ButtonBase):
         if not climates:
             return
         on = not any(self.hass.states.get(e).state != HVACMode.OFF for e in climates)
-        mode = HVACMode.HEAT if on else HVACMode.OFF
-        adjusted = False
+        name = "heat" if on else "off"
+        warn = False
         for entity_id in climates:
-            adjusted |= await self._btn_send(
-                entity_id, {"hvac_mode": mode}, ("climate", "turn_on" if on else "turn_off"), {}
-            )
-        if adjusted:
+            data = self._btn_preset_data(entity_id, name) or {
+                "hvac_mode": HVACMode.HEAT if on else HVACMode.OFF
+            }
+            heats = data.get("hvac_mode") == HVACMode.HEAT
+            service = ("climate", "turn_on" if heats else "turn_off")
+            warn |= await self._btn_send(entity_id, data, service, {}, preset=name)
+            warn |= heats != on  # a program keeps the heating on
+        if warn:
             await self._btn_warn(target)
         else:
             await self._btn_blink(lights, GREEN if on else BLUE, FEEDBACK_TOGGLE)

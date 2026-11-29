@@ -16,68 +16,8 @@
         "title": "Gungor Customizations",
         "description": "What do you want to set up?",
         "menu_options": {
-          "presets": "Presets: light, climate and cover settings",
+          "defaults": "Varsayılanlar: preset values (default chain)",
           "services": "Services: Immich and Budget Thuis"
-        }
-      },
-      "presets": {
-        "title": "Presets",
-        "description": "The ready-made settings wall keys and programs use. Press a title to open it, press again to close it.{error}",
-        "sections": {
-          "light": {
-            "name": "Light",
-            "description": "What the lights do when a wall key is pressed. An empty field is left unchanged.",
-            "data": {
-              "default_state": "Normal setting: on / off",
-              "default_brightness_pct": "Normal setting: brightness",
-              "default_rgb_color": "Normal setting: colour",
-              "default_color_temp_kelvin": "Normal setting: white tone",
-              "default_templates": "Normal setting: conditional values",
-              "dim_state": "Dimmed light: on / off",
-              "dim_brightness_pct": "Dimmed light: brightness",
-              "dim_rgb_color": "Dimmed light: colour",
-              "dim_color_temp_kelvin": "Dimmed light: white tone",
-              "dim_templates": "Dimmed light: conditional values",
-              "night_state": "Night light: on / off",
-              "night_brightness_pct": "Night light: brightness",
-              "night_rgb_color": "Night light: colour",
-              "night_color_temp_kelvin": "Night light: white tone",
-              "night_templates": "Night light: conditional values"
-            },
-            "data_description": {
-              "default_templates": "Advanced, optional: a Jinja template that computes a value, e.g. brightness_pct: \"{{ 30 if is_state('sun.sun','below_horizon') else 100 }}\". It replaces the field above.",
-              "default_color_temp_kelvin": "White instead of a colour: 2000 K warm, 6500 K cold. Fill in a colour or a white tone, not both.",
-              "dim_templates": "Advanced, optional: a Jinja template that computes a value, e.g. brightness_pct: \"{{ 30 if is_state('sun.sun','below_horizon') else 100 }}\". It replaces the field above.",
-              "dim_color_temp_kelvin": "White instead of a colour: 2000 K warm, 6500 K cold. Fill in a colour or a white tone, not both.",
-              "night_templates": "Advanced, optional: a Jinja template that computes a value, e.g. brightness_pct: \"{{ 30 if is_state('sun.sun','below_horizon') else 100 }}\". It replaces the field above.",
-              "night_color_temp_kelvin": "White instead of a colour: 2000 K warm, 6500 K cold. Fill in a colour or a white tone, not both.",
-              "default_state": "A single press and the end of a program bring the light back to this setting.",
-              "dim_brightness_pct": "Double press: only the brightness changes, the colour stays.",
-              "night_rgb_color": "Long press: only the colour changes, the brightness stays."
-            }
-          },
-          "climate": {
-            "name": "Climate",
-            "description": "The setting thermostats return to when a program ends.",
-            "data": {
-              "default_state": "Normal setting: heating on / off",
-              "default_temperature": "Normal setting: target temperature",
-              "default_templates": "Normal setting: conditional values"
-            },
-            "data_description": {
-              "default_templates": "Advanced, optional: a Jinja template that computes a value, e.g. brightness_pct: \"{{ 30 if is_state('sun.sun','below_horizon') else 100 }}\". It replaces the field above."
-            }
-          },
-          "cover": {
-            "name": "Cover",
-            "description": "Where the covers go at sunrise, at sunset and when a program ends.",
-            "data": {
-              "default_current_position": "Normal cover position"
-            },
-            "data_description": {
-              "default_current_position": "0 closed, 100 fully open. A number or a template; the current template opens by day and closes at night."
-            }
-          }
         }
       },
       "services": {
@@ -207,6 +147,13 @@
         "description": "A mail was sent to {email}. Do NOT click the login link: right-click it, copy the link and paste it here. (If you clicked it and the browser stopped at budgetthuis://login_success?code=..., paste that.){error}",
         "data": {
           "link": "Login link from the mail"
+        }
+      },
+      "defaults": {
+        "title": "Varsayılanlar",
+        "description": "The default chain as YAML: the values of the presets (light off/on/dim/night, climate off/heat, cover savecost). Links in order; `global` first; `target`, `when` (conditions) and `parent` are optional. Programs only limit these values.{error}",
+        "data": {
+          "defaults": "Default chain (YAML)"
         }
       }
     },

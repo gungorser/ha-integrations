@@ -1,55 +1,41 @@
 """Program rules: the content of a `calendar.program` entry.
 
-An entry's description holds the program as YAML, the rules grouped by domain::
+An entry's description holds the program as YAML, grouped by domain, each
+domain by axis::
 
     target: [Salon, light.melike]   # area ids/names and entity ids
     light:
-      state: "on"              # a plain value is `eq`
-      brightness_pct: {min: 50, on_start: true, allow: 1}
-      rgb_color: [255, 0, 0]   # or a colour name
+      brightness_pct: {max: 30}     # limits: min and/or max
+      rgb_color: [red, orange]      # colours: a choice of colours
+      enforced_presets: [dim]       # keep the domain at these presets
     climate:
       temperature: {min: 19, max: 22}
+    cover:
+      current_position: {max: 15}
 
 `start` and `end` (optional) move the entry's start or end to a time relative
 to the sun, worked out for every occurrence on its own day: `sunrise` or
-`sunset` with an optional offset (`sunset-30m`, `sunrise+2h`, `sunrise+1h30m`)::
+`sunset` with an optional offset (`sunset-30m`, `sunrise+2h`, `sunrise+1h30m`).
 
-    target: Salon
-    start: sunrise+2h          # the end stays the entry's own time
-    cover:
-      current_position: 100
+Axes (Home Assistant's names): light `brightness_pct`, `rgb_color`,
+`color_temp_kelvin`; climate `temperature`; cover `current_position`. A numeric
+axis takes `min` and/or `max` (a fixed value: min = max); `rgb_color` takes a
+colour or a list of colours (names or [r, g, b]). `enforced_presets` names
+presets of the domain (defaults.py: light off/on/dim/night, climate off/heat,
+cover savecost) the device is kept at.
 
-The names follow Home Assistant (state, attributes, service fields):
-light `state` ("on"/"off"), `brightness_pct`, `rgb_color`, `color_temp_kelvin`;
-climate `state` (the HVAC mode: heat/off), `temperature`; cover
-`current_position`. Inside the integration the attributes keep short keys
-(`on`, `brightness`, `color`, `color_temp`, `hvac_mode`, `temperature`,
-`position`); the older names (those keys) and the older form with all attributes
-under one `rules:` key are still read.
+A program is a link of the default chain (defaults.py): its limits clamp the
+presets it inherits (`min` lifts `off`, `max` lowers `on`) and every request.
 
-A rule is a constraint on one attribute: `eq`, `min` and/or `max`; `min`/`max`
-only for the numeric attributes brightness_pct, temperature and current_position.
-Every rule keeps the device from leaving it (an off light or heating satisfies
-any rule but an exact `state` one). Two flags shape a rule further:
-
-- `on_start: true`: when the program starts the device is brought into the rule
-  (a brightness, colour or colour temperature rule turns the light on, a
-  temperature rule turns the heating on); afterwards it only keeps the device
-  from leaving it, so turning the light or heating off is free. At the end of the
-  program only an `on_start` rule's attributes return to their defaults. The
-  older `set: true` reads as `on_start: true`.
-- `allow: <minutes>`: a user, a wall button or the device itself may go against
-  the rule for that long; then the device returns to the state it had before.
-
-A rule only touches the targeted entities of its domain. Two programs conflict
-on an entity when they overlap in time and the same attribute's constraints
-can't hold together (`color` and `color_temp` count as one attribute: a light
-can't follow both; an `on_start` rule's implied `on: true` / `hvac_mode: heat`
-counts too).
+Older entries are still read and written again in this form once: an exact
+value (`eq`, a plain number) becomes min = max, an exact colour a list of one,
+`state` becomes `enforced_presets` (`off`, climate `heat`; a light `on` is
+dropped), and `on_start`, `set` and `allow` are dropped. Inside the
+integration the attributes keep short keys (`brightness`, `color`, ...).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import timedelta
 import re
 from typing import Any
@@ -68,6 +54,17 @@ DOMAINS: dict[str, str] = {
     "hvac_mode": "climate",
     "temperature": "climate",
     "position": "cover",
+    # enforced_presets, one per domain (a Constraint with `options` = preset names)
+    "light_presets": "light",
+    "climate_presets": "climate",
+    "cover_presets": "cover",
+}
+PRESET_ATTRS = {"light": "light_presets", "climate": "climate_presets", "cover": "cover_presets"}
+# The presets of each domain (defaults.py holds their values).
+PRESETS: dict[str, tuple[str, ...]] = {
+    "light": ("off", "on", "dim", "night"),
+    "climate": ("off", "heat"),
+    "cover": ("savecost",),
 }
 NUMERIC: dict[str, tuple[float, float]] = {
     "brightness": (0, 100),
@@ -90,6 +87,9 @@ NAMES: dict[str, str] = {
     "hvac_mode": "state",
     "temperature": "temperature",
     "position": "current_position",
+    "light_presets": "enforced_presets",
+    "climate_presets": "enforced_presets",
+    "cover_presets": "enforced_presets",
 }
 # A default may be a template, rendered when it is applied; e.g. covers by the sun:
 SUN_TEMPLATE = "{{ 100 if is_state('sun.sun', 'above_horizon') else 0 }}"
@@ -116,26 +116,25 @@ def external(attr: str, value: Any) -> Any:
     return list(value) if isinstance(value, tuple) else value
 
 
+# The main colours a colour rule picks from (Home Assistant colour names).
+MAIN_COLORS = ("red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "white")
 # Attributes that are one dimension for conflicts.
 SAME_DIMENSION = {"color": "color", "color_temp": "color"}
 TOLERANCE = 0.05
-# Longest temporary allowance of a rule (minutes).
-ALLOW_MAX = 1440
 
 
 @dataclass(frozen=True)
 class Constraint:
-    """eq, or a range [min, max] (either end open); `on_start`: applied when the
-    program starts; `allow`: minutes a request may go against it."""""
+    """A range [min, max] (either end open), a choice (`options`: colours or
+    preset names), or an exact value (`eq`: the states enforced presets imply)."""
 
     eq: Any = None
     min: float | None = None
     max: float | None = None
-    on_start: bool = False
-    allow: float | None = None
+    options: tuple[Any, ...] | None = None
 
     def bounds(self) -> tuple[float, float]:
-        if self.eq is not None:
+        if self.eq is not None and isinstance(self.eq, (int, float)) and not isinstance(self.eq, bool):
             return float(self.eq), float(self.eq)
         low = self.min if self.min is not None else float("-inf")
         high = self.max if self.max is not None else float("inf")
@@ -146,9 +145,9 @@ class Constraint:
         return min(max(value, low), high)
 
     def holds(self, value: Any) -> bool:
-        if self.eq is not None and not isinstance(self.eq, (int, float)):
-            return value == self.eq
-        if isinstance(self.eq, bool):
+        if self.options is not None:
+            return value in self.options
+        if self.eq is not None and (isinstance(self.eq, bool) or not isinstance(self.eq, (int, float))):
             return value == self.eq
         try:
             number = float(value)
@@ -157,18 +156,13 @@ class Constraint:
         low, high = self.bounds()
         return low - TOLERANCE <= number <= high + TOLERANCE
 
-    def as_dict(self) -> dict[str, Any]:
+    def as_dict(self) -> Any:
+        """As written in a description: {min, max}, or a list (colours, presets)."""
+        if self.options is not None:
+            return [list(o) if isinstance(o, tuple) else o for o in self.options]
         if self.eq is not None:
-            result: dict[str, Any] = {
-                "eq": list(self.eq) if isinstance(self.eq, tuple) else self.eq
-            }
-        else:
-            result = {k: v for k, v in (("min", self.min), ("max", self.max)) if v is not None}
-        if self.on_start:
-            result["on_start"] = True
-        if self.allow is not None:
-            result["allow"] = int(self.allow) if float(self.allow).is_integer() else self.allow
-        return result
+            return {"eq": list(self.eq) if isinstance(self.eq, tuple) else self.eq}
+        return {k: v for k, v in (("min", self.min), ("max", self.max)) if v is not None}
 
 
 SUN_EVENTS = ("sunrise", "sunset")
@@ -215,6 +209,8 @@ class Program:
     timeless: str | None = None
     # Climate set temperature rules are reached by the start (`climate: preheat: false`: not).
     preheat: bool = True
+    # Older rules dropped when it was read (for the log of a migration).
+    dropped: tuple[str, ...] = field(default=(), compare=False)
 
     def domains(self) -> set[str]:
         return {DOMAINS[attr] for attr in self.rules}
@@ -233,44 +229,54 @@ def _color(value: Any) -> tuple[int, int, int]:
     raise vol.Invalid(f"invalid colour {value!r}: a name or [r, g, b]")
 
 
-def _constraint(attr: str, value: Any) -> Constraint:
+def _constraint(attr: str, value: Any, dropped: list[str] | None = None) -> Constraint:
     try:
-        return _constraint_of(attr, value)
+        return _constraint_of(attr, value, dropped if dropped is not None else [])
     except vol.Invalid as err:
         raise vol.Invalid(str(err.msg).replace(f"{attr}:", f"{NAMES[attr]}:", 1)) from err
 
 
-def _constraint_of(attr: str, value: Any) -> Constraint:
-    if isinstance(value, dict) and {"set", "on_start", "allow"} & set(value):
-        value = dict(value)
-        flags: dict[str, Any] = {}
-        for key in ("set", "on_start"):
-            if key in value:
-                flag = value.pop(key)
-                if not isinstance(flag, bool):
-                    raise vol.Invalid(f"{attr}: {key} is true or false")
-                flags["on_start"] = flags.get("on_start", False) or flag
-        if "allow" in value:
-            minutes = value.pop("allow")
-            if minutes is not None:
-                try:
-                    if isinstance(minutes, bool):
-                        raise TypeError
-                    minutes = float(minutes)
-                except (TypeError, ValueError) as err:
-                    raise vol.Invalid(f"{attr}: allow is a number of minutes") from err
-                if not 0 < minutes <= ALLOW_MAX:
-                    raise vol.Invalid(f"{attr}: allow is more than 0 and at most {ALLOW_MAX} minutes")
-            flags["allow"] = minutes
+_OLD_FLAGS = ("set", "on_start", "allow")
+
+
+def _colors(value: Any) -> tuple[tuple[int, int, int], ...]:
+    """A colour or a list of colours -> rgb tuples (a list of 3 numbers is one colour)."""
+    if isinstance(value, (list, tuple)) and not (
+        len(value) == 3 and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value)
+    ):
         if not value:
-            raise vol.Invalid(f"{attr}: a value (eq, min or max) besides on_start/allow")
-        return replace(_constraint_of(attr, value), **flags)
+            raise vol.Invalid("color: at least one colour")
+        result = tuple(dict.fromkeys(_color(v) for v in value))
+        return result
+    return (_color(value),)
+
+
+def _constraint_of(attr: str, value: Any, dropped: list[str]) -> Constraint:
+    if isinstance(value, dict) and set(_OLD_FLAGS) & set(value):
+        value = {k: v for k, v in value.items() if k not in _OLD_FLAGS}
+        dropped.append(f"{NAMES[attr]}: on_start/allow")
+        if not value:
+            raise vol.Invalid(f"{attr}: a limit (min or max)")
+    if attr in PRESET_ATTRS.values():
+        domain = DOMAINS[attr]
+        names = [value] if isinstance(value, (str, bool)) else value
+        if isinstance(names, (list, tuple)):
+            # YAML 1.1 reads a bare off / on as a boolean.
+            names = ["off" if n is False else "on" if n is True else n for n in names]
+        if not isinstance(names, (list, tuple)) or not names:
+            raise vol.Invalid(f"{attr}: a list of presets ({', '.join(PRESETS[domain])})")
+        unknown = [n for n in names if n not in PRESETS[domain]]
+        if unknown:
+            raise vol.Invalid(
+                f"{attr}: unknown preset '{unknown[0]}' (known: {', '.join(PRESETS[domain])})"
+            )
+        return Constraint(options=tuple(dict.fromkeys(names)))
     if attr == "color":
         if isinstance(value, dict):
             if set(value) != {"eq"}:
-                raise vol.Invalid("color: only an exact colour (eq)")
+                raise vol.Invalid("color: a colour or a list of colours")
             value = value["eq"]
-        return Constraint(eq=_color(value))
+        return Constraint(options=_colors(value))
     if attr in CHOICES:
         if isinstance(value, dict):
             if set(value) != {"eq"}:
@@ -297,16 +303,16 @@ def _constraint_of(attr: str, value: Any) -> Constraint:
         return result
 
     if not isinstance(value, dict):
-        return Constraint(eq=number(value))
-    if attr in EQ_ONLY and set(value) != {"eq"}:
-        raise vol.Invalid(f"{attr}: only an exact value (eq); min/max are for numbers")
+        fixed = number(value)
+        return Constraint(min=fixed, max=fixed)
     unknown = set(value) - {"eq", "min", "max"}
     if unknown or not value:
-        raise vol.Invalid(f"{attr}: use eq, min and/or max")
+        raise vol.Invalid(f"{attr}: use min and/or max")
     if "eq" in value:
         if len(value) > 1:
             raise vol.Invalid(f"{attr}: eq can't be combined with min/max")
-        return Constraint(eq=number(value["eq"]))
+        fixed = number(value["eq"])
+        return Constraint(min=fixed, max=fixed)
     result = Constraint(
         min=number(value["min"]) if "min" in value else None,
         max=number(value["max"]) if "max" in value else None,
@@ -316,24 +322,11 @@ def _constraint_of(attr: str, value: Any) -> Constraint:
     return result
 
 
-# An on_start rule on these turns the device on at the start: attr -> (attribute, value) it implies.
-IMPLIES: dict[str, tuple[str, Any]] = {
-    "brightness": ("on", True),
-    "color": ("on", True),
-    "color_temp": ("on", True),
-    "temperature": ("hvac_mode", "heat"),
-}
-
-
-def implied(rules: dict[str, Constraint]) -> dict[str, Constraint]:
-    """Rules plus what their on_start rules imply (`on: true`, `hvac_mode: heat`)."""
-    result = dict(rules)
-    for attr, constraint in rules.items():
-        if constraint.on_start and attr in IMPLIES:
-            other, value = IMPLIES[attr]
-            if other not in result:
-                result[other] = Constraint(eq=value, on_start=True)
-    return result
+def _legacy_state(domain: str, constraint: Constraint) -> tuple[str, ...] | None:
+    """An older `state` rule as enforced presets (None: dropped)."""
+    if domain == "light":
+        return ("off",) if constraint.eq is False else None
+    return ("heat",) if constraint.eq == "heat" else ("off",)
 
 
 def parse_program(description: str | None) -> Program:
@@ -346,7 +339,7 @@ def parse_program(description: str | None) -> Program:
         raise vol.Invalid(f"the description is not valid YAML: {err}") from err
     if not isinstance(data, dict):
         raise vol.Invalid("the description must be a mapping with target and rules")
-    domains = sorted(set(DOMAINS.values()))
+    domains = list(PRESETS)
     unknown = set(data) - {"target", "start", "end", "timeless", "rules", *domains}
     if unknown:
         raise vol.Invalid(
@@ -360,6 +353,12 @@ def parse_program(description: str | None) -> Program:
     target = data.get("target")
     if isinstance(target, str):
         target = [target]
+    elif isinstance(target, dict) and target and set(target) <= {"area_id", "entity_id"}:
+        items: list[Any] = []
+        for key in ("area_id", "entity_id"):
+            part = target.get(key) or []
+            items += [part] if isinstance(part, str) else list(part)
+        target = items
     if not isinstance(target, list) or not target or not all(
         isinstance(t, str) and t.strip() for t in target
     ):
@@ -378,42 +377,64 @@ def parse_program(description: str | None) -> Program:
             continue
         values = data[domain]
         if not isinstance(values, dict) or not values:
-            raise vol.Invalid(f"{domain}: a mapping of attribute: value")
+            raise vol.Invalid(f"{domain}: a mapping of axis: limit")
+        values = dict(values)
         if domain == "climate" and "preheat" in values:
-            values = dict(values)
             flag = values.pop("preheat")
             if not isinstance(flag, bool):
                 raise vol.Invalid("climate: preheat is true or false")
             preheat = flag
+        if "enforced_presets" in values:
+            pairs.append((PRESET_ATTRS[domain], values.pop("enforced_presets")))
         for key, value in values.items():
             attr = attr_of(domain, key)
-            if attr is None:
-                known = ", ".join(NAMES[a] for a, d in DOMAINS.items() if d == domain)
-                raise vol.Invalid(f"{domain}: unknown attribute '{key}' (known: {known})")
+            if attr is None or attr in PRESET_ATTRS.values():
+                known = ", ".join(
+                    NAMES[a] for a, d in DOMAINS.items()
+                    if d == domain and a not in CHOICES and a not in PRESET_ATTRS.values()
+                )
+                raise vol.Invalid(
+                    f"{domain}: unknown axis '{key}' (known: {known}, enforced_presets)"
+                )
             if attr in (p[0] for p in pairs):
                 raise vol.Invalid(f"{domain}: '{NAMES[attr]}' is given twice")
             pairs.append((attr, value))
     if not pairs:
         raise vol.Invalid(f"at least one rule under {', '.join(domains)}")
     parsed: dict[str, Constraint] = {}
+    dropped: list[str] = []
     for attr, value in pairs:
         if attr not in DOMAINS:
             raise vol.Invalid(f"unknown rule '{attr}' (known: {', '.join(dict.fromkeys(NAMES.values()))})")
         if attr in parsed:
             raise vol.Invalid(f"'{NAMES[attr]}' is given twice")
-        parsed[attr] = _constraint(attr, value)
+        parsed[attr] = _constraint(attr, value, dropped)
+    # The older `state` rules: enforced presets now.
+    for attr in [a for a in parsed if a in CHOICES]:
+        domain = DOMAINS[attr]
+        presets = _legacy_state(domain, parsed.pop(attr))
+        key = PRESET_ATTRS[domain]
+        floor = parsed.get("temperature")
+        if presets == ("heat",) and floor is not None and floor.min is not None:
+            # A temperature floor keeps the heating on already; enforcing `heat` would fix it.
+            dropped.append("climate state: heat (the temperature min keeps it on)")
+        elif presets is None:
+            dropped.append(f"{domain} state: on")
+        elif key not in parsed:
+            parsed[key] = Constraint(options=presets)
     if "color" in parsed and "color_temp" in parsed:
         raise vol.Invalid("rgb_color and color_temp_kelvin can't be in the same program")
-    for attr, constraint in parsed.items():
-        if constraint.on_start and attr in IMPLIES:
-            other, value = IMPLIES[attr]
-            if other in parsed and parsed[other].eq != value:
-                raise vol.Invalid(
-                    f"on_start {NAMES[attr]} keeps {NAMES[other]} at {_scalar(external(other, value))}"
-                )
+    enforced = parsed.get("light_presets")
+    if enforced is not None and "on" in enforced.options and {"dim", "night"} & set(enforced.options):
+        raise vol.Invalid(
+            "light: enforced_presets: 'on' sets brightness and colour; it can't go with dim or night"
+        )
+    if not parsed and not dropped:
+        raise vol.Invalid(f"at least one rule under {', '.join(domains)}")
     return Program(
         target=tuple(t.strip() for t in target), rules=parsed,
-        timeless=timeless.strip() if timeless else None, preheat=preheat, **sun,
+        timeless=timeless.strip() if timeless else None, preheat=preheat,
+        dropped=tuple(dropped), **sun,
     )
 
 
@@ -436,27 +457,36 @@ def _scalar(value: Any) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _color_text(rgb: tuple[int, int, int]) -> Any:
+    """A colour as written: its name when it is a main colour, else [r, g, b]."""
+    for name in MAIN_COLORS:
+        if tuple(color_util.color_name_to_rgb(name)) == tuple(rgb):
+            return name
+    return list(rgb)
+
+
 def dump_program(program: Program) -> str:
-    """The description text of a program (YAML, rules grouped by domain)."""
+    """The description text of a program (YAML, grouped by domain and axis)."""
     lines = [f"target: {_scalar(list(program.target))}"]
     for key in ("start", "end"):
         if (moment := getattr(program, key)) is not None:
             lines.append(f"{key}: {moment}")
     if program.timeless is not None:
         lines.append(f"timeless: {_scalar(program.timeless)}")
-    for domain in dict.fromkeys(DOMAINS.values()):
+    for domain in PRESETS:
         rules = {a: c for a, c in program.rules.items() if DOMAINS[a] == domain}
-        if not rules:
+        if not rules and not (domain == "climate" and not program.preheat):
             continue
         lines.append(f"{domain}:")
         for attr, constraint in rules.items():
-            as_dict = constraint.as_dict()
-            if "eq" in as_dict:
-                as_dict["eq"] = external(attr, constraint.eq)
-            if "eq" in as_dict and len(as_dict) == 1:
-                value = _scalar(as_dict["eq"])
+            if attr == "color":
+                value = _scalar([_color_text(o) for o in constraint.options or ()])
+            elif attr in PRESET_ATTRS.values():
+                value = _scalar(list(constraint.options or ()))
             else:
-                value = "{" + ", ".join(f"{k}: {_scalar(v)}" for k, v in as_dict.items()) + "}"
+                value = "{" + ", ".join(
+                    f"{k}: {_scalar(v)}" for k, v in constraint.as_dict().items()
+                ) + "}"
             lines.append(f"  {NAMES[attr]}: {value}")
         if domain == "climate" and not program.preheat:
             lines.append("  preheat: false")
@@ -465,7 +495,11 @@ def dump_program(program: Program) -> str:
 
 def constraints_conflict(attr: str, a: Constraint, b: Constraint) -> bool:
     """Whether two constraints on one attribute can't hold together."""
-    if attr in CHOICES or attr == "color":
+    if a.options is not None or b.options is not None:
+        if attr in PRESET_ATTRS.values():
+            return a.options != b.options
+        return not set(a.options or ()) & set(b.options or ())
+    if attr in CHOICES:
         return a.eq != b.eq
     low_a, high_a = a.bounds()
     low_b, high_b = b.bounds()
@@ -476,8 +510,8 @@ def rules_conflict(
     a: dict[str, Constraint], b: dict[str, Constraint], domain: str
 ) -> str | None:
     """The first attribute on which two rule sets conflict for a domain (its name), or None."""
-    a = {k: v for k, v in implied(a).items() if DOMAINS[k] == domain}
-    b = {k: v for k, v in implied(b).items() if DOMAINS[k] == domain}
+    a = {k: v for k, v in a.items() if DOMAINS[k] == domain}
+    b = {k: v for k, v in b.items() if DOMAINS[k] == domain}
     for attr, constraint in a.items():
         if attr in b and constraints_conflict(attr, constraint, b[attr]):
             return NAMES[attr]
@@ -487,6 +521,17 @@ def rules_conflict(
         )
         if other is not None:
             return f"{NAMES[attr]}/{NAMES[other]}"
+    # Kept off by one, kept on (a floor above 0) by the other.
+    floor = {"light": "brightness", "climate": "temperature"}.get(domain)
+    if floor is not None:
+        for one, two in ((a, b), (b, a)):
+            presets = one.get(PRESET_ATTRS[domain])
+            limit = two.get(floor)
+            if (
+                presets is not None and tuple(presets.options or ()) == ("off",)
+                and limit is not None and limit.min is not None and limit.min > TOLERANCE
+            ):
+                return f"enforced_presets/{NAMES[floor]}"
     return None
 
 
@@ -534,10 +579,14 @@ def default_value(attr: str, value: Any) -> Any:
             value = float(value)
         except ValueError:
             pass
+    if attr == "color":
+        return _color(value)
     constraint = _constraint(attr, value)
-    if constraint.eq is None:
+    if constraint.eq is not None:
+        return constraint.eq
+    if constraint.min is None or constraint.min != constraint.max:
         raise vol.Invalid(f"{NAMES[attr]} needs a single value")
-    return constraint.eq
+    return constraint.min
 
 
 def defaults_json(defaults: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:

@@ -1,4 +1,4 @@
-"""Config entry and options flow: presets and Immich in the UI, imported from YAML."""
+"""Config entry and options flow: the default chain and Immich in the UI, imported from YAML."""
 from __future__ import annotations
 
 import datetime
@@ -15,7 +15,7 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_fire_time_changed
 
 from custom_components.gungors.const import DOMAIN
-from custom_components.gungors.presets import preset
+from custom_components.gungors.defaults import BUILTIN_TEXT, async_get_defaults
 
 SUN = "{{ 100 if is_state('sun.sun', 'above_horizon') else 0 }}"
 IMMICH = {
@@ -45,6 +45,10 @@ async def _entry(hass: HomeAssistant, options: dict) -> MockConfigEntry:
     return entry
 
 
+def dim(hass: HomeAssistant) -> float:
+    return async_get_defaults(hass).resolve("light.x")["dim"]["brightness"]
+
+
 async def test_yaml_is_imported_into_an_entry(hass: HomeAssistant) -> None:
     config = {DOMAIN: {
         "presets": {
@@ -58,14 +62,14 @@ async def test_yaml_is_imported_into_an_entry(hass: HomeAssistant) -> None:
     entries = hass.config_entries.async_entries(DOMAIN)
     assert len(entries) == 1
     options = entries[0].options
+    # The older presets are kept (a rollback) and turned into the chain.
     assert options["presets"]["light"]["dim"] == {"brightness_pct": 20}
-    assert "night" not in options["presets"]["light"]  # still the built-in one
-    assert preset(hass, "light", "night") == {"color": (255, 0, 0)}
-    assert options["presets"]["cover"]["default"] == {"current_position": SUN}
+    assert "name: gece" in options["defaults"]
+    assert dim(hass) == 20.0
+    assert async_get_defaults(hass).resolve("light.x")["night"] == {"color": (255, 0, 0)}
     assert options["immich"]["users"] == {"sercan": "k1", "melike": "k2"}
     assert options["immich"]["partou"]["password"] == "pw"
     assert options["immich"]["partou"]["after"] == "18:00"
-    assert preset(hass, "light", "dim") == {"brightness": 20.0}
     assert hass.states.get("select.immich") is not None
 
 
@@ -78,7 +82,10 @@ async def test_entry_wins_and_yaml_gets_a_repair(hass: HomeAssistant) -> None:
     config = {DOMAIN: {"presets": {"light": {"dim": {"brightness_pct": 20}}}}}
     assert await async_setup_component(hass, DOMAIN, config)
     await hass.async_block_till_done()
-    assert preset(hass, "light", "dim") == {"brightness": 30.0}
+    # The entry's older presets became its chain once.
+    assert dim(hass) == 30.0
+    assert "brightness_pct: 30" in entry.options["defaults"]
+    assert entry.options["presets"] == {"light": {"dim": {"brightness_pct": 30}}}
     assert ir.async_get(hass).async_get_issue(DOMAIN, "yaml_ignored") is not None
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
@@ -90,7 +97,7 @@ async def test_user_step_single_instance(hass: HomeAssistant) -> None:
     assert result["type"] is FlowResultType.FORM
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["options"] == {"presets": {}}
+    assert result["options"] == {"presets": {}, "defaults": BUILTIN_TEXT}
     await hass.async_block_till_done()
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
@@ -98,102 +105,41 @@ async def test_user_step_single_instance(hass: HomeAssistant) -> None:
     assert result["type"] is FlowResultType.ABORT
 
 
-GROUPS = {"light": ("default", "dim", "night"), "climate": ("default",), "cover": ("default",)}
-
-
-def _form(parts: dict) -> dict:
-    """{"light_dim": {...}} -> the presets form (a section per domain, prefixed fields)."""
-    return {
-        group: {
-            f"{name}_{k}": v for name in names for k, v in parts.get(f"{group}_{name}", {}).items()
-        }
-        for group, names in GROUPS.items()
-    }
-
-
-def _builtin_input() -> dict:
-    """The presets form as shown (the built-in presets)."""
-    return _form({
-        "light_default": {"state": "off", "rgb_color": [255, 255, 255], "brightness_pct": 100},
-        "light_dim": {"brightness_pct": 10},
-        "light_night": {"rgb_color": [255, 0, 0]},
-        "climate_default": {"state": "off"},
-        "cover_default": {"current_position": SUN},
-    })
-
-
-def _with(**parts) -> dict:
-    """The built-in presets form with some presets changed."""
-    form = _builtin_input()
-    for key, values in parts.items():
-        domain, name = key.split("_", 1)
-        form[domain] = {
-            **{k: v for k, v in form[domain].items() if not k.startswith(f"{name}_")},
-            **{f"{name}_{k}": v for k, v in values.items()},
-        }
-    return form
-
-
 async def _open(hass: HomeAssistant, entry: MockConfigEntry, *path: str) -> dict:
-    """Configure: menu Presets / Services, Services: menu Immich / Budget Thuis."""
+    """Configure: menu Varsayılanlar / Services, Services: menu Immich / Budget Thuis."""
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.MENU
-    assert result["menu_options"] == ["presets", "services"]
+    assert result["menu_options"] == ["defaults", "services"]
     for step in path:
         result = await hass.config_entries.options.async_configure(
             result["flow_id"], {"next_step_id": step}
         )
     assert result["type"] is FlowResultType.FORM and result["step_id"] == path[-1]
-    if path[-1] == "presets":
-        assert list(result["data_schema"].schema) == list(GROUPS)
-        shown = voluptuous_serialize.convert(
-            result["data_schema"], custom_serializer=cv.custom_serializer
-        )
-        assert [(f["name"], f["type"], f["expanded"]) for f in shown] == [
-            (g, "expandable", False) for g in GROUPS
-        ]
     return result
 
 
-async def test_light_preset_form_applies_without_restart(hass: HomeAssistant) -> None:
-    entry = await _entry(hass, {"presets": {}})
-    result = await _open(hass, entry, "presets")
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], _with(light_night={"rgb_color": [255, 120, 0]})
-    )
+async def test_defaults_form_checks_and_applies(hass: HomeAssistant) -> None:
+    entry = await _entry(hass, {"presets": {}, "defaults": BUILTIN_TEXT})
+    result = await _open(hass, entry, "defaults")
+    shown = voluptuous_serialize.convert(result["data_schema"], custom_serializer=cv.custom_serializer)
+    assert shown[0]["name"] == "defaults"
+    for bad in (
+        "- name: global\n  light:\n    dim: {rgb_color: red}\n",  # dim is brightness only
+        "- name: x\n  parent: nowhere\n",
+        "- name: x\n  when: [{condition: nonsense}]\n",
+        "not: a list",
+    ):
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], {"defaults": bad}
+        )
+        assert result["type"] is FlowResultType.FORM, bad
+        assert result["errors"] == {"base": "invalid"}
+    text = "- name: global\n  light:\n    dim: {brightness_pct: 25}\n"
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"defaults": text})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    assert entry.options["presets"]["light"]["night"] == {"rgb_color": [255, 120, 0]}
-    assert preset(hass, "light", "night") == {"color": (255, 120, 0)}
-
-
-async def test_light_preset_template_and_bad_template(hass: HomeAssistant) -> None:
-    entry = await _entry(hass, {"presets": {}})
-    result = await _open(hass, entry, "presets")
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        _with(light_dim={"templates": {"brightness_pct": "{{ 5 + "}}),
-    )
-    assert result["type"] is FlowResultType.FORM
-    assert result["errors"] == {"base": "invalid"}
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        _with(light_dim={"brightness_pct": 50, "templates": {"brightness_pct": "{{ 5 + 5 }}"}}),
-    )
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.options["presets"]["light"]["dim"] == {"brightness_pct": "{{ 5 + 5 }}"}
-
-
-async def test_cover_preset_number_or_template(hass: HomeAssistant) -> None:
-    entry = await _entry(hass, {"presets": {"cover": {"default": {"current_position": SUN}}}})
-    result = await _open(hass, entry, "presets")
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], _with(cover_default={"current_position": "40"})
-    )
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.options["presets"]["cover"]["default"] == {"current_position": 40}
-    await hass.async_block_till_done()
-    assert preset(hass, "cover", "default") == {"position": 40.0}
+    assert entry.options["defaults"] == text
+    assert dim(hass) == 25.0
 
 
 def _immich_input(**changes) -> dict:

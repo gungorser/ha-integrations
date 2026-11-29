@@ -1,17 +1,16 @@
-"""Config and options flow: the presets and the Immich settings in the UI.
+"""Config and options flow: the default chain and the Immich settings in the UI.
 
-One config entry ("Gungor Customizations"). Its options hold what used to be
-`gungors: presets:` and `gungors: immich:` in YAML, in the YAML's own shape
-(Home Assistant attribute names, plain JSON):
+One config entry ("Gungor Customizations"). Its options hold the default chain as
+YAML text (defaults.py) and what used to be `gungors: immich:` in YAML:
 
-    {"presets": {"light": {"default": {"state": "off", ...}, ...}, ...},
+    {"defaults": "- name: global\n  light: ...",
+     "presets": {...},          # gungors before 2.0 (kept for a rollback, not used)
      "immich": {"url": ..., "users": {...}, ...}}          # no "immich": Immich off
 
-Configure opens a menu: Presets (one form, a closed section each for Light, Climate
-and Cover: the five built-in presets, no add or delete) and Services (a menu: Immich,
-one form in closed sections; Budget Thuis). Wrappers, features and the program calendar
-stay in YAML. The entry is created from the YAML on the first start (import step),
-so an existing setup keeps working.
+Configure opens a menu: Varsayılanlar (the chain as YAML in one text box, checked
+on save) and Services (a menu: Immich, one form in closed sections; Budget Thuis).
+Wrappers, features and the program calendar stay in YAML. The entry is created from
+the YAML on the first start (import step), so an existing setup keeps working.
 """
 from __future__ import annotations
 
@@ -36,32 +35,16 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import DOMAIN
+from .defaults import BUILTIN_TEXT, async_get_defaults, async_validate
 from .immich import IMMICH_SCHEMA, async_get_manager
-from .presets import BUILTIN
-from .rules import NAMES, defaults_json, parse_defaults
+from .rules import defaults_json
 
 _LOGGER = logging.getLogger(__name__)
 
 TITLE = "Gungor Customizations"
 DEFAULT_BT_INTERVAL = 3600  # Budget Thuis: hourly
 
-# The presets the UI edits: (domain, name). Nothing else uses other names.
-PRESETS: tuple[tuple[str, str], ...] = (
-    ("light", "default"),
-    ("light", "dim"),
-    ("light", "night"),
-    ("climate", "default"),
-    ("cover", "default"),
-)
-TEMPLATES = "templates"
 SECRET_FIELDS = ("password",)
-
-
-def builtin_presets() -> dict[str, dict[str, dict[str, Any]]]:
-    """The built-in presets in the stored (YAML) shape."""
-    return {
-        domain: defaults_json(presets) for domain, presets in BUILTIN.items()
-    }
 
 
 def presets_options(internal: dict[str, dict[str, dict[str, Any]]]) -> dict[str, Any]:
@@ -95,7 +78,7 @@ class GungorsConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is None:
             return self.async_show_form(step_id="user")
         return self.async_create_entry(
-            title=TITLE, data={}, options={"presets": {}}
+            title=TITLE, data={}, options={"presets": {}, "defaults": BUILTIN_TEXT}
         )
 
     async def async_step_import(self, import_data: dict[str, Any]) -> ConfigFlowResult:
@@ -105,6 +88,8 @@ class GungorsConfigFlow(ConfigFlow, domain=DOMAIN):
         # Only what the YAML gives: a preset left out keeps following the built-in one
         # (and a `default` left out the calendar's older `defaults:`).
         options: dict[str, Any] = {"presets": dict(import_data.get("presets") or {})}
+        if import_data.get("defaults"):
+            options["defaults"] = import_data["defaults"]
         if import_data.get("immich"):
             options["immich"] = import_data["immich"]
         return self.async_create_entry(title=TITLE, data={}, options=options)
@@ -116,92 +101,6 @@ class GungorsConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 # --- options ---------------------------------------------------------------------------------------
-
-
-def _preset_schema(domain: str) -> vol.Schema:
-    templates = {
-        vol.Optional(TEMPLATES): selector.ObjectSelector(),
-    }
-    if domain == "light":
-        return vol.Schema(
-            {
-                vol.Optional("state"): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=["on", "off"], translation_key="light_state"
-                    )
-                ),
-                vol.Optional("brightness_pct"): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=0, max=100, step=1, unit_of_measurement="%",
-                        mode=selector.NumberSelectorMode.SLIDER,
-                    )
-                ),
-                vol.Optional("rgb_color"): selector.ColorRGBSelector(),
-                vol.Optional("color_temp_kelvin"): selector.ColorTempSelector(
-                    selector.ColorTempSelectorConfig(unit="kelvin", min=2000, max=6500)
-                ),
-                **templates,
-            }
-        )
-    if domain == "climate":
-        return vol.Schema(
-            {
-                vol.Optional("state"): selector.SelectSelector(
-                    selector.SelectSelectorConfig(
-                        options=["heat", "off"], translation_key="climate_state"
-                    )
-                ),
-                vol.Optional("temperature"): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=5, max=35, step=0.5, unit_of_measurement="°C",
-                        mode=selector.NumberSelectorMode.BOX,
-                    )
-                ),
-                **templates,
-            }
-        )
-    return vol.Schema({vol.Optional("current_position"): selector.TemplateSelector()})
-
-
-def _preset_form_values(domain: str, values: dict[str, Any]) -> dict[str, Any]:
-    """Stored preset -> form values: templates of typed fields go to the templates box."""
-    from .rules import is_template  # noqa: PLC0415
-
-    if domain == "cover":
-        return {k: str(v) for k, v in values.items()}
-    form: dict[str, Any] = {}
-    templates: dict[str, Any] = {}
-    for key, value in values.items():
-        if is_template(value):
-            templates[key] = value
-        else:
-            form[key] = value
-    if templates:
-        form[TEMPLATES] = templates
-    return form
-
-
-def _preset_from_form(domain: str, user_input: dict[str, Any]) -> dict[str, Any]:
-    """Form values -> stored preset (templates over typed fields)."""
-    values = {k: v for k, v in user_input.items() if k != TEMPLATES and v not in (None, "")}
-    if "brightness_pct" in values:
-        values["brightness_pct"] = int(values["brightness_pct"])
-    if "rgb_color" in values:
-        values["rgb_color"] = [int(c) for c in values["rgb_color"]]
-    if "color_temp_kelvin" in values:
-        values["color_temp_kelvin"] = int(values["color_temp_kelvin"])
-    if domain == "cover" and "current_position" in values:
-        text = str(values["current_position"]).strip()
-        try:
-            values["current_position"] = int(float(text))
-        except ValueError:
-            values["current_position"] = text
-    templates = user_input.get(TEMPLATES) or {}
-    if not isinstance(templates, dict):
-        raise vol.Invalid("templates: a mapping of attribute: template")
-    values.update({str(k): v for k, v in templates.items()})
-    parse_defaults(domain, values)  # raises vol.Invalid
-    return values
 
 
 IMMICH_TRIPS_ADVANCED = (
@@ -493,11 +392,9 @@ def _bt_status(hass) -> str:
 
 
 class GungorsOptionsFlow(OptionsFlow):
-    """Configure: a menu Presets / Services; Services is a menu Immich / Budget Thuis.
+    """Configure: a menu Varsayılanlar / Services; Services is a menu Immich / Budget Thuis.
 
-    Presets is one form with a closed section per domain (Light, Climate, Cover; Home
-    Assistant does not nest sections, so a section holds its presets as prefixed fields,
-    "dim_brightness_pct"). Immich is one form with a closed section per part. A new
+    Varsayılanlar is the default chain as YAML (one text box). Immich is one form with a closed section per part. A new
     Budget Thuis login (first time, another e-mail, a new mailbox password or "new login")
     mails a link; with the mailbox password the form saves at once and gungors reads that
     mail and logs in in the background (the sensors' status shows it), otherwise it asks
@@ -508,7 +405,7 @@ class GungorsOptionsFlow(OptionsFlow):
         return copy.deepcopy(dict(self.config_entry.options))
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="init", menu_options=["presets", "services"])
+        return self.async_show_menu(step_id="init", menu_options=["defaults", "services"])
 
     async def async_step_services(
         self, user_input: dict[str, Any] | None = None
@@ -517,70 +414,35 @@ class GungorsOptionsFlow(OptionsFlow):
             step_id="services", menu_options=["immich", "budget_thuis"]
         )
 
-    # --- presets
+    # --- defaults
 
-    def _preset_groups(self, options: dict[str, Any]) -> dict[str, list[tuple[str, vol.Schema, dict]]]:
-        """{"light": [(preset name, schema, stored form values), ...], ...}."""
-        builtin = builtin_presets()
-        stored_presets = options.get("presets") or {}
-        groups: dict[str, list[tuple[str, vol.Schema, dict]]] = {}
-        for domain, name in PRESETS:
-            stored = (stored_presets.get(domain) or {}).get(name)
-            if stored is None:
-                stored = builtin.get(domain, {}).get(name, {})
-            groups.setdefault(domain, []).append(
-                (name, _preset_schema(domain), _preset_form_values(domain, stored))
-            )
-        return groups
-
-    def _presets_schema(self, options: dict[str, Any]) -> tuple[vol.Schema, dict[str, Any]]:
-        fields: dict[Any, Any] = {}
-        suggested: dict[str, Any] = {}
-        for domain, parts in self._preset_groups(options).items():
-            flat: dict[Any, Any] = {}
-            values: dict[str, Any] = {}
-            for name, schema, stored in parts:
-                for marker, sel in schema.schema.items():
-                    new = type(marker)(f"{name}_{marker.schema}")
-                    new.default = marker.default
-                    flat[new] = sel
-                values.update({f"{name}_{k}": v for k, v in stored.items()})
-            fields[vol.Required(domain)] = section(vol.Schema(flat), {"collapsed": True})
-            suggested[domain] = values
-        return vol.Schema(fields), suggested
-
-    async def async_step_presets(
+    async def async_step_defaults(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        """The default chain as YAML (defaults.py); checked before it is saved."""
         options = self._options()
         errors: dict[str, str] = {}
         placeholders = {"error": ""}
         if user_input is not None:
-            presets = {d: dict(v) for d, v in (options.get("presets") or {}).items()}
+            text = str(user_input.get("defaults") or "").strip() or BUILTIN_TEXT
             try:
-                for domain, parts in self._preset_groups(options).items():
-                    flat = user_input.get(domain) or {}
-                    for name, schema, _ in parts:
-                        values = {
-                            m.schema: flat[f"{name}_{m.schema}"]
-                            for m in schema.schema
-                            if f"{name}_{m.schema}" in flat
-                        }
-                        try:
-                            presets.setdefault(domain, {})[name] = _preset_from_form(domain, values)
-                        except vol.Invalid as err:
-                            raise vol.Invalid(f"{domain} {name}: {err.msg}") from err
+                await async_validate(self.hass, text)
             except vol.Invalid as err:
                 errors["base"] = "invalid"
-                placeholders["error"] = str(err.msg)
+                placeholders["error"] = f"\n\n**{err.msg if hasattr(err, 'msg') else err}**"
             else:
-                options["presets"] = presets
+                options["defaults"] = text if text.endswith("\n") else text + "\n"
                 return self.async_create_entry(data=options)
-        schema, suggested = self._presets_schema(options)
+        current = options.get("defaults") or async_get_defaults(self.hass).text
+        schema = vol.Schema({
+            vol.Required("defaults"): selector.TextSelector(
+                selector.TextSelectorConfig(multiline=True)
+            ),
+        })
         return self.async_show_form(
-            step_id="presets",
+            step_id="defaults",
             data_schema=self.add_suggested_values_to_schema(
-                schema, user_input if user_input is not None else suggested
+                schema, user_input if user_input is not None else {"defaults": current}
             ),
             errors=errors,
             description_placeholders=placeholders,
@@ -740,4 +602,4 @@ class GungorsOptionsFlow(OptionsFlow):
         )
 
 
-__all__ = ["GungorsConfigFlow", "GungorsOptionsFlow", "NAMES"]
+__all__ = ["GungorsConfigFlow", "GungorsOptionsFlow"]
