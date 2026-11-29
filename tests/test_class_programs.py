@@ -136,3 +136,16 @@ async def test_ws_classes(hass: HomeAssistant, calls, hass_ws_client) -> None:
     assert [f["name"] for f in result["fixed"]["global"]][:2] == ["light", "heat"]
     assert [f["name"] for f in result["fixed"]["cover_insulation"]] == ["season"]
     assert {f["name"] for f in result["house"]} >= {"wakeup_time", "kaan_sleep_time"}
+
+
+async def test_request_to_a_moving_cover_stops_it(hass: HomeAssistant, calls) -> None:
+    await setup_all(hass)
+    hass.services.async_register("cover", "stop_cover", lambda call: None)
+    hass.states.async_set(BLIND, "closing", hass.states.get(BLIND).attributes)
+    await hass.async_block_till_done()
+    calls.clear()
+    await hass.services.async_call("cover", "set_cover_position",
+                                   {"entity_id": COVER, "position": 80}, blocking=True)
+    await hass.async_block_till_done()
+    assert calls.of("cover", "stop_cover", BLIND)
+    assert not calls.of("cover", "set_cover_position", BLIND)
