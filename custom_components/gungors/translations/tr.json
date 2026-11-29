@@ -16,8 +16,7 @@
         "title": "Gungor Customizations",
         "description": "Ne ayarlamak istiyorsun?",
         "menu_options": {
-          "fields": "Alanlar: saatler ve evin seçimleri (sabit sınıflar)",
-          "defaults": "Varsayılanlar: preset değerleri (varsayılan zinciri)",
+          "fields": "Ev konfigürasyonu: saatler ve evin seçimleri",
           "services": "Services: Immich ve Budget Thuis"
         }
       },
@@ -150,15 +149,8 @@
           "link": "Maildeki giriş linki"
         }
       },
-      "defaults": {
-        "title": "Varsayılanlar",
-        "description": "Varsayılan sınıflar YAML olarak (fields, classes: ui fixed/program, mixin, base, fields, defaults = presetler, limits, events). Sabit sınıflar her yığının altındadır; program sınıfları program kartında sunulur.{error}",
-        "data": {
-          "defaults": "Varsayılan sınıflar (YAML)"
-        }
-      },
       "fields": {
-        "title": "Alanlar",
+        "title": "Ev konfigürasyonu",
         "description": "Evin saatleri ve sabit varsayılan sınıfların alanları.",
         "sections": {
           "house": {

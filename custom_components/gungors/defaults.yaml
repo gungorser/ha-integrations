@@ -1,4 +1,4 @@
-# The built-in default classes (gungors Configure > Varsayılanlar starts from these).
+# The built-in default classes (used when the YAML config has no `gungors: defaults:`).
 # on / off are built in for every domain (light on: the remembered state; climate on:
 # heating at the remembered temperature; cover on: open, off: closed), never defined.
 fields:

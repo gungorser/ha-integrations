@@ -1,14 +1,15 @@
-"""Config and options flow: the default chain and the Immich settings in the UI.
+"""Config and options flow: the fields of the default classes and the services in the UI.
 
-One config entry ("Gungor Customizations"). Its options hold the default chain as
-YAML text (defaults.py) and what used to be `gungors: immich:` in YAML:
+One config entry ("Gungor Customizations"). Its options hold the field values of the
+default classes (the classes are YAML, `gungors: defaults:`) and what used to be
+`gungors: immich:` in YAML:
 
-    {"defaults": "- name: global\n  light: ...",
+    {"fields": {"": {"wakeup_time": "07:00"}, "global": {"heat": "cozy"}},
      "presets": {...},          # gungors before 2.0 (kept for a rollback, not used)
      "immich": {"url": ..., "users": {...}, ...}}          # no "immich": Immich off
 
-Configure opens a menu: Varsayılanlar (the chain as YAML in one text box, checked
-on save) and Services (a menu: Immich, one form in closed sections; Budget Thuis).
+Configure opens a menu: Ev konfigürasyonu (the fields, one section per fixed class)
+and Services (a menu: Immich, one form in closed sections; Budget Thuis).
 Wrappers, features and the program calendar stay in YAML. The entry is created from
 the YAML on the first start (import step), so an existing setup keeps working.
 """
@@ -35,7 +36,7 @@ from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import DOMAIN
-from .defaults import BUILTIN_TEXT, async_get_defaults, async_validate
+from .defaults import async_get_defaults
 from .immich import IMMICH_SCHEMA, async_get_manager
 from .rules import defaults_json
 
@@ -78,7 +79,7 @@ class GungorsConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is None:
             return self.async_show_form(step_id="user")
         return self.async_create_entry(
-            title=TITLE, data={}, options={"presets": {}, "defaults": BUILTIN_TEXT}
+            title=TITLE, data={}, options={"presets": {}}
         )
 
     async def async_step_import(self, import_data: dict[str, Any]) -> ConfigFlowResult:
@@ -392,9 +393,9 @@ def _bt_status(hass) -> str:
 
 
 class GungorsOptionsFlow(OptionsFlow):
-    """Configure: a menu Varsayılanlar / Services; Services is a menu Immich / Budget Thuis.
+    """Configure: a menu Ev konfigürasyonu / Services; Services is a menu Immich / Budget Thuis.
 
-    Varsayılanlar is the default chain as YAML (one text box). Immich is one form with a closed section per part. A new
+    Ev konfigürasyonu holds the fields of the default classes. Immich is one form with a closed section per part. A new
     Budget Thuis login (first time, another e-mail, a new mailbox password or "new login")
     mails a link; with the mailbox password the form saves at once and gungors reads that
     mail and logs in in the background (the sensors' status shows it), otherwise it asks
@@ -406,7 +407,7 @@ class GungorsOptionsFlow(OptionsFlow):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         return self.async_show_menu(
-            step_id="init", menu_options=["fields", "defaults", "services"]
+            step_id="init", menu_options=["fields", "services"]
         )
 
     # --- fields
@@ -452,38 +453,6 @@ class GungorsOptionsFlow(OptionsFlow):
         )
 
     # --- defaults
-
-    async def async_step_defaults(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """The default chain as YAML (defaults.py); checked before it is saved."""
-        options = self._options()
-        errors: dict[str, str] = {}
-        placeholders = {"error": ""}
-        if user_input is not None:
-            text = str(user_input.get("defaults") or "").strip() or BUILTIN_TEXT
-            try:
-                await async_validate(self.hass, text)
-            except vol.Invalid as err:
-                errors["base"] = "invalid"
-                placeholders["error"] = f"\n\n**{err.msg if hasattr(err, 'msg') else err}**"
-            else:
-                options["defaults"] = text if text.endswith("\n") else text + "\n"
-                return self.async_create_entry(data=options)
-        current = options.get("defaults") or async_get_defaults(self.hass).text
-        schema = vol.Schema({
-            vol.Required("defaults"): selector.TextSelector(
-                selector.TextSelectorConfig(multiline=True)
-            ),
-        })
-        return self.async_show_form(
-            step_id="defaults",
-            data_schema=self.add_suggested_values_to_schema(
-                schema, user_input if user_input is not None else {"defaults": current}
-            ),
-            errors=errors,
-            description_placeholders=placeholders,
-        )
 
     # --- services
 
