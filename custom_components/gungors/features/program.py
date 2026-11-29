@@ -63,6 +63,7 @@ from homeassistant.core import Event, State, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import (
     async_call_later,
+    async_track_point_in_utc_time,
     async_track_state_change_event,
     async_track_time_interval,
 )
@@ -300,7 +301,7 @@ class Program(Feature):
     _prog_memories: dict[str, dict[str, Any]] = {}
     _prog_top: str | None = None  # the key of the stack's top layer
     _prog_class_top: str | None = None  # the top layer with a class (its events apply)
-    _prog_timers: list[Any] = []
+    _prog_timers: dict[tuple[str, str], Any] = {}
     _prog_unsupported: set[str] = set()
     _prog_presets: dict[str, dict[str, Any]] = {}  # the presets now (clamped)
     _prog_suspended: dict[str, Any] | None = None  # {until, unsub}
@@ -521,37 +522,41 @@ class Program(Feature):
             self.hass.async_create_task(self.gw_event(event, engine=True))
 
     def _prog_plan_timers(self) -> None:
-        """on_after_start / on_before_end of the top layer, from its occurrence."""
-        for unsub in self._prog_timers:
-            unsub()
-        self._prog_timers = []
+        """on_after_start / on_before_end of the top layer, from its occurrence. A timer
+        that stays the same is kept (a refresh at its moment must not cancel it)."""
+        wanted: dict[tuple[str, str], datetime.datetime] = {}
         layer = self._prog_layer()
         top = self._prog_class_top or ""
-        if layer is None or not top.startswith("program:"):
-            return
-        uid = top.split(":", 1)[1]
-        program = next((p for p in self._prog_active if p["uid"] == uid), None)
-        if program is None:
-            return
-        now = dt_util.now()
+        program = None
+        if layer is not None and top.startswith("program:"):
+            uid = top.split(":", 1)[1]
+            program = next((p for p in self._prog_active if p["uid"] == uid), None)
+        now = dt_util.utcnow()
         for event, edge, sign in (("on_after_start", "start", 1), ("on_before_end", "end", -1)):
+            if program is None or layer is None:
+                break
             spec = layer.events.get(event)
             if not spec or self._prog_domain not in spec or not program.get(edge):
                 continue
             at = dt_util.parse_datetime(program[edge])
             if at is None:
                 continue
-            at += sign * datetime.timedelta(hours=float(spec.get("hours") or 0))
-            if at <= now:
+            at = dt_util.as_utc(at + sign * datetime.timedelta(hours=float(spec.get("hours") or 0)))
+            wanted[(event, at.isoformat())] = at
+        timers: dict[tuple[str, str], Any] = dict(self._prog_timers or {})
+        for key in [k for k in timers if k not in wanted]:
+            timers.pop(key)()
+        for key, at in wanted.items():
+            if key in timers or at <= now:
                 continue
 
             @callback
-            def fire(_now: Any, event: str = event) -> None:
-                self.hass.async_create_task(self.gw_event(event, engine=True))
+            def fire(_now: Any, key: tuple[str, str] = key) -> None:
+                self._prog_timers.pop(key, None)
+                self.hass.async_create_task(self.gw_event(key[0], engine=True))
 
-            self._prog_timers.append(
-                async_call_later(self.hass, (at - now).total_seconds(), fire)
-            )
+            timers[key] = async_track_point_in_utc_time(self.hass, fire, at)
+        self._prog_timers = timers
 
     async def _prog_run(self, name: str) -> None:
         if not self.available:
@@ -1010,9 +1015,9 @@ class Program(Feature):
             self.async_on_remove(async_track_time_interval(self.hass, check, PREHEAT_CHECK))
 
     async def async_will_remove_from_hass(self) -> None:
-        for unsub in self._prog_timers:
+        for unsub in (self._prog_timers or {}).values():
             unsub()
-        self._prog_timers = []
+        self._prog_timers = {}
         self._prog_cancel_recheck()
         self._prog_suspend_cancel()
         if self._prog_preheat_conf() is not None:

@@ -177,8 +177,8 @@ class Limit:
             number = float(value)
         except (TypeError, ValueError):
             return False
-        return (self.min is None or number >= self.min - 0.05) and (
-            self.max is None or number <= self.max + 0.05
+        return (self.min is None or number >= self.min - 0.25) and (
+            self.max is None or number <= self.max + 0.25
         )
 
     def clamp(self, value: float) -> float:

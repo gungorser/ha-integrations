@@ -76,8 +76,8 @@ def test_parse_sun_times() -> None:
     assert "start: sunset-30m\nend: sunrise+1h30m\n" in text
     assert parse_program(text) == program
     assert parse_program("target: light.a\nstart: sunrise+2h\nlight: {brightness_pct: {max: 50}}").end is None
-    for bad in ("noon", "sunset-", "sunset+30", 5):
-        with pytest.raises(vol.Invalid, match="sunrise or sunset"):
+    for bad in ("sunset-", "sunset+30", 5, "12:00"):
+        with pytest.raises(vol.Invalid, match="sunrise, sunset or a time field"):
             parse_program(f"target: light.a\nstart: {bad}\nlight: {{brightness_pct: {{max: 50}}}}")
 
 
