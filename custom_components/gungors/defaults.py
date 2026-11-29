@@ -1,7 +1,7 @@
 """The default chain: the values of each domain's presets, per entity.
 
 A pushbutton has none of the UI's freedom: it acts by named presets (light
-`off`, `on`, `dim`, `night`; climate `off`, `heat`; cover `savecost`). Their
+`off`, `on`, `dim`, `night`, `warm`; climate `off`, `heat`; cover `savecost`). Their
 values come from a chain of links, written as YAML (gungors Configure >
 Varsayılanlar)::
 
@@ -10,6 +10,7 @@ Varsayılanlar)::
         on: {rgb_color: white, brightness_pct: 100}
         dim: {brightness_pct: 10}
         night: {rgb_color: red}
+        warm: {color_temp_kelvin: 2700}
       climate:
         heat: {temperature: 21}
       cover:
@@ -21,7 +22,7 @@ Varsayılanlar)::
     - name: salon
       target: {area_id: salon}      # area ids/names, entity ids (a list = or)
       light:
-        on: {rgb_color: yellow}
+        warm: {color_temp_kelvin: 2200}
     - name: winter
       when: [{condition: state, entity_id: input_boolean.winter, state: "on"}]
       climate:
@@ -39,7 +40,7 @@ Varsayılanlar)::
   a restart gives the same result.
 - Axes: light `brightness_pct`, `rgb_color`, `color_temp_kelvin`; climate
   `state` (heat/off), `temperature`; cover `current_position`. `dim` carries
-  only brightness, `night` only colour; `off` turns a light off. A climate `off`
+  only brightness, `night` only colour, `warm` only a colour temperature; `off` turns a light off. A climate `off`
   may heat at a low temperature (`{state: heat, temperature: 5}`); on a scalar
   axis `off` is never above `on`/`heat`.
 
@@ -58,7 +59,7 @@ import voluptuous as vol
 import yaml
 
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import ConditionError, HomeAssistantError
 from homeassistant.helpers import (
     area_registry as ar,
     condition as condition_helper,
@@ -87,6 +88,7 @@ AXES: dict[str, dict[str, dict[str, str]]] = {
         "on": {"state": "on", "brightness_pct": "brightness", **_LIGHT_COLOUR},
         "dim": {"brightness_pct": "brightness"},
         "night": dict(_LIGHT_COLOUR),
+        "warm": {"color_temp_kelvin": "color_temp"},
     },
     "climate": {
         "off": {"state": "hvac_mode", "temperature": "temperature"},
@@ -104,6 +106,7 @@ BUILTIN: dict[str, dict[str, dict[str, Any]]] = {
         "on": {"on": True, "brightness": 100.0, "color": (255, 255, 255)},
         "dim": {"brightness": 10.0},
         "night": {"color": (255, 0, 0)},
+        "warm": {"color_temp": 2700.0},
     },
     "climate": {
         "off": {"hvac_mode": "off"},
@@ -438,6 +441,10 @@ class DefaultsManager:
             check = self._checks.get(link.name)
             try:
                 ok = check() if check is not None else True
+            except ConditionError as err:
+                # e.g. sun.sun not loaded yet at startup: off until its state arrives
+                _LOGGER.debug("default %s: condition not met yet: %s", link.name, err)
+                ok = False
             except Exception as err:  # noqa: BLE001
                 _LOGGER.warning("default %s: condition failed: %s", link.name, err)
                 ok = False

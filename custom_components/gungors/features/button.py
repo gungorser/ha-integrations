@@ -32,7 +32,7 @@ wrapper's, else the linked device's area. Each function uses its domain's
 entities of the target. Entities a gungors wrapper drives (the hidden
 originals) are never targeted. A custom function's `target` is its action's.
 
-`light` (the presets of each light, defaults.py: `off`, `on`, `dim`, `night`,
+`light` (the presets of each light, defaults.py: `off`, `on`, `dim`, `night`, `warm`,
 clamped by its programs; `single:` / `double:` / `hold:` may name another preset):
 
 - single: a light of the target on -> all `off`; all off -> all `on`.
@@ -501,7 +501,7 @@ class Buttons(_ButtonBase):
             return {"hvac_mode": HVACMode.OFF}
         if values.get("on") is False:
             return {"on": False}
-        if name in ("dim", "night"):
+        if name in ("dim", "night", "warm"):
             state = self._btn_light_data(presets.get("on", {}))
             current = self.hass.states.get(entity_id)
             if current is not None and current.state == STATE_ON:
@@ -515,7 +515,7 @@ class Buttons(_ButtonBase):
                     state.pop("color_temp_kelvin", None)
                     state["rgb_color"] = tuple(attrs["rgb_color"])
             axis = self._btn_light_data(values)
-            if name == "night" and axis:
+            if name in ("night", "warm") and axis:
                 state.pop("rgb_color", None)
                 state.pop("color_temp_kelvin", None)
             return {"on": True, **state, **axis}

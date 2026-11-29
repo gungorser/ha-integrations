@@ -21,7 +21,7 @@ Axes (Home Assistant's names): light `brightness_pct`, `rgb_color`,
 `color_temp_kelvin`; climate `temperature`; cover `current_position`. A numeric
 axis takes `min` and/or `max` (a fixed value: min = max); `rgb_color` takes a
 colour or a list of colours (names or [r, g, b]). `enforced_presets` names
-presets of the domain (defaults.py: light off/on/dim/night, climate off/heat,
+presets of the domain (defaults.py: light off/on/dim/night/warm, climate off/heat,
 cover savecost) the device is kept at.
 
 A program is a link of the default chain (defaults.py): its limits clamp the
@@ -62,7 +62,7 @@ DOMAINS: dict[str, str] = {
 PRESET_ATTRS = {"light": "light_presets", "climate": "climate_presets", "cover": "cover_presets"}
 # The presets of each domain (defaults.py holds their values).
 PRESETS: dict[str, tuple[str, ...]] = {
-    "light": ("off", "on", "dim", "night"),
+    "light": ("off", "on", "dim", "night", "warm"),
     "climate": ("off", "heat"),
     "cover": ("savecost",),
 }
@@ -425,9 +425,9 @@ def parse_program(description: str | None) -> Program:
     if "color" in parsed and "color_temp" in parsed:
         raise vol.Invalid("rgb_color and color_temp_kelvin can't be in the same program")
     enforced = parsed.get("light_presets")
-    if enforced is not None and "on" in enforced.options and {"dim", "night"} & set(enforced.options):
+    if enforced is not None and "on" in enforced.options and {"dim", "night", "warm"} & set(enforced.options):
         raise vol.Invalid(
-            "light: enforced_presets: 'on' sets brightness and colour; it can't go with dim or night"
+            "light: enforced_presets: 'on' sets brightness and colour; it can't go with dim, night or warm"
         )
     if not parsed and not dropped:
         raise vol.Invalid(f"at least one rule under {', '.join(domains)}")
