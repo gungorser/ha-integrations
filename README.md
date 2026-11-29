@@ -74,13 +74,14 @@ restart).
 ## Configure (UI)
 
 Since 1.20.0 gungors has one config entry (Settings > Devices & services > Gungor
-Customizations, `config_flow.py`, logo in `brand/`). Configure opens a menu Alanlar /
-Varsayılanlar / Services; Services is a menu Immich / Budget Thuis. Forms use closed sections that their header
+Customizations, `config_flow.py`, logo in `brand/`). Configure opens a menu Ev konfigürasyonu /
+Services; Services is a menu Immich / Budget Thuis. Forms use closed sections that their header
 opens and closes (Home Assistant does not nest sections, so the menus give the upper level).
 Each form saves on submit:
 
-- Alanlar (3.0.0): the house-wide times and the fields of the fixed classes (one section each).
-- Varsayılanlar (3.0.0): the default classes (below) as YAML in one text box, checked on save.
+- Ev konfigürasyonu (3.0.0): the house-wide times and the fields of the fixed classes (one section each).
+  The classes themselves are YAML, `gungors: defaults:` (ha-configs `gungors/packages/gungors.yaml`,
+  since 3.0.3; `gungors.reload` applies a change; without it the built-in `defaults.yaml`).
 - Services > Immich: sections general, users, people, trips, faceless photos, Partou. Users are a list (add /
   remove, name + API key; HA's list editor also edits it as YAML); a stored key shows empty and
   stays when left empty. People and the trip details are YAML fields. An empty address turns
@@ -107,8 +108,8 @@ kept so a rollback to 1.x still finds it.
 ## Default classes (gungors 3)
 
 What a device does by default, and what it may do, comes from classes (`classes.py`,
-`defaults.py`; built-in `defaults.yaml`; Configure > Varsayılanlar). The developer writes the
-classes; the user makes instances: fixed ones in Configure > Alanlar, program ones in the
+`defaults.py`; YAML `gungors: defaults:`, else the built-in `defaults.yaml`). The developer writes the
+classes; the user makes instances: fixed ones in Configure > Ev konfigürasyonu, program ones in the
 program card (calendar entries, below).
 
 ```yaml

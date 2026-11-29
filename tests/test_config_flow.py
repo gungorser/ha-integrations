@@ -1,6 +1,8 @@
 """Config entry and options flow: the default chain and Immich in the UI, imported from YAML."""
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import datetime
 
 import pytest
@@ -65,7 +67,7 @@ async def test_yaml_is_imported_into_an_entry(hass: HomeAssistant) -> None:
     options = entries[0].options
     # The older presets are kept (a rollback); the built-in classes apply.
     assert options["presets"]["light"]["dim"] == {"brightness_pct": 20}
-    assert options["defaults"] == BUILTIN_TEXT
+    assert "defaults" not in options
     assert dim(hass) == 50.0
     assert options["immich"]["users"] == {"sercan": "k1", "melike": "k2"}
     assert options["immich"]["partou"]["password"] == "pw"
@@ -84,7 +86,7 @@ async def test_entry_wins_and_yaml_gets_a_repair(hass: HomeAssistant) -> None:
     await hass.async_block_till_done()
     # An entry without classes gets the built-in ones.
     assert dim(hass) == 50.0
-    assert entry.options["defaults"] == BUILTIN_TEXT
+    assert "defaults" not in entry.options
     assert entry.options["presets"] == {"light": {"dim": {"brightness_pct": 30}}}
     assert ir.async_get(hass).async_get_issue(DOMAIN, "yaml_ignored") is not None
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
@@ -97,7 +99,7 @@ async def test_user_step_single_instance(hass: HomeAssistant) -> None:
     assert result["type"] is FlowResultType.FORM
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["options"] == {"presets": {}, "defaults": BUILTIN_TEXT}
+    assert result["options"] == {"presets": {}}
     await hass.async_block_till_done()
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
@@ -106,10 +108,10 @@ async def test_user_step_single_instance(hass: HomeAssistant) -> None:
 
 
 async def _open(hass: HomeAssistant, entry: MockConfigEntry, *path: str) -> dict:
-    """Configure: menu Varsayılanlar / Services, Services: menu Immich / Budget Thuis."""
+    """Configure: menu Ev konfigürasyonu / Services, Services: menu Immich / Budget Thuis."""
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.MENU
-    assert result["menu_options"] == ["fields", "defaults", "services"]
+    assert result["menu_options"] == ["fields", "services"]
     for step in path:
         result = await hass.config_entries.options.async_configure(
             result["flow_id"], {"next_step_id": step}
@@ -118,28 +120,25 @@ async def _open(hass: HomeAssistant, entry: MockConfigEntry, *path: str) -> dict
     return result
 
 
-async def test_defaults_form_checks_and_applies(hass: HomeAssistant) -> None:
-    entry = await _entry(hass, {"presets": {}, "defaults": BUILTIN_TEXT})
-    result = await _open(hass, entry, "defaults")
-    shown = voluptuous_serialize.convert(result["data_schema"], custom_serializer=cv.custom_serializer)
-    assert shown[0]["name"] == "defaults"
-    for bad in (
-        "classes:\n  global:\n    defaults: {light: {dim: {volume: 3}}}\n",
-        "classes:\n  x:\n    base: nowhere\n",
-        "classes:\n  x:\n    events: {on_exit: {light: 'off'}}\n",
-        "- name: global\n",  # the older chain
-    ):
-        result = await hass.config_entries.options.async_configure(
-            result["flow_id"], {"defaults": bad}
-        )
-        assert result["type"] is FlowResultType.FORM, bad
-        assert result["errors"] == {"base": "invalid"}
-    text = "classes:\n  global:\n    ui: fixed\n    defaults: {light: {dim: {brightness_pct: 25}}}\n"
-    result = await hass.config_entries.options.async_configure(result["flow_id"], {"defaults": text})
-    assert result["type"] is FlowResultType.CREATE_ENTRY
+async def test_classes_come_from_yaml(hass: HomeAssistant) -> None:
+    """`gungors: defaults:` (a mapping, ha-configs gungors.yaml) gives the classes, also next
+    to an entry; an old `defaults` option is dropped; gungors.reload reads it again."""
+    entry = MockConfigEntry(domain=DOMAIN, data={}, options={"presets": {}, "defaults": BUILTIN_TEXT})
+    entry.add_to_hass(hass)
+    classes = {"classes": {"global": {"ui": "fixed", "defaults": {"light": {"dim": {"brightness_pct": 25}}}}}}
+    assert await async_setup_component(hass, DOMAIN, {DOMAIN: {"defaults": classes}})
     await hass.async_block_till_done()
-    assert entry.options["defaults"] == text
     assert dim(hass) == 25.0
+    assert "defaults" not in entry.options
+    assert ir.async_get(hass).async_get_issue(DOMAIN, "yaml_ignored") is None
+    classes["classes"]["global"]["defaults"]["light"]["dim"]["brightness_pct"] = 35
+    with patch(
+        "custom_components.gungors.async_integration_yaml_config",
+        return_value={DOMAIN: {"defaults": classes}},
+    ):
+        hass.bus.async_fire(f"event_{DOMAIN}_reloaded")
+        await hass.async_block_till_done()
+    assert dim(hass) == 35.0
 
 
 def _immich_input(**changes) -> dict:
@@ -266,7 +265,7 @@ async def test_immich_form_video_scan(hass: HomeAssistant) -> None:
 
 
 async def test_fields_form(hass: HomeAssistant) -> None:
-    entry = await _entry(hass, {"presets": {}, "defaults": BUILTIN_TEXT})
+    entry = await _entry(hass, {"presets": {}})
     result = await _open(hass, entry, "fields")
     names = [f["name"] for f in voluptuous_serialize.convert(
         result["data_schema"], custom_serializer=cv.custom_serializer)]

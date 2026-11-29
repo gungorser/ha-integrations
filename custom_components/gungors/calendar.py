@@ -12,8 +12,7 @@ times of each occurrence. The entries live in
 the program manager (program.py), which refuses a change that leaves an entry
 unreadable or makes two entries conflict; the error shows where the change was
 made (the calendar dialog, the program card, a service call). The values the
-programs clamp come from the default chain (defaults.py, gungors Configure >
-Varsayılanlar); the `defaults` attribute shows its chain as text, and an older
+programs clamp come from the default classes (defaults.py, YAML `gungors: defaults:`); the `defaults` attribute shows its chain as text, and an older
 `defaults:` option here is ignored with a warning.
 `gungors.pause_program` / `gungors.resume_program` (field `uid`) pause and resume
 an entry's running occurrence; the `paused` attribute lists the paused entries.
@@ -88,7 +87,7 @@ async def async_setup_platform(
     if config.get(CONF_DEFAULTS):
         _LOGGER.warning(
             "calendar.program `defaults:` is ignored since gungors 2.0: the default chain "
-            "(gungors Configure > Varsayılanlar) holds the values"
+            "(gungors: defaults:) holds the values"
         )
     await manager.async_configure()
     async_add_entities([ProgramCalendar(config[CONF_NAME])], True)
@@ -264,7 +263,7 @@ class ProgramCalendar(CalendarEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.async_on_remove(self._manager.add_listener(self._entries_changed))
-        # the `defaults` attribute follows the chain (Configure > Varsayılanlar)
+        # the `defaults` attribute follows the classes (`gungors: defaults:`)
         self.async_on_remove(async_get_defaults(self.hass).add_listener(self.async_write_ha_state))
 
     def _entries_changed(self) -> None:

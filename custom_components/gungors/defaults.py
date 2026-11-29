@@ -1,7 +1,7 @@
 """The default classes in use: presets, limits and events per entity.
 
-The classes YAML (classes.py) is set in gungors Configure > Varsayılanlar; the
-built-in one is `defaults.yaml`. The user's values for the fields of the fixed
+The classes YAML (classes.py) is `gungors: defaults:` in the YAML config (ha-configs
+gungors.yaml); without it the built-in `defaults.yaml`. The user's values for the fields of the fixed
 classes (and the house-wide fields) are the entry option `fields`:
 `{"": {wakeup_time: "07:00"}, "global": {heat: cozy}}`.
 
