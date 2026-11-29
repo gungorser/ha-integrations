@@ -38,7 +38,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN
 from .immich import CONF_IMMICH, DATA_IMMICH, IMMICH_SCHEMA, ImmichManager
-from .defaults import async_get_defaults, dump_links, links_from_presets
+from .defaults import BUILTIN_TEXT, async_get_defaults, is_classes
 from .presets import CONF_PRESETS, presets_schema
 
 CONF_DEFAULTS = "defaults"
@@ -140,12 +140,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 
 def _yaml_defaults(yaml_conf: dict[str, Any]) -> str | None:
-    """The chain from `gungors: defaults:`, or from the older `presets:`."""
-    if yaml_conf.get(CONF_DEFAULTS):
-        return yaml_conf[CONF_DEFAULTS]
-    if yaml_conf.get(CONF_PRESETS):
-        return dump_links(links_from_presets(yaml_conf[CONF_PRESETS]))
-    return None
+    """The classes from `gungors: defaults:` (the older chain or presets: the built-in ones)."""
+    text = yaml_conf.get(CONF_DEFAULTS)
+    return text if text and is_classes(text) else None
 
 
 def _import_data(yaml_conf: dict[str, Any]) -> dict[str, Any]:
@@ -191,19 +188,18 @@ async def _async_entry_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 async def _async_apply_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     options = entry.options
-    if "defaults" not in options:
-        # gungors before 2.0: the presets become the chain (they stay for a rollback).
-        try:
-            presets = presets_schema(options.get("presets") or {})
-        except vol.Invalid:
-            presets = {}
-        text = dump_links(links_from_presets(presets))
-        _LOGGER.warning("gungors presets turned into the default chain:\n%s", text)
-        options = {**options, "defaults": text}
+    if not is_classes(options.get("defaults")):
+        # gungors before 3.0: the default chain gives way to the built-in classes; the
+        # chain stays in `defaults_2x` for a rollback.
+        _LOGGER.warning("gungors defaults: the default chain is replaced by the built-in classes")
+        options = {**options, "defaults": BUILTIN_TEXT}
+        if entry.options.get("defaults"):
+            options["defaults_2x"] = entry.options["defaults"]
         hass.config_entries.async_update_entry(entry, options=options)
     defaults = async_get_defaults(hass)
-    if not defaults.ready or defaults.source != options.get("defaults"):
-        await defaults.async_set(options.get("defaults"))
+    fields = options.get("fields") or {}
+    if not defaults.ready or defaults.source != options.get("defaults") or defaults.fields != fields:
+        await defaults.async_set(options.get("defaults"), fields)
     immich = options.get("immich")
     await _async_setup_immich(hass, IMMICH_SCHEMA(dict(immich)) if immich else None)
     await _async_setup_budget_thuis(hass, options.get("budget_thuis"))

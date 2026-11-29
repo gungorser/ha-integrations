@@ -74,13 +74,13 @@ restart).
 ## Configure (UI)
 
 Since 1.20.0 gungors has one config entry (Settings > Devices & services > Gungor
-Customizations, `config_flow.py`, logo in `brand/`). Configure opens a menu Varsayılanlar /
-Services; Services is a menu Immich / Budget Thuis. Forms use closed sections that their header
+Customizations, `config_flow.py`, logo in `brand/`). Configure opens a menu Alanlar /
+Varsayılanlar / Services; Services is a menu Immich / Budget Thuis. Forms use closed sections that their header
 opens and closes (Home Assistant does not nest sections, so the menus give the upper level).
 Each form saves on submit:
 
-- Varsayılanlar (2.0.0): the default chain (below) as YAML in one text box, checked on save
-  (an error names the link and the axis).
+- Alanlar (3.0.0): the house-wide times and the fields of the fixed classes (one section each).
+- Varsayılanlar (3.0.0): the default classes (below) as YAML in one text box, checked on save.
 - Services > Immich: sections general, users, people, trips, faceless photos, Partou. Users are a list (add /
   remove, name + API key; HA's list editor also edits it as YAML); a stored key shows empty and
   stays when left empty. People and the trip details are YAML fields. An empty address turns
@@ -104,67 +104,69 @@ Presetler) into the chain once: light `default` gives `on` its brightness and co
 and `night` stay, a cover sun template becomes `global` 100 plus `gece` 0; the `presets` key is
 kept so a rollback to 1.x still finds it.
 
-## Default chain and presets
+## Default classes (gungors 3)
 
-Pushbuttons have none of the UI's freedom: they act by named presets. Each domain has fixed
-presets; their values come from a chain of links (`defaults.py`; Configure > Varsayılanlar):
-
-| Domain | Preset | Axes | Built-in |
-|---|---|---|---|
-| light | `off` | state | off |
-| light | `on` | brightness, colour | white 100 % |
-| light | `dim` | brightness only | 10 % |
-| light | `night` | colour only | red |
-| light | `warm` | colour temperature only | 2700 K |
-| climate | `off` | state (heat at a temperature too) | off |
-| climate | `heat` | temperature | 21 °C |
-| cover | `savecost` | position | 100 (`gece`: 0) |
+What a device does by default, and what it may do, comes from classes (`classes.py`,
+`defaults.py`; built-in `defaults.yaml`; Configure > Varsayılanlar). The developer writes the
+classes; the user makes instances: fixed ones in Configure > Alanlar, program ones in the
+program card (calendar entries, below).
 
 ```yaml
-- name: global                 # always the root, first
-  light:
-    on: {rgb_color: white, brightness_pct: 100}
-    dim: {brightness_pct: 10}
-    night: {rgb_color: red}
-    warm: {color_temp_kelvin: 2700}
-  climate:
-    heat: {temperature: 21}
-  cover:
-    savecost: {current_position: 100}
-- name: gece                   # the built-in chain has this link too
-  when: [{condition: state, entity_id: sun.sun, state: below_horizon}]
-  cover:
-    savecost: {current_position: 0}
-- name: salon
-  target: {area_id: salon}      # area ids/names, entity ids; a list = or
-  light:
-    on: {rgb_color: yellow}
-- name: winter
-  when: [{condition: state, entity_id: input_boolean.winter, state: "on"}]
-  climate:
-    off: {state: heat, temperature: 5}
+fields:                               # house-wide fields (times), no class
+  wakeup_time: {default: "07:00", selector: {time: {}}}
+classes:
+  global:
+    ui: fixed                         # one instance, target all, the bottom of every stack
+    fields:
+      heat: {default: cozy, selector: {preset: {domain: climate}}}
+      cozy_temperature: {default: 21, selector: {number: {min: 5, max: 30, step: 0.5}}}
+    defaults:                         # presets: static values per domain
+      light: {dim: {brightness_pct: 50}, warm: {color_temp_kelvin: 2200}}
+      climate: {cozy: {temperature: "{{ fields.cozy_temperature }}"}}
+    events:
+      on_entry: {climate: "{{ fields.heat }}"}
+      on_single: {light: ['on', 'off']}   # a list toggles / cycles
+  bedroom:
+    ui: program                       # offered in the program card
+    base: "{{ ['global'] + (['nightlight'] if fields.nightlight else []) }}"
+    fields:
+      heat: {default: inherit, selector: {preset: {domain: climate}}}
+      nightlight: {default: false, selector: {boolean: {}}}
+    defaults: {light: {night: {rgb_color: red}}}
+    limits: {light: {brightness_pct: {max: dim}, rgb_color: [night]}}
+    events: {on_entry: {light: night}, on_morning: null}
+  nightlight:
+    mixin: bedroom                    # never offered; added by a class's base
+    events: {on_entry: {light: nightlamp}}
 ```
 
-- A link sets only what it names; the rest comes from its parent: `parent:` (a link above it)
-  or else the active link before it. A link whose parent is not active sits on that one's
-  parent. `target` limits a link to areas or entities, `when` (Home Assistant conditions, all
-  must hold; checked on their entities' changes and every minute) switches it on and off.
-  Neither changes the order: later links override earlier ones along their chain. Two sibling
-  branches that set the same axis on one entity conflict: a warning in the log, the earlier
-  one wins. The result is worked out again every time, so a restart gives the same chain.
-- Axes (Home Assistant's names): light `brightness_pct`, `rgb_color` (a name or `[r, g, b]`),
-  `color_temp_kelvin`, `state`; climate `state` (`heat`/`off`), `temperature`; cover
-  `current_position`. `dim` carries only brightness, `night` only colour, `warm` only a colour temperature.
-- Programs (below) are links above the chain that only clamp its values.
-- Each entity with `program` keeps its selected preset (restored over a restart): a preset
-  request (a pushbutton, a rerun) selects it, turning on or off otherwise selects `on`/`heat`
-  or `off`, a UI change keeps it. Whenever the selected preset's values change (a link's
-  condition, a program's start, end or pause, a suspension's end) and when gungors starts,
-  the selected preset runs once again; nothing is sent when its values did not change. It
-  never locks. On the first start of 2.0 the selection is taken from the state and nothing
-  is sent.
-- A light remembers its brightness and colour while off: `on` sets both from the preset,
-  `dim` only the brightness, `night` the colour and `warm` the colour temperature of the remembered state.
+- `on` and `off` are built in for every domain and never defined: light `on` turns on with the
+  remembered state, climate `on` heats at the remembered temperature, cover `on` opens, `off`
+  closes. Presets are never overridden (a later class giving a name already defined is ignored,
+  with a warning).
+- `base`: a class, a list or a template on the class's fields. A mixin comes after the class
+  that adds it (it refines it), other bases before. Fields: `default: inherit` takes the base's
+  value; a plain value in a subclass fixes the field (it is not asked).
+- `limits`: per axis `min`/`max` or a colour list, values may name presets (`max: dim`). Any
+  Home Assistant name: brightness/brightness_pct are one axis, rgb/hs/xy/color_temp_kelvin
+  another. A light without colours takes a near-white colour as its nearest colour
+  temperature (in its range); a colour it can't show is an error in the log.
+- `events` (merged per domain, the most derived class wins, `null` disables): `on_entry` (an
+  instance becomes the top of an entity's stack: its start, or the end of the one above it),
+  `on_single`/`on_double`/`on_hold` (pushbuttons), `on_emergency` (five button presses on,
+  off, on, off, on within 3 s each: the limits are lifted for a minute), `on_morning`/
+  `on_evening` (sun.sun), `on_after_start`/`on_before_end` (with `hours`). A value is a preset,
+  a list (the next one after the current) or a template.
+- The stack of an entity: the fixed instances, then the active programs by start. Its top
+  gives the presets, limits and events. Each layer keeps its own memory of the state; when it
+  ends its memory goes and the one below returns. An engine event (`on_entry`, the sun,
+  timers) on a light that is off only remembers the preset; the next turn-on uses it.
+- Entry options: `defaults` (the classes YAML; an older chain is replaced by the built-in
+  classes and kept in `defaults_2x`), `fields` (`{"": {house fields}, "global": {...}}`).
+  Websocket `gungors/classes`: the house fields, the fixed classes' fields and the program
+  classes with the fields they ask (a `preset` selector as a select of the class's presets).
+- Entity attributes: `preset` (the selected one), `presets` (their values now), `layer` (the
+  top layer: `fixed:<class>`, `program:<uid>`, `rules:<uid>`).
 
 ## Pushbuttons
 
@@ -200,12 +202,14 @@ event:
   form still reads.
 - Slots are `<button>_<gesture>` (`single`, `double`, `hold`; a one-button model's are button
   1's). The `custom` feature (`{<slot>: {action, target, data}}`) takes any slot left free.
-- `light`: single `off` / `on`; double `dim` (at `dim` already: back to `on`'s brightness);
-  hold `night` (in `night` already: back to `on`'s colour). An off light turns on with its
-  remembered state plus the gesture's axis. The presets are each light's own (its chain,
-  clamped by its programs), so a press never breaks a program (args `single:`, `double:`,
-  `hold:` name another preset, e.g. `double: warm`). Five single presses on, off, on, off, on, each within 3 s,
-  suspend a light's programs for a minute (sudo): it lights at the chain's own `on`.
+- Each gesture is first the targets' class event (`on_single`, `on_double`, `on_hold`, one
+  decision for the whole target from its first lit entity); when the class does not define it,
+  or the button names a preset (`single:`, `double:`, `hold:`), the old function below runs.
+  Built in: light single `on`/`off`, double `dim`/`off`, hold `warm`/`white`; climate single
+  `on`/`off`; cover single `open`/`closed` (a press while it moves stops it).
+- `light` (old function): single `off` / `on`; double `dim`; hold `night`, with their
+  remembered state plus the gesture's axis. Five single presses on, off, on, off, on, each
+  within 3 s, run the class's `on_emergency` (else full white) past the limits for a minute.
 - `climate`: toggles `off` / `heat` (one blink: green on, blue off; red when a program keeps the
   heating on). `program`: starts or stops the timeless program (two blinks).
 - `cover`: single open, double close (physical: through an open window), a press while it moves stops it; hold closes the whole
@@ -225,8 +229,24 @@ Tests: `pip install pytest-homeassistant-custom-component`, then `pytest`.
 ## Programs
 
 `calendar.program` (`calendar: - platform: gungors`, see `calendar.py`) holds the programs.
-Each entry is a time window (it may repeat) whose description is the program, in YAML: limits
-grouped by domain, then by axis (format 5, gungors 2.0):
+Each entry is a time window (it may repeat) whose description is the program, in YAML.
+
+Since 3.0 an entry is best an instance of a program class (above):
+
+```yaml
+class: bedroom
+target: {area_id: yatak}
+fields: {heat: cozy, nightlight: false}   # only the fields the class asks
+start: parents_sleep_time+1h              # optional: sunrise/sunset or a house time field
+end: wakeup_time
+```
+
+The class must be `ui: program`, the fields must be ones it asks, a time field must exist.
+Several entries with the same name are one instance at several times (a weekday and a weekend
+entry).
+
+The older form (rules programs) still works: limits grouped by domain, then by axis (format
+5, gungors 2.0); it is a layer of the class below it, with its own memory:
 
 ```yaml
 target: {area_id: bebek}         # or [Salon, light.melike]: area ids/names, entity ids

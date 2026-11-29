@@ -16,6 +16,7 @@
         "title": "Gungor Customizations",
         "description": "What do you want to set up?",
         "menu_options": {
+          "fields": "Alanlar: times and the house's own choices (fixed classes)",
           "defaults": "Varsayılanlar: preset values (default chain)",
           "services": "Services: Immich and Budget Thuis"
         }
@@ -151,9 +152,24 @@
       },
       "defaults": {
         "title": "Varsayılanlar",
-        "description": "The default chain as YAML: the values of the presets (light off/on/dim/night, climate off/heat, cover savecost). Links in order; `global` first; `target`, `when` (conditions) and `parent` are optional. Programs only limit these values.{error}",
+        "description": "The default classes as YAML (fields, classes: ui fixed/program, mixin, base, fields, defaults = presets, limits, events). Fixed classes are the bottom of every stack; program classes are offered in the program card.{error}",
         "data": {
-          "defaults": "Default chain (YAML)"
+          "defaults": "Default classes (YAML)"
+        }
+      },
+      "fields": {
+        "title": "Alanlar",
+        "description": "The house-wide times and the fields of the fixed default classes.",
+        "sections": {
+          "house": {
+            "name": "House"
+          },
+          "global": {
+            "name": "global"
+          },
+          "cover_insulation": {
+            "name": "cover_insulation"
+          }
         }
       }
     },

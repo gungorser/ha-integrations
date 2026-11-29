@@ -1,0 +1,138 @@
+"""Class programs (gungors 3): calendar entries that are instances of a default class."""
+from __future__ import annotations
+
+from datetime import timedelta
+
+from freezegun.api import FrozenDateTimeFactory
+import pytest
+
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+
+from custom_components.gungors.const import DOMAIN
+from custom_components.gungors.core import ENTITIES, Request
+from custom_components.gungors.rules import dump_program, parse_program
+
+from .test_program import (
+    BLIND, COVER, LAMP, LIGHT, THERMOSTAT, TRV, add_entry, brightness, lamp, setup_all, tick,
+)
+
+TARGET = [LIGHT, THERMOSTAT, COVER]
+RED = (255, 0, 0)
+
+
+def bedroom(**fields) -> dict:
+    return {"class": "bedroom", "target": TARGET, "fields": fields}
+
+
+def test_parse_class_program() -> None:
+    program = parse_program(
+        "class: bedroom\ntarget: {area_id: yatak}\nfields: {heat: cozy, nightlight: true}\n"
+        "start: parents_sleep_time+1h\nend: wakeup_time"
+    )
+    assert program.klass == "bedroom" and program.target == ("yatak",)
+    assert dict(program.fields) == {"heat": "cozy", "nightlight": True}
+    assert program.domains() == {"light", "climate", "cover"}
+    assert parse_program(dump_program(program)) == program
+
+
+async def test_validation(hass: HomeAssistant, calls) -> None:
+    await setup_all(hass)
+    with pytest.raises(HomeAssistantError, match="not a program class"):
+        await add_entry(hass, "x", {"class": "nightlight", "target": TARGET},
+                        timedelta(hours=1), timedelta(hours=2))
+    with pytest.raises(HomeAssistantError, match="unknown fields"):
+        await add_entry(hass, "x", bedroom(warm_temperature=30), timedelta(hours=1), timedelta(hours=2))
+    with pytest.raises(HomeAssistantError, match="unknown time field"):
+        await add_entry(hass, "x", {**bedroom(), "start": "noon"}, timedelta(hours=1), timedelta(hours=2))
+
+
+async def test_bedroom_entry_limits_and_exit(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    await setup_all(hass)
+    lamp(hass, False)
+    await hass.async_block_till_done()
+    await add_entry(hass, "Yatak", bedroom(heat="cozy"), timedelta(minutes=1), timedelta(hours=8))
+    await tick(hass, freezer, timedelta(minutes=1, seconds=2))
+    # on_entry: the light (off) only remembers night; heating cozy; covers closed.
+    assert hass.states.get(LIGHT).state == "off"
+    assert hass.states.get(LIGHT).attributes["preset"] == "night"
+    assert hass.states.get(LIGHT).attributes["layer"].startswith("program:")
+    state = hass.states.get(TRV)
+    assert (state.state, state.attributes["temperature"]) == ("heat", 21)
+    assert hass.states.get(BLIND).attributes["current_position"] == 0
+    # Turned on: red, at most dim (50 %).
+    await hass.services.async_call("light", "turn_on", {"entity_id": LIGHT}, blocking=True)
+    await hass.async_block_till_done()
+    data = calls.of("light", "turn_on", LAMP)[-1]
+    assert tuple(data["rgb_color"]) == RED and data["brightness"] <= 128
+    await hass.services.async_call("light", "turn_on", {
+        "entity_id": LIGHT, "brightness": 255, "rgb_color": [0, 0, 255]}, blocking=True)
+    await hass.async_block_till_done()
+    data = calls.of("light", "turn_on", LAMP)[-1]
+    assert tuple(data["rgb_color"]) == RED and data["brightness"] == 128
+    # The end: the lower layer's on_entry (warm) with its own memory.
+    await tick(hass, freezer, timedelta(hours=7, minutes=58))
+    await tick(hass, freezer, timedelta(minutes=2))
+    attrs = hass.states.get(LIGHT).attributes
+    assert attrs["layer"] == "fixed:cover_insulation"
+    data = calls.of("light", "turn_on", LAMP)[-1]
+    assert data["color_temp_kelvin"] == 2200 and "rgb_color" not in data
+
+
+async def test_emergency_lifts_the_limits(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    await setup_all(hass)
+    await add_entry(hass, "Yatak", bedroom(), timedelta(seconds=-1), timedelta(hours=8))
+    await tick(hass, freezer, timedelta(seconds=11))
+    entity = hass.data[DOMAIN][ENTITIES][LIGHT]
+    for on in (True, False, True, False, True):
+        preset = "night" if on else "off"
+        await entity.gw_request(Request(entity.gw_preset_data(preset), tags={"button"}, preset=preset))
+        await hass.async_block_till_done()
+        freezer.tick(timedelta(seconds=1))
+    # bedroom's on_emergency: full (white, 100 %), past its limits.
+    data = calls.of("light", "turn_on", LAMP)[-1]
+    assert data["brightness"] == 255 and tuple(data["rgb_color"]) == (255, 255, 255)
+    assert hass.states.get(LIGHT).attributes["preset"] == "full"
+
+
+async def test_edge_heat_timers(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    await setup_all(hass)
+    await add_entry(hass, "Bebek", bedroom(heat="rest", edgeheat=True, edge_heat="warm", edge_hours=1),
+                    timedelta(minutes=1), timedelta(hours=8))
+    await tick(hass, freezer, timedelta(minutes=1, seconds=2))
+    assert hass.states.get(TRV).attributes["temperature"] == 23  # edge: warm
+    await tick(hass, freezer, timedelta(hours=1))
+    assert hass.states.get(TRV).attributes["temperature"] == 18  # then rest
+    await tick(hass, freezer, timedelta(hours=6))
+    assert hass.states.get(TRV).attributes["temperature"] == 23  # the last hour: warm
+
+
+async def test_coverlight_mixin(hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory) -> None:
+    await setup_all(hass)
+    await add_entry(hass, "Bebek", bedroom(coverlight=True), timedelta(minutes=1), timedelta(hours=8))
+    await tick(hass, freezer, timedelta(minutes=1, seconds=2))
+    assert hass.states.get(BLIND).attributes["current_position"] == 15
+    await hass.services.async_call("cover", "set_cover_position",
+                                   {"entity_id": COVER, "position": 80}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(BLIND).attributes["current_position"] == 15
+
+
+async def test_ws_classes(hass: HomeAssistant, calls, hass_ws_client) -> None:
+    await setup_all(hass)
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "gungors/classes"})
+    result = (await client.receive_json())["result"]
+    assert set(result["programs"]) == {"bedroom", "livingroom"}
+    heat = next(f for f in result["programs"]["bedroom"] if f["name"] == "heat")
+    assert heat["default"] == "cozy"
+    assert heat["selector"]["select"]["options"] == ["off", "warm", "cozy", "rest", "frost"]
+    assert [f["name"] for f in result["fixed"]["global"]][:2] == ["light", "heat"]
+    assert result["fixed"]["cover_insulation"] == []
+    assert {f["name"] for f in result["house"]} >= {"wakeup_time", "kaan_sleep_time"}

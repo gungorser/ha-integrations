@@ -120,7 +120,8 @@ def external(attr: str, value: Any) -> Any:
 MAIN_COLORS = ("red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "white")
 # Attributes that are one dimension for conflicts.
 SAME_DIMENSION = {"color": "color", "color_temp": "color"}
-TOLERANCE = 0.05
+# Half a step of a brightness byte in % (100 / 255 / 2): a clamped 50 % sent as 128 holds.
+TOLERANCE = 0.25
 
 
 @dataclass(frozen=True)
@@ -167,13 +168,14 @@ class Constraint:
 
 SUN_EVENTS = ("sunrise", "sunset")
 _SUN_TIME = re.compile(
-    r"^(sunrise|sunset)\s*(?:([+-])\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?)?$", re.IGNORECASE
+    r"^([A-Za-z_][A-Za-z0-9_]*)\s*(?:([+-])\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?)?$"
 )
 
 
 @dataclass(frozen=True)
 class SunTime:
-    """A moment relative to the sun: `sunset-30m`, `sunrise+2h`, `sunrise+1h30m`."""
+    """A moment relative to the sun (`sunset-30m`, `sunrise+2h`, `sunrise+1h30m`) or to a
+    house-wide time field of the default classes (`kaan_sleep_time-30m`, defaults.py)."""
 
     event: str
     offset: timedelta = timedelta()
@@ -191,11 +193,14 @@ def parse_sun_time(key: str, value: Any) -> SunTime:
     match = _SUN_TIME.match(str(value).strip()) if isinstance(value, str) else None
     if match is None or (match.group(2) and not (match.group(3) or match.group(4))):
         raise vol.Invalid(
-            f"{key}: sunrise or sunset, with an optional offset (sunset-30m, sunrise+2h)"
+            f"{key}: sunrise, sunset or a time field, with an optional offset"
+            " (sunset-30m, sunrise+2h, kaan_sleep_time-30m)"
         )
     event, sign, hours, minutes = match.groups()
     offset = timedelta(hours=int(hours or 0), minutes=int(minutes or 0))
-    return SunTime(event.lower(), -offset if sign == "-" else offset)
+    if event.lower() in SUN_EVENTS:
+        event = event.lower()
+    return SunTime(event, -offset if sign == "-" else offset)
 
 
 @dataclass(frozen=True)
@@ -211,8 +216,13 @@ class Program:
     preheat: bool = True
     # Older rules dropped when it was read (for the log of a migration).
     dropped: tuple[str, ...] = field(default=(), compare=False)
+    # An instance of a default class (classes.py): its class and field values (as pairs).
+    klass: str | None = None
+    fields: tuple[tuple[str, Any], ...] = ()
 
     def domains(self) -> set[str]:
+        if self.klass is not None:
+            return set(PRESETS)
         return {DOMAINS[attr] for attr in self.rules}
 
 
@@ -340,6 +350,8 @@ def parse_program(description: str | None) -> Program:
     if not isinstance(data, dict):
         raise vol.Invalid("the description must be a mapping with target and rules")
     domains = list(PRESETS)
+    if "class" in data:
+        return _parse_class_program(data)
     unknown = set(data) - {"target", "start", "end", "timeless", "rules", *domains}
     if unknown:
         raise vol.Invalid(
@@ -438,6 +450,52 @@ def parse_program(description: str | None) -> Program:
     )
 
 
+def _target_list(target: Any) -> tuple[str, ...]:
+    if isinstance(target, str):
+        target = [target]
+    elif isinstance(target, dict) and target and set(target) <= {"area_id", "entity_id"}:
+        items: list[Any] = []
+        for key in ("area_id", "entity_id"):
+            part = target.get(key) or []
+            items += [part] if isinstance(part, str) else list(part)
+        target = items
+    if not isinstance(target, list) or not target or not all(
+        isinstance(t, str) and t.strip() for t in target
+    ):
+        raise vol.Invalid("target: an area, an entity id or a list of them")
+    return tuple(t.strip() for t in target)
+
+
+def _parse_class_program(data: dict[str, Any]) -> Program:
+    """`class: bedroom`, `target`, `fields`, optional `start`/`end` (the class and its
+    fields are checked against the default classes by the program manager)."""
+    unknown = set(map(str, data)) - {"class", "target", "fields", "start", "end"}
+    if unknown:
+        raise vol.Invalid(
+            f"unknown keys: {', '.join(sorted(unknown))} (known: class, target, fields, start, end)"
+        )
+    klass = data.get("class")
+    if not isinstance(klass, str) or not klass.strip():
+        raise vol.Invalid("class: the name of a program class")
+    fields = data.get("fields") or {}
+    if not isinstance(fields, dict):
+        raise vol.Invalid("fields: a mapping of field: value")
+    sun = {k: parse_sun_time(k, data[k]) for k in ("start", "end") if data.get(k) is not None}
+    return Program(
+        target=_target_list(data.get("target")), klass=klass.strip(),
+        fields=tuple(sorted((str(k), _plain(v)) for k, v in fields.items())), **sun,
+    )
+
+
+def _plain(value: Any) -> Any:
+    """A field value that keeps the Program hashable (lists as tuples)."""
+    if isinstance(value, list):
+        return tuple(_plain(v) for v in value)
+    if isinstance(value, dict):
+        raise vol.Invalid("a field value is a scalar or a list")
+    return value
+
+
 _PLAIN = re.compile(r"^[^\s\-?:,\[\]{}#&*!|>'\"%@`][^:#,\[\]{}]*$")
 _RESERVED = re.compile(
     r"^(y|n|yes|no|true|false|on|off|null|~|[-+.]?\d.*|\.(inf|nan))$", re.IGNORECASE
@@ -468,6 +526,13 @@ def _color_text(rgb: tuple[int, int, int]) -> Any:
 def dump_program(program: Program) -> str:
     """The description text of a program (YAML, grouped by domain and axis)."""
     lines = [f"target: {_scalar(list(program.target))}"]
+    if program.klass is not None:
+        lines.insert(0, f"class: {_scalar(program.klass)}")
+        if program.fields:
+            lines.append("fields: {" + ", ".join(
+                f"{_scalar(k)}: {_scalar(list(v) if isinstance(v, tuple) else v)}"
+                for k, v in program.fields
+            ) + "}")
     for key in ("start", "end"):
         if (moment := getattr(program, key)) is not None:
             lines.append(f"{key}: {moment}")

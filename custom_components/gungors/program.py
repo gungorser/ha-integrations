@@ -76,6 +76,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
+from .classes import Instance as ClassInstance
 from .rules import (
     DOMAINS,
     Program,
@@ -140,7 +141,20 @@ def _as_datetime(value: datetime.date | datetime.datetime) -> datetime.datetime:
 
 
 def sun_moment(hass: HomeAssistant, moment: SunTime, day: datetime.date) -> datetime.datetime | None:
-    """`moment` on `day` (house time), None if the sun doesn't rise or set that day."""
+    """`moment` on `day` (house time), None if the sun doesn't rise or set that day.
+    A house-wide time field (defaults.py) is its time on that day."""
+    if moment.event not in ("sunrise", "sunset"):
+        from .defaults import async_get_defaults  # noqa: PLC0415
+
+        value = async_get_defaults(hass).house_fields().get(moment.event)
+        try:
+            hour, minute = (int(p) for p in str(value).split(":")[:2])
+        except (TypeError, ValueError):
+            return None
+        at = datetime.datetime.combine(
+            day, datetime.time(hour, minute), dt_util.get_default_time_zone()
+        )
+        return at + moment.offset
     # astral.sun with HA's loaded time zone: no zoneinfo file read in the event loop.
     observer = Observer(hass.config.latitude, hass.config.longitude, hass.config.elevation)
     try:
@@ -816,6 +830,18 @@ class ProgramManager:
                         )
 
     def _check_targets(self, summary: str, program: Program) -> None:
+        if program.klass is not None:
+            self._check_class(summary, program)
+        from .defaults import async_get_defaults  # noqa: PLC0415
+
+        house = async_get_defaults(self.hass).house_fields()
+        for key in ("start", "end"):
+            moment = getattr(program, key)
+            if moment is not None and moment.event not in ("sunrise", "sunset") and moment.event not in house:
+                raise HomeAssistantError(
+                    f"'{summary}': {key}: unknown time field '{moment.event}'"
+                    f" (sunrise, sunset, {', '.join(house)})"
+                )
         areas = ar.async_get(self.hass)
         for target in program.target:
             if "." in target:
@@ -825,6 +851,30 @@ class ProgramManager:
                     )
             elif self._area_id(areas, target) is None:
                 raise HomeAssistantError(f"'{summary}': unknown area '{target}'")
+
+    def _check_class(self, summary: str, program: Program) -> None:
+        """A class program: a `ui: program` class, its asked fields, known time fields."""
+        from .defaults import async_get_defaults  # noqa: PLC0415
+
+        manager = async_get_defaults(self.hass)
+        cls = manager.config.classes.get(program.klass or "")
+        if cls is None or cls.ui != "program":
+            offered = ", ".join(manager.config.offered("program")) or "none"
+            raise HomeAssistantError(
+                f"'{summary}': '{program.klass}' is not a program class (offered: {offered})"
+            )
+        try:
+            resolved = manager.resolve(
+                ClassInstance(summary, program.klass, program.target, dict(program.fields))
+            )
+        except vol.Invalid as err:
+            raise HomeAssistantError(f"'{summary}': {err}") from err
+        unknown = [k for k, _ in program.fields if k not in resolved.asked]
+        if unknown:
+            raise HomeAssistantError(
+                f"'{summary}': unknown fields {', '.join(unknown)}"
+                f" (asked: {', '.join(resolved.asked)})"
+            )
 
     # --- targets -------------------------------------------------------------
 
@@ -916,6 +966,9 @@ class ProgramManager:
                     "start": i.start.isoformat(),
                     "end": i.end.isoformat(),
                     "rules": rules,
+                    **({"instance": ClassInstance(
+                        i.summary, i.program.klass, i.program.target, dict(i.program.fields)
+                    )} if i.program is not None and i.program.klass else {}),
                 }
                 for i, rules in pairs
             ]

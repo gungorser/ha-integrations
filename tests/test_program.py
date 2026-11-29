@@ -22,12 +22,7 @@ from pytest_homeassistant_custom_component.common import (
 
 from custom_components.gungors.const import DOMAIN
 from custom_components.gungors.core import ENTITIES, Request
-from custom_components.gungors.defaults import (
-    async_get_defaults,
-    dump_links,
-    links_from_presets,
-    parse_links,
-)
+from custom_components.gungors.defaults import async_get_defaults
 from custom_components.gungors.rules import (
     Constraint,
     dump_program,
@@ -153,92 +148,6 @@ def test_conflicts() -> None:
 
 
 # --- the default chain -----------------------------------------------------------
-
-
-def test_chain_parse_and_dump() -> None:
-    links = parse_links(
-        "- name: global\n  light:\n    on: {rgb_color: white, brightness_pct: 100}\n"
-        "    off: {state: 'off'}\n  climate:\n    heat: {state: heat, temperature: 21}\n"
-        "- name: winter\n  climate:\n    off: {state: heat, temperature: 5}\n"
-        "- name: salon\n  target: {area_id: salon}\n  parent: global\n"
-        "  light:\n    on: {rgb_color: yellow}\n"
-    )
-    assert [link.name for link in links] == ["global", "winter", "salon"]
-    assert links[1].presets == {"climate": {"off": {"hvac_mode": "heat", "temperature": 5.0}}}
-    assert links[2].target == ("salon",) and links[2].parent == "global"
-    assert parse_links(dump_links(links))[2].presets == links[2].presets
-    # Without a global, one is put first.
-    assert [link.name for link in parse_links("- name: gece\n")] == ["global", "gece"]
-    for bad in (
-        "- name: global\n  light:\n    dim: {rgb_color: red}\n",
-        "- name: global\n  light:\n    off: {state: 'on'}\n",
-        "- name: global\n  light:\n    custom: {brightness_pct: 3}\n",
-        "- name: global\n  cover:\n    savecost: {current_position: 140}\n",
-        "- name: global\n  climate:\n    off: {state: 'off', temperature: 5}\n",
-        "- name: a\n- name: a\n",
-        "- name: a\n  parent: b\n- name: b\n",
-        "- name: a\n- name: global\n",
-    ):
-        with pytest.raises(vol.Invalid):
-            parse_links(bad)
-
-
-def test_older_presets_as_a_chain() -> None:
-    sun = "{{ 100 if is_state('sun.sun', 'above_horizon') else 0 }}"
-    links = links_from_presets({
-        "light": {"default": {"on": False, "color": (255, 200, 150), "brightness": 80.0},
-                  "dim": {"brightness": 20.0}},
-        "cover": {"default": {"position": sun}},
-    })
-    assert [link.name for link in links] == ["global", "gece"]
-    assert links[0].presets["light"] == {
-        "on": {"color": (255, 200, 150), "brightness": 80.0}, "dim": {"brightness": 20.0},
-    }
-    assert links[1].presets == {"cover": {"savecost": {"position": 0.0}}}
-    fixed = links_from_presets({"cover": {"default": {"position": 40.0}}})
-    assert [link.name for link in fixed] == ["global"]
-    assert fixed[0].presets["cover"] == {"savecost": {"position": 40.0}}
-
-
-async def test_chain_resolution(hass: HomeAssistant) -> None:
-    salon = ar.async_get(hass).async_create("Salon")
-    registry = er.async_get(hass)
-    registry.async_get_or_create("light", "test", "a", suggested_object_id="a")
-    registry.async_update_entity("light.a", area_id=salon.id)
-    hass.states.async_set("input_boolean.film", "off")
-    defaults = async_get_defaults(hass)
-    await defaults.async_set(
-        "- name: global\n  light:\n    on: {brightness_pct: 80}\n"
-        "- name: salon\n  target: Salon\n  light:\n    on: {rgb_color: yellow}\n"
-        "- name: film\n  when: [{condition: state, entity_id: input_boolean.film, state: 'on'}]\n"
-        "  parent: global\n  light:\n    on: {brightness_pct: 30}\n"
-        "- name: kirmizi\n  parent: global\n  light:\n    on: {rgb_color: red}\n"
-    )
-    notified = []
-    defaults.add_listener(lambda: notified.append(1))
-    on = defaults.resolve("light.a")["on"]
-    # salon is a sibling of kirmizi under global: both set the colour, the earlier wins.
-    assert on == {"on": True, "brightness": 80.0, "color": (255, 255, 0)}
-    assert defaults.resolve("light.b")["on"]["color"] == RED
-    assert defaults.resolve("light.a")["dim"] == {"brightness": 10.0}
-    hass.states.async_set("input_boolean.film", "on")
-    await hass.async_block_till_done()
-    assert notified
-    assert defaults.resolve("light.a")["on"]["brightness"] == 30.0
-    # A middle link that ends: its children sit on its parent.
-    await defaults.async_set(
-        "- name: global\n"
-        "- name: film\n  when: [{condition: state, entity_id: input_boolean.film, state: 'off'}]\n"
-        "  light:\n    on: {brightness_pct: 30}\n"
-        "- name: gece\n  parent: film\n  light:\n    on: {rgb_color: red}\n"
-    )
-    assert defaults.resolve("light.a")["on"] == {"on": True, "brightness": 100.0, "color": RED}
-    assert defaults.resolve("climate.a") == {
-        "off": {"hvac_mode": "off"}, "heat": {"hvac_mode": "heat", "temperature": 21.0},
-    }
-
-
-# --- helpers -------------------------------------------------------------------
 
 
 def lamp(hass: HomeAssistant, on: bool, brightness: int | None = 120,
@@ -434,7 +343,7 @@ async def test_light_limits_and_presets(
     assert data["brightness"] == 76 and tuple(data["rgb_color"]) == RED
     attrs = hass.states.get(LIGHT).attributes
     assert attrs["program"][0]["rules"] == {"brightness_pct": {"max": 30}, "rgb_color": ["red"]}
-    assert attrs["presets"]["on"] == {"state": "on", "brightness_pct": 30, "rgb_color": [255, 0, 0]}
+    assert attrs["presets"]["on"] == {"state": "on"}  # on: the remembered state
     # Requests are clamped; turning off is free.
     await hass.services.async_call("light", "turn_on",
                                    {"entity_id": LIGHT, "brightness": 255, "rgb_color": [0, 0, 255]},
@@ -469,10 +378,10 @@ async def test_on_light_goes_back_at_the_end(
     await setup_all(hass)
     await add_entry(hass, "kaan", KAAN, timedelta(minutes=1), timedelta(hours=1))
     await tick(hass, freezer, timedelta(minutes=1, seconds=2))
-    assert tuple(calls.of("light", "turn_on", LAMP)[-1]["rgb_color"]) == RED
     await tick(hass, freezer, timedelta(hours=1))
+    # Its layer's memory goes with it: back to the state before it (200).
     data = calls.of("light", "turn_on", LAMP)[-1]
-    assert data["brightness"] == 255 and tuple(data["rgb_color"]) == WHITE
+    assert data["brightness"] == 200 and "rgb_color" not in data
 
 
 async def test_brightness_floor_keeps_the_light_on(
@@ -504,11 +413,11 @@ async def test_enforced_presets(
         "enforced_presets": ["dim"], "rgb_color": ["orange", "red"]}},
         timedelta(seconds=-1), timedelta(hours=1))
     await tick(hass, freezer, timedelta(seconds=11))
-    assert brightness(hass) == 26  # dim, 10 %
+    assert brightness(hass) == 128  # dim, 50 %
     await hass.services.async_call("light", "turn_on", {"entity_id": LIGHT, "brightness": 255},
                                    blocking=True)
     await hass.async_block_till_done()
-    assert brightness(hass) == 26
+    assert brightness(hass) == 128
     await add_entry(hass, "uyku", {"target": LIGHT, "light": {"enforced_presets": ["off"]}},
                     timedelta(hours=2), timedelta(hours=3))
     await tick(hass, freezer, timedelta(hours=2))
@@ -604,7 +513,7 @@ async def test_selected_preset_survives_a_restart(hass: HomeAssistant, calls) ->
     await setup_all(hass)
     # gungors starts: the selected preset runs again (dim, the light's own colour).
     assert hass.states.get(LIGHT).attributes["preset"] == "dim"
-    assert calls.of("light", "turn_on", LAMP)[-1]["brightness"] == 26
+    assert calls.of("light", "turn_on", LAMP)[-1]["brightness"] == 128
 
 
 async def test_first_start_takes_the_state(hass: HomeAssistant, calls) -> None:
@@ -645,14 +554,15 @@ async def test_climate_heat_is_clamped(
     hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
 ) -> None:
     await setup_all(hass)
-    await hass.services.async_call("climate", "set_hvac_mode",
-                                   {"entity_id": THERMOSTAT, "hvac_mode": "heat"}, blocking=True)
+    await hass.services.async_call("climate", "set_temperature", {
+        "entity_id": THERMOSTAT, "hvac_mode": "heat", "temperature": 21}, blocking=True)
     await hass.async_block_till_done()
-    assert hass.states.get(THERMOSTAT).attributes["preset"] == "heat"
+    assert hass.states.get(THERMOSTAT).attributes["preset"] == "on"
     await add_entry(hass, "tasarruf", {"target": THERMOSTAT, "climate": {"temperature": {"max": 18}}},
                     timedelta(seconds=-1), timedelta(hours=1))
     await hass.async_block_till_done()
     assert hass.states.get(TRV).attributes["temperature"] == 18
+    # Its end: back to the temperature remembered before it.
     await tick(hass, freezer, timedelta(hours=1, seconds=2))
     assert hass.states.get(TRV).attributes["temperature"] == 21
 
@@ -663,9 +573,10 @@ async def test_climate_heat_is_clamped(
 async def test_cover_savecost_and_limit(
     hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
 ) -> None:
+    hass.states.async_set("input_select.mevsim", "kis")
     await setup_all(hass)
-    assert hass.states.get(COVER).attributes["preset"] == "savecost"
-    # The sun sets: the built-in `gece` link closes the covers at savecost.
+    assert hass.states.get(COVER).attributes["preset"] is None
+    # The sun sets in winter: cover_insulation's on_evening closes them (keepoptimal).
     hass.states.async_set("sun.sun", "below_horizon")
     await hass.async_block_till_done()
     assert hass.states.get(BLIND).attributes["current_position"] == 0
@@ -703,7 +614,7 @@ async def test_pause_and_resume(
         "gungors", "pause_program", {"entity_id": CALENDAR, "uid": uid}, blocking=True
     )
     await hass.async_block_till_done()
-    assert brightness(hass) == 255
+    assert brightness(hass) == 200  # the state before the program
     assert hass.states.get(LIGHT).attributes["program"] == []
     assert hass.states.get(CALENDAR).attributes["paused"] == [uid]
     await hass.services.async_call(
@@ -764,24 +675,26 @@ def test_home_assistant_names() -> None:
 
 
 async def test_warm_preset(hass: HomeAssistant, calls) -> None:
-    """`warm` carries only a colour temperature; a link sets it per room."""
+    """`warm` carries only a colour temperature; the classes may be replaced."""
     await setup_all(hass)
     defaults = async_get_defaults(hass)
-    assert defaults.resolve(LIGHT)["warm"] == {"color_temp": 2700.0}
+    entity = hass.data["light"].get_entity(LIGHT)
+    assert entity.gw_presets()["warm"] == {"on": True, "color_temp": 2200.0}
     await defaults.async_set(
-        "- name: global\n- name: nonroom\n"
-        f"  target: {LIGHT}\n  light:\n    warm: {{color_temp_kelvin: 2200}}\n"
+        "classes:\n  global:\n    ui: fixed\n    defaults:\n"
+        "      light: {warm: {color_temp_kelvin: 2700}}\n"
     )
     await hass.async_block_till_done()
-    # the calendar shows the new chain at once
-    assert "nonroom" in hass.states.get(CALENDAR).attributes["defaults"]
-    entity = hass.data["light"].get_entity(LIGHT)
+    # the calendar shows the new classes at once
+    assert "2700" in hass.states.get(CALENDAR).attributes["defaults"]
     lamp(hass, True, 200, rgb=WHITE)
     await hass.async_block_till_done()
     data = entity.gw_preset_data("warm")
     # the remembered brightness stays, the colour temperature replaces the colour
-    assert data["color_temp_kelvin"] == 2200 and "rgb_color" not in data
-    assert hass.states.get(LIGHT).attributes["presets"]["warm"] == {"color_temp_kelvin": 2200}
+    assert data["color_temp_kelvin"] == 2700 and "rgb_color" not in data
+    assert data["brightness"] == 200
+    assert hass.states.get(LIGHT).attributes["presets"]["warm"] == {
+        "state": "on", "color_temp_kelvin": 2700}
     program = parse_program("target: x\nlight: {enforced_presets: [warm]}")
     assert program.rules["light_presets"].options == ("warm",)
     with pytest.raises(vol.Invalid, match="dim, night or warm"):

@@ -63,6 +63,7 @@ from homeassistant.core import Event, State, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import (
     async_call_later,
+    async_track_point_in_utc_time,
     async_track_state_change_event,
     async_track_time_interval,
 )
@@ -70,12 +71,12 @@ from homeassistant.util import color as color_util, dt as dt_util
 
 from ..const import DOMAIN
 from ..core import SOURCE_REMOTE, Feature, Request, register
+from ..classes import Instance as ClassInstance, Limit, Resolved
 from ..defaults import async_get_defaults, presets_shown
 from ..rules import (
     DOMAINS,
     NAMES,
     PRESET_ATTRS,
-    PRESETS,
     TOLERANCE,
     Constraint,
     _color_text,
@@ -112,6 +113,9 @@ PREHEAT_SCHEMA = vol.Schema({
 })
 PREHEAT_ATTRS = ("temperature",)
 
+# The attributes whose change the layer memory records.
+_MEMORY_ATTRS = ("brightness", "hs_color", "rgb_color", "color_temp_kelvin", "color_mode",
+                 "temperature", "hvac_mode")
 _COLOR_MODES = {ColorMode.HS, ColorMode.XY, ColorMode.RGB, ColorMode.RGBW, ColorMode.RGBWW}
 _COLOR_KEYS = (
     "hs_color", "xy_color", "rgb_color", "rgbw_color", "rgbww_color",
@@ -137,6 +141,11 @@ def _merge(rule_sets: list[dict[str, Constraint]]) -> dict[str, Constraint]:
                     min=max(lows) if lows else None, max=min(highs) if highs else None
                 )
     return merged
+
+
+def _hs_distance(a: tuple[float, float], b: tuple[float, float]) -> float:
+    diff = abs(a[0] - b[0]) % 360
+    return min(diff, 360 - diff) * min(a[1], b[1]) / 100 + abs(a[1] - b[1])
 
 
 def _hs_close(wanted: tuple[float, float], current: tuple[float, float]) -> bool:
@@ -287,7 +296,13 @@ class Program(Feature):
     _prog_ready = False  # the manager handed the programs at least once
     _prog_started = False  # the start rerun was done
     _prog_selected: str | None = None
-    _prog_memory: dict[str, Any] = {}  # light: the last lit brightness and colour
+    # Remembered state per stack layer (light: brightness and colour; climate: the
+    # temperature it heated at); a layer's memory goes with it.
+    _prog_memories: dict[str, dict[str, Any]] = {}
+    _prog_top: str | None = None  # the key of the stack's top layer
+    _prog_class_top: str | None = None  # the top layer with a class (its events apply)
+    _prog_timers: dict[tuple[str, str], Any] = {}
+    _prog_unsupported: set[str] = set()
     _prog_presets: dict[str, dict[str, Any]] = {}  # the presets now (clamped)
     _prog_suspended: dict[str, Any] | None = None  # {until, unsub}
     _prog_presses: list[tuple[float, bool]] = []
@@ -325,27 +340,223 @@ class Program(Feature):
         await self._prog_enforce(force=True)
 
     async def _prog_refresh(self) -> None:
-        """Translate the presets again; run the selected one when its values changed."""
+        """Translate the presets again; on a new top layer its `on_entry`, else run the
+        selected preset again when its values changed."""
         if not self._prog_ready or not async_get_defaults(self.hass).ready:
             return
         before = self._prog_presets
+        layers = self._prog_layers()
+        keys = [key for key, _ in layers]
+        self._prog_memories = {k: v for k, v in self._prog_memories.items() if k in keys}
+        top = keys[-1] if keys else None
+        class_top = next((k for k in reversed(keys) if not k.startswith("rules:")), None)
+        entered = class_top != self._prog_class_top and self._prog_class_top is not None
+        moved = top != self._prog_top and self._prog_top is not None
+        if moved and self._prog_top in keys and not self._prog_memories.get(self._prog_top):
+            # The state so far belongs to the layer that is now below the new one.
+            now = self._prog_state_memory()
+            if now:
+                self._prog_memories = {**self._prog_memories, self._prog_top: now}
+        self._prog_top, self._prog_class_top = top, class_top
         self._prog_presets = self._prog_translate()
         first, self._prog_started = not self._prog_started, True
+        self._prog_plan_timers()
         selected = self._prog_selected
-        if selected is None or selected not in self._prog_presets:
-            # No selection yet (the first start of gungors 2): taken from the state, not run.
+        if entered and await self.gw_event("on_entry", engine=True):
+            pass
+        elif selected is None or selected not in self._prog_presets:
+            # No (known) selection: taken from the state, not run.
             self._prog_selected = self._prog_infer()
-        elif first or self._prog_presets.get(selected) != before.get(selected):
+        elif first or moved or self._prog_presets.get(selected) != before.get(selected):
+            # A layer came or went (its memory with it), or the preset's values changed.
             await self._prog_run(selected)
         self.async_write_ha_state()
 
-    def _prog_infer(self) -> str:
+    def _prog_infer(self) -> str | None:
         domain = self._prog_domain
         if domain == "light":
             return "on" if self.is_on else "off"
         if domain == "climate":
-            return "heat" if self.hvac_mode == HVACMode.HEAT else "off"
-        return "savecost"
+            return "on" if self.hvac_mode == HVACMode.HEAT else "off"
+        return None  # a cover: no preset until an event or a button picks one
+
+    # --- layers and events ---------------------------------------------------
+
+    def _prog_layers(self) -> list[tuple[str, Resolved]]:
+        """The stack, bottom first: the fixed instances, then the active programs by
+        start. A class program is a layer of its class; a rules program (gungors 2) is a
+        layer of the class below it, with its own memory only."""
+        manager = async_get_defaults(self.hass)
+        layers: list[tuple[str, Resolved]] = [
+            (f"fixed:{r.instance.klass}", r) for r in manager.fixed()
+        ]
+        for program in sorted(self._prog_active, key=lambda p: (p.get("start") or "", p["uid"])):
+            instance: ClassInstance | None = program.get("instance")
+            if instance is None:
+                if layers:
+                    layers.append((f"rules:{program['uid']}", layers[-1][1]))
+                continue
+            try:
+                layers.append((f"program:{program['uid']}", manager.resolve(instance)))
+            except vol.Invalid as err:
+                _LOGGER.warning("%s: program %s: %s", self.entity_id, program["summary"], err)
+        return layers
+
+    def _prog_layer(self) -> Resolved | None:
+        layers = self._prog_layers()
+        return layers[-1][1] if layers else None
+
+    def _prog_memory_below(self, keys: list[str]) -> dict[str, Any]:
+        for key in reversed(keys):
+            if self._prog_memories.get(key):
+                return self._prog_memories[key]
+        return {}
+
+    @property
+    def _prog_memory(self) -> dict[str, Any]:
+        """The remembered state: the top layer's, else the nearest one below it."""
+        keys = [key for key, _ in self._prog_layers()] if self._prog_ready else []
+        return self._prog_memory_below(keys or list(self._prog_memories))
+
+    def _prog_memory_free(self) -> dict[str, Any]:
+        """The memory without the rules programs' layers (the state before their limits)."""
+        keys = [key for key, _ in self._prog_layers()] if self._prog_ready else []
+        return self._prog_memory_below([k for k in keys if not k.startswith("rules:")])
+
+    @_prog_memory.setter
+    def _prog_memory(self, value: dict[str, Any]) -> None:
+        key = self._prog_top or "fixed:global"
+        self._prog_memories = {**self._prog_memories, key: dict(value)}
+
+    def gw_event_choice(self, name: str) -> str | None:
+        """The preset an event selects now (a list: the next one), None when undefined."""
+        layer = self._prog_layer()
+        if layer is None:
+            return None
+        value = layer.event(name, self._prog_domain)
+        if value is None:
+            return None
+        if not isinstance(value, list):
+            return str(value)
+        if not value:
+            return None
+        names = [str(v) for v in value]
+        on = self._prog_is_on()
+        current = self._prog_selected
+        if current not in names or (current == "off") == on:
+            current = self._prog_matching(names)
+        if current is not None:
+            return names[(names.index(current) + 1) % len(names)]
+        if not on:
+            return next((n for n in names if n != "off"), names[0])
+        # Lit, at none of them: the first preset that changes more than on/off.
+        return next((n for n in names if n not in ("on", "off")), "off" if "off" in names else names[0])
+
+    def _prog_matching(self, names: list[str]) -> str | None:
+        """The listed preset the device is at now (off; a cover's position), if any."""
+        if not self._prog_is_on():
+            return "off" if "off" in names else None
+        if self._prog_domain == "cover":
+            position = self.current_cover_position
+            presets = self.gw_presets()
+            for name in names:
+                wanted = (presets.get(name) or {}).get("position")
+                if wanted is not None and position is not None and abs(float(wanted) - position) <= 2:
+                    return name
+        return None
+
+    def _prog_is_on(self) -> bool:
+        domain = self._prog_domain
+        if domain == "light":
+            return bool(self.is_on)
+        if domain == "climate":
+            return self.hvac_mode != HVACMode.OFF
+        position = self.current_cover_position
+        return position is not None and position > 0
+
+    async def gw_event(self, name: str, engine: bool = False, preset: str | None = None) -> bool:
+        """Run an event of the top layer; False when it does not define it for this domain.
+
+        An engine event (on_entry, the sun, timers) on a light that is off only
+        remembers the preset (the next turn-on uses it); `off` is applied.
+        """
+        preset = preset or self.gw_event_choice(name)
+        if preset is None or preset not in self.gw_presets():
+            return False
+        if name == "on_emergency":
+            return await self._prog_emergency(preset)
+        if engine and self._prog_domain == "light" and not self.is_on and preset != "off":
+            self._prog_selected = preset
+            values = self.gw_preset_data(preset)
+            self._prog_memory = {
+                k: v for k, v in {
+                    "brightness": values["brightness"] * 100 / 255 if values.get("brightness") else None,
+                    "color": tuple(values["rgb_color"]) if values.get("rgb_color") else None,
+                    "color_temp": float(values["color_temp_kelvin"]) if values.get("color_temp_kelvin") else None,
+                }.items() if v is not None
+            }
+            _LOGGER.debug("%s: %s remembers %s", self.entity_id, name, preset)
+            self.async_write_ha_state()
+            return True
+        data = self.gw_preset_data(preset)
+        if not data:
+            return False
+        _LOGGER.debug("%s: %s -> %s %s", self.entity_id, name, preset, data)
+        await self.gw_request(Request(data, tags={TAG} if engine else set(), preset=preset))
+        return True
+
+    async def _prog_emergency(self, preset: str) -> bool:
+        """on_emergency: the limits are lifted for SUSPEND s and the preset applies."""
+        self._prog_suspend()
+        data = self.gw_preset_data(preset, clamp=False)
+        _LOGGER.info("%s: emergency, limits lifted for %ss: %s", self.entity_id, int(SUSPEND), data)
+        self._prog_selected = preset
+        self.async_write_ha_state()
+        return await super().gw_request(Request(data, preset=preset)) if data else False
+
+    @callback
+    def _prog_engine_event(self, event: str | None = None) -> None:
+        if event is None:
+            self.hass.async_create_task(self._prog_refresh_enforce())
+        else:
+            self.hass.async_create_task(self.gw_event(event, engine=True))
+
+    def _prog_plan_timers(self) -> None:
+        """on_after_start / on_before_end of the top layer, from its occurrence. A timer
+        that stays the same is kept (a refresh at its moment must not cancel it)."""
+        wanted: dict[tuple[str, str], datetime.datetime] = {}
+        layer = self._prog_layer()
+        top = self._prog_class_top or ""
+        program = None
+        if layer is not None and top.startswith("program:"):
+            uid = top.split(":", 1)[1]
+            program = next((p for p in self._prog_active if p["uid"] == uid), None)
+        now = dt_util.utcnow()
+        for event, edge, sign in (("on_after_start", "start", 1), ("on_before_end", "end", -1)):
+            if program is None or layer is None:
+                break
+            spec = layer.events.get(event)
+            if not spec or self._prog_domain not in spec or not program.get(edge):
+                continue
+            at = dt_util.parse_datetime(program[edge])
+            if at is None:
+                continue
+            at = dt_util.as_utc(at + sign * datetime.timedelta(hours=float(spec.get("hours") or 0)))
+            wanted[(event, at.isoformat())] = at
+        timers: dict[tuple[str, str], Any] = dict(self._prog_timers or {})
+        for key in [k for k in timers if k not in wanted]:
+            timers.pop(key)()
+        for key, at in wanted.items():
+            if key in timers or at <= now:
+                continue
+
+            @callback
+            def fire(_now: Any, key: tuple[str, str] = key) -> None:
+                self._prog_timers.pop(key, None)
+                self.hass.async_create_task(self.gw_event(key[0], engine=True))
+
+            timers[key] = async_track_point_in_utc_time(self.hass, fire, at)
+        self._prog_timers = timers
 
     async def _prog_run(self, name: str) -> None:
         if not self.available:
@@ -355,9 +566,6 @@ class Program(Feature):
             _LOGGER.debug("%s: preset %s again: %s", self.entity_id, name, data)
             await self.gw_request(Request(data, tags={TAG}, preset=name))
 
-    @callback
-    def _prog_defaults_changed(self) -> None:
-        self.hass.async_create_task(self._prog_refresh_enforce())
 
     async def _prog_refresh_enforce(self) -> None:
         await self._prog_refresh()
@@ -370,11 +578,61 @@ class Program(Feature):
         if self._prog_suspended is not None:
             return {}
         domain = self._prog_domain
-        rules = _merge([p["rules"] for p in self._prog_active])
+        sets = [p["rules"] for p in self._prog_active]
+        layer = self._prog_layer()
+        if layer is not None:
+            sets.append(self._prog_class_rules(layer.limits.get(domain, {})))
+        rules = _merge(sets)
         return {a: c for a, c in rules.items() if DOMAINS[a] == domain}
 
+    def _prog_class_rules(self, limits: dict[str, Limit]) -> dict[str, Constraint]:
+        """A class's limits as constraints; a colour list on a light without colours
+        becomes the nearest colour temperature when it is white, else an error is logged."""
+        rules: dict[str, Constraint] = {}
+        for axis, limit in limits.items():
+            if limit.options is None:
+                rules[axis] = Constraint(min=limit.min, max=limit.max)
+                continue
+            if self._prog_domain != "light" or self._prog_supports("color"):
+                rules["color"] = Constraint(options=tuple(limit.options))
+                continue
+            kelvins = [k for k in (self._prog_kelvin_of(o) for o in limit.options) if k is not None]
+            if kelvins and self._prog_supports("color_temp"):
+                rules["color_temp"] = Constraint(min=min(kelvins), max=max(kelvins))
+            elif self._prog_supports("color_temp") or self._prog_supports("brightness"):
+                self._prog_cannot(f"colours {[_color_text(o) for o in limit.options]}")
+        return rules
+
+    def _prog_kelvin_of(self, rgb: Any) -> float | None:
+        """The colour temperature nearest a near-white colour, in the light's range."""
+        hs = color_util.color_RGB_to_hs(*rgb)
+        if hs[1] > 30:
+            return None
+        low = float(self.min_color_temp_kelvin or 2000)
+        high = float(self.max_color_temp_kelvin or 6500)
+        best = min(
+            range(int(low), int(high) + 1, 50),
+            key=lambda k: _hs_distance(color_util.color_temperature_to_hs(k), hs),
+        )
+        return float(best)
+
+    def _prog_cannot(self, what: str) -> None:
+        if what in self._prog_unsupported:
+            return
+        self._prog_unsupported = {*self._prog_unsupported, what}
+        _LOGGER.error("%s can't show %s (its colour modes: %s)", self.entity_id, what,
+                      sorted(self.supported_color_modes or ()))
+
     def _prog_translate(self, clamp: bool = True) -> dict[str, dict[str, Any]]:
-        base = async_get_defaults(self.hass).resolve(self.entity_id)
+        manager = async_get_defaults(self.hass)
+        layer = self._prog_layer()
+        domain = self._prog_domain
+        base: dict[str, dict[str, Any]] = {}
+        if layer is not None:
+            for name in layer.preset_names(domain):
+                values = manager.values(layer, domain, name)
+                if values is not None:
+                    base[name] = values
         rules = self._prog_limits() if clamp else {}
         return {name: self._prog_clamp_preset(name, values, rules) for name, values in base.items()}
 
@@ -418,10 +676,12 @@ class Program(Feature):
         return values
 
     def _prog_memory_now(self) -> dict[str, Any]:
-        """The light's brightness and colour: as it is when lit, else as remembered."""
-        if self._prog_domain == "light" and self.is_on:
+        """The light's brightness and colour as its layer remembers them (the layer
+        follows the light's changes), else as it is when lit."""
+        memory = self._prog_memory
+        if not memory and self._prog_domain == "light" and self.is_on:
             return self._prog_light_state()
-        return dict(self._prog_memory)
+        return dict(memory)
 
     def _prog_light_state(self) -> dict[str, Any]:
         state: dict[str, Any] = {}
@@ -448,21 +708,26 @@ class Program(Feature):
         if domain == "light":
             if values.get("on") is False:
                 return {"on": False}
-            if name in ("dim", "night", "warm"):
-                # The remembered state (the `on` preset where nothing is remembered) and
-                # this preset's own axis; a colour replaces a colour temperature.
-                state = self._prog_light_values(presets.get("on", {}))
-                for values_ in (self._prog_light_values(self._prog_memory_now()),
-                                self._prog_light_values(values)):
-                    if {"rgb_color", "color_temp_kelvin"} & set(values_):
-                        state.pop("rgb_color", None)
-                        state.pop("color_temp_kelvin", None)
-                    state.update(values_)
-                return {"on": True, **state}
-            return {"on": True, **self._prog_light_values(values)}
+            # The remembered state and this preset's own axes; a colour replaces a
+            # colour temperature. `on` is the remembered state alone.
+            state: dict[str, Any] = {}
+            remembered = self._prog_memory_now() if clamp else self._prog_memory_free()
+            for values_ in (self._prog_light_values(remembered),
+                            self._prog_light_values(values)):
+                if {"rgb_color", "color_temp_kelvin"} & set(values_):
+                    state.pop("rgb_color", None)
+                    state.pop("color_temp_kelvin", None)
+                state.update(values_)
+            return {"on": True, **state}
         if domain == "climate":
             if values.get("hvac_mode") == "heat":
-                return {"hvac_mode": HVACMode.HEAT, "temperature": float(values.get("temperature", 21))}
+                temperature = values.get("temperature")
+                if temperature is None:  # `on`: the remembered temperature
+                    temperature = self._prog_memory.get("temperature") or self.target_temperature
+                data: dict[str, Any] = {"hvac_mode": HVACMode.HEAT}
+                if temperature is not None:
+                    data["temperature"] = float(temperature)
+                return data
             return {"hvac_mode": HVACMode.OFF}
         if "position" in values:
             return {"position": int(round(float(values["position"])))}
@@ -474,6 +739,13 @@ class Program(Feature):
             data["brightness"] = max(1, round(float(values["brightness"]) * 255 / 100))
         if values.get("color") is not None and self._prog_supports("color"):
             data["rgb_color"] = tuple(int(v) for v in values["color"])
+        elif values.get("color") is not None and self._prog_supports("color_temp"):
+            # A light without colours: a near-white colour as its colour temperature.
+            kelvin = self._prog_kelvin_of(values["color"])
+            if kelvin is not None:
+                data["color_temp_kelvin"] = int(kelvin)
+            else:
+                self._prog_cannot(f"colour {_color_text(tuple(values['color']))}")
         elif values.get("color_temp") is not None and self._prog_supports("color_temp"):
             data["color_temp_kelvin"] = int(values["color_temp"])
         return data
@@ -481,7 +753,7 @@ class Program(Feature):
     def _prog_select(self, request: Request) -> None:
         """The selected preset after a request (a UI change keeps it)."""
         if request.preset is not None:
-            if request.preset in PRESETS.get(self._prog_domain, ()):
+            if request.preset in (self._prog_presets or self.gw_presets()):
                 self._prog_selected = request.preset
             return
         if TAG in request.tags:
@@ -498,9 +770,9 @@ class Program(Feature):
             if data["hvac_mode"] == HVACMode.OFF:
                 self._prog_selected = "off"
             elif current in (None, "off"):
-                self._prog_selected = "heat"
-        elif domain == "cover":
-            self._prog_selected = "savecost"
+                self._prog_selected = "on"
+        elif domain == "cover" and (data.get("position") is not None or data.get("stop")):
+            self._prog_selected = None  # moved by hand: no preset until the next event
 
     # --- preheat -------------------------------------------------------------
 
@@ -626,13 +898,18 @@ class Program(Feature):
             and self._prog_sudo_press(bool(request.data["on"]))
         ):
             self._prog_suspend()
-            data = self.gw_preset_data("on", clamp=False)
+            # The class's on_emergency preset (else full white), past the limits.
+            preset = self.gw_event_choice("on_emergency")
+            data = self.gw_preset_data(preset, clamp=False) if preset else {}
+            if not data:
+                preset = "on"
+                data = {"on": True, **self._prog_light_values({"brightness": 100, "color": (255, 255, 255)})}
             _LOGGER.info("%s: sudo, programs suspended for %ss: %s", self.entity_id, int(SUSPEND), data)
             if "transition" in request.data:
                 data["transition"] = request.data["transition"]
             request.data = data
-            request.preset = "on"
-            self._prog_selected = "on"
+            request.preset = preset
+            self._prog_selected = preset
             self.async_write_ha_state()
             return await super().gw_request(request)
         rules = self._prog_rules()
@@ -724,7 +1001,7 @@ class Program(Feature):
         self.async_on_remove(
             async_track_state_change_event(self.hass, [self.entity_id], self._prog_state_changed)
         )
-        self.async_on_remove(async_get_defaults(self.hass).add_listener(self._prog_defaults_changed))
+        self.async_on_remove(async_get_defaults(self.hass).add_listener(self._prog_engine_event))
         from ..program import async_get_manager  # noqa: PLC0415
 
         self.async_on_remove(async_get_manager(self.hass).register(self))
@@ -738,6 +1015,9 @@ class Program(Feature):
             self.async_on_remove(async_track_time_interval(self.hass, check, PREHEAT_CHECK))
 
     async def async_will_remove_from_hass(self) -> None:
+        for unsub in (self._prog_timers or {}).values():
+            unsub()
+        self._prog_timers = {}
         self._prog_cancel_recheck()
         self._prog_suspend_cancel()
         if self._prog_preheat_conf() is not None:
@@ -746,12 +1026,27 @@ class Program(Feature):
             async_get_manager(self.hass).preheat_changed(self.entity_id, None)
         await super().async_will_remove_from_hass()
 
+    def _prog_state_memory(self) -> dict[str, Any]:
+        """What a layer remembers of the state now (nothing while off)."""
+        if self._prog_domain == "light" and self.is_on:
+            return self._prog_light_state()
+        if (self._prog_domain == "climate" and self.hvac_mode == HVACMode.HEAT
+                and self.target_temperature is not None):
+            return {"temperature": float(self.target_temperature)}
+        return {}
+
     @callback
     def _prog_state_changed(self, event: Event) -> None:
         if getattr(self, "gw_blinking", False):
             return  # a blink is feedback, not a state
-        if self._prog_domain == "light" and self.is_on:
-            self._prog_memory = self._prog_light_state()
+        old, new = event.data.get("old_state"), event.data.get("new_state")
+        changed = old is None or new is None or old.state != new.state or any(
+            old.attributes.get(k) != new.attributes.get(k) for k in _MEMORY_ATTRS
+        )
+        now = self._prog_state_memory()
+        if changed and now and now != self._prog_memory:
+            # Only a change of the device's own state (not of attributes like `preset`).
+            self._prog_memory = now
         if self._prog_rules():
             self.hass.async_create_task(self._prog_enforce())
 
@@ -1123,18 +1418,30 @@ class Program(Feature):
         self._prog_window = None
         self._prog_preheat_last = None
         self._prog_selected = None
-        self._prog_memory = {}
+        self._prog_memories = {}
+        self._prog_top = self._prog_class_top = None
         if not isinstance(own, dict):
             return
         selected = own.get("selected")
-        if selected in PRESETS.get(self._prog_domain, ()):
+        if isinstance(selected, str):
+            # gungors 2 names: climate `heat` is `on`; a cover's `savecost` is gone.
+            selected = {"heat": "on", "savecost": None}.get(selected, selected)
             self._prog_selected = selected
-        memory = own.get("memory")
-        if isinstance(memory, dict):
-            self._prog_memory = {
-                k: tuple(v) if k == "color" and isinstance(v, list) else v
-                for k, v in memory.items() if k in ("brightness", "color", "color_temp")
-            }
+        memories = own.get("memories")
+        if not isinstance(memories, dict):
+            # gungors 2: one memory, the bottom layer's
+            memories = {"fixed:global": own["memory"]} if isinstance(own.get("memory"), dict) else {}
+        for key, memory in memories.items():
+            if isinstance(memory, dict):
+                self._prog_memories[key] = {
+                    k: tuple(v) if k == "color" and isinstance(v, list) else v
+                    for k, v in memory.items()
+                    if k in ("brightness", "color", "color_temp", "temperature")
+                }
+        if isinstance(own.get("top"), str):
+            self._prog_top = own["top"]
+        if isinstance(own.get("class_top"), str):
+            self._prog_class_top = own["class_top"]
         window = own.get("window")
         if isinstance(window, dict) and {"uid", "at", "rules", "target"} <= set(window):
             try:
@@ -1149,10 +1456,13 @@ class Program(Feature):
 
     def gw_save(self) -> dict[str, Any]:
         data = super().gw_save()
-        own: dict[str, Any] = {"selected": self._prog_selected}
-        if self._prog_memory:
-            own["memory"] = {
-                k: list(v) if isinstance(v, tuple) else v for k, v in self._prog_memory.items()
+        own: dict[str, Any] = {
+            "selected": self._prog_selected, "top": self._prog_top, "class_top": self._prog_class_top,
+        }
+        if self._prog_memories:
+            own["memories"] = {
+                key: {k: list(v) if isinstance(v, tuple) else v for k, v in memory.items()}
+                for key, memory in self._prog_memories.items() if memory
             }
         if self._prog_window is not None:
             window = dict(self._prog_window)
@@ -1178,6 +1488,7 @@ class Program(Feature):
             for p in self._prog_active
         ]
         attrs["preset"] = self._prog_selected
+        attrs["layer"] = self._prog_top
         attrs["presets"] = presets_shown(self._prog_domain, self._prog_presets)
         if self._prog_suspended is not None:
             attrs["program_suspended"] = self._prog_suspended["until"].isoformat()

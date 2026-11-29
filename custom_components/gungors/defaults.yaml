@@ -1,0 +1,82 @@
+# The built-in default classes (gungors Configure > Varsayılanlar starts from these).
+# on / off are built in for every domain (light on: the remembered state; climate on:
+# heating at the remembered temperature; cover on: open, off: closed), never defined.
+fields:
+  wakeup_time:        {default: "07:00", selector: {time: {}}}
+  kaan_sleep_time:    {default: "19:30", selector: {time: {}}}
+  parents_sleep_time: {default: "23:00", selector: {time: {}}}
+  back_home_time:     {default: "17:30", selector: {time: {}}}
+classes:
+  global:
+    ui: fixed
+    fields:
+      light:            {default: warm, selector: {preset: {domain: light}}}
+      heat:             {default: cozy, selector: {preset: {domain: climate}}}
+      warm_temperature: {default: 23, selector: {number: {min: 5, max: 30, step: 0.5}}}
+      cozy_temperature: {default: 21, selector: {number: {min: 5, max: 30, step: 0.5}}}
+      rest_temperature: {default: 18, selector: {number: {min: 5, max: 30, step: 0.5}}}
+    defaults:
+      light: {dim: {brightness_pct: 50}, warm: {color_temp_kelvin: 2200}, white: {rgb_color: white}}
+      climate:
+        warm: {temperature: "{{ fields.warm_temperature }}"}
+        cozy: {temperature: "{{ fields.cozy_temperature }}"}
+        rest: {temperature: "{{ fields.rest_temperature }}"}
+        frost: {temperature: 5}
+      cover: {open: {current_position: 100}, closed: {current_position: 0}}
+    events:
+      on_entry: {light: "{{ fields.light }}", climate: "{{ fields.heat }}"}
+      on_single: {light: ['on','off'], climate: ['on','off'], cover: [open, closed]}
+      on_double: {light: ['off', dim]}
+      on_hold: {light: [warm, white]}
+  cover_insulation:
+    ui: fixed
+    base: global
+    defaults:
+      cover:
+        keepoptimal:
+          current_position: >-
+            {% set day = is_state('sun.sun','above_horizon') %}{% set winter = is_state('input_select.mevsim','kis') %}{{ 100 if day == winter else 0 }}
+    events: {on_entry: {cover: keepoptimal}, on_morning: {cover: keepoptimal}, on_evening: {cover: keepoptimal}}
+  bedroom:
+    ui: program
+    base: "{{ ['cover_insulation'] + (['nightlight'] if fields.nightlight else []) + (['coverlight'] if fields.coverlight else []) + (['edgeheat'] if fields.edgeheat else []) }}"
+    fields:
+      heat: {default: inherit, selector: {preset: {domain: climate}}}
+      nightlight: {default: false, selector: {boolean: {}}}
+      coverlight: {default: false, selector: {boolean: {}}}
+      edgeheat: {default: false, selector: {boolean: {}}}
+      edge_hours: {default: 1, selector: {number: {min: 0.5, max: 4, step: 0.5}}}
+      edge_heat: {default: inherit, selector: {preset: {domain: climate}}}
+    defaults:
+      light: {night: {rgb_color: red}, full: {brightness_pct: 100, rgb_color: white}}
+    limits:
+      light: {brightness_pct: {max: dim}, rgb_color: [night]}
+    events:
+      on_entry: {light: night, cover: closed, climate: "{{ fields.heat }}"}
+      on_morning: null
+      on_evening: null
+      on_hold: null
+      on_emergency: {light: full}
+  livingroom:
+    ui: program
+    base: cover_insulation
+    fields:
+      heat: {default: inherit, selector: {preset: {domain: climate}}}
+      light: {default: inherit, selector: {select: {options: [warm, white]}}}
+    events:
+      on_entry: {light: "{{ fields.light }}", climate: "{{ fields.heat }}"}
+  nightlight:
+    mixin: bedroom
+    defaults: {light: {nightlamp: {brightness_pct: 10}}}
+    events: {on_entry: {light: nightlamp}, on_morning: {light: 'off'}}
+  coverlight:
+    mixin: bedroom
+    defaults: {cover: {sleepcover: {current_position: 15}}}
+    limits: {cover: {current_position: {max: sleepcover}}}
+    events: {on_entry: {cover: sleepcover}}
+  edgeheat:
+    mixin: bedroom
+    events:
+      on_entry: {climate: "{{ fields.edge_heat }}"}
+      on_after_start: {hours: "{{ fields.edge_hours }}", climate: "{{ fields.heat }}"}
+      on_before_end: {hours: "{{ fields.edge_hours }}", climate: "{{ fields.edge_heat }}"}
