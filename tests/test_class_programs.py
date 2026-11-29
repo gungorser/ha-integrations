@@ -160,7 +160,7 @@ async def test_same_name_entries_are_one_instance(
 
     await setup_all(hass)
     await add_entry(hass, "Yatak", bedroom(heat="cozy"), timedelta(minutes=1), timedelta(hours=2))
-    await add_entry(hass, "yatak", bedroom(heat="warm"), timedelta(hours=1), timedelta(hours=4))
+    await add_entry(hass, "yatak · hafta sonu", bedroom(heat="warm"), timedelta(hours=1), timedelta(hours=4))
     descriptions = [parse_program(e.description) for e in async_get_manager(hass).calendar.events]
     assert [dict(p.fields) for p in descriptions] == [{"heat": "warm"}, {"heat": "warm"}]
     await tick(hass, freezer, timedelta(minutes=1, seconds=2))

@@ -132,6 +132,12 @@ def name_key(name: str) -> str:
     return "".join(c for c in folded if not unicodedata.combining(c))
 
 
+def instance_key(summary: str) -> str:
+    """The instance a class entry is a timing of: its name before " · " (the program card
+    writes "Salon · mamadag"), matched like name_key."""
+    return name_key(str(summary).split(" · ", 1)[0])
+
+
 def _as_datetime(value: datetime.date | datetime.datetime) -> datetime.datetime:
     if isinstance(value, datetime.datetime):
         if value.tzinfo is None:
@@ -393,9 +399,9 @@ class ProgramManager:
         program, _ = parse_instance(event)
         if program is None or program.klass is None or program.timeless is not None:
             return
-        key = name_key(event.summary or "")
+        key = instance_key(event.summary or "")
         for other in calendar.events:
-            if other.uid == uid or name_key(other.summary or "") != key:
+            if other.uid == uid or instance_key(other.summary or "") != key:
                 continue
             theirs, _ = parse_instance(other)
             if theirs is None or theirs.klass is None or theirs.timeless is not None:
@@ -990,7 +996,7 @@ class ProgramManager:
                     "end": i.end.isoformat(),
                     "rules": rules,
                     # one layer per instance: same-name entries of a class are its timings
-                    **({"layer": f"program:{name_key(i.summary)}"}
+                    **({"layer": f"program:{instance_key(i.summary)}"}
                        if i.program is not None and i.program.klass else {}),
                     **({"instance": ClassInstance(
                         i.summary, i.program.klass, i.program.target, dict(i.program.fields)
