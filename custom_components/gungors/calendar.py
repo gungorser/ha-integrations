@@ -4,11 +4,6 @@
 calendar:
   - platform: gungors
     name: program
-    defaults:            # optional, these are the built-in ones (merged per domain)
-      light: {state: "off", rgb_color: [255, 255, 255]}
-      climate: {state: "off"}
-      cover:             # open while the sun is up (a template, rendered when applied)
-        current_position: "{{ 100 if is_state('sun.sun', 'above_horizon') else 0 }}"
 ```
 
 Each entry is a program (its description: see rules.py); a program's `start`
@@ -16,10 +11,10 @@ or `end` can be relative to the sun, and the events shown here carry the real
 times of each occurrence. The entries live in
 the program manager (program.py), which refuses a change that leaves an entry
 unreadable or makes two entries conflict; the error shows where the change was
-made (the calendar dialog, the program card, a service call). `defaults` are
-the values the device returns to when a `set` rule ends; a template default is
-also applied whenever its result changes. They are set here only (`gungors.reload`
-picks up a change); the `defaults` attribute shows the ones in use.
+made (the calendar dialog, the program card, a service call). The values the
+programs clamp come from the default chain (defaults.py, gungors Configure >
+Varsayılanlar); the `defaults` attribute shows its chain as text, and an older
+`defaults:` option here is ignored with a warning.
 `gungors.pause_program` / `gungors.resume_program` (field `uid`) pause and resume
 an entry's running occurrence; the `paused` attribute lists the paused entries.
 Timeless programs (no time of their own) are kept by the manager:
@@ -61,30 +56,23 @@ from homeassistant.helpers.reload import async_setup_reload_service
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 from homeassistant.util import dt as dt_util
 
+import logging
+
 from . import PLATFORMS
 from .const import DOMAIN
 from .program import Instance, async_get_manager
-from .rules import defaults_json, parse_defaults
+from .defaults import async_get_defaults
+
+_LOGGER = logging.getLogger(__name__)
 
 CONF_DEFAULTS = "defaults"
 DATA_WS = "program_ws"
 
 
-def _defaults(value: Any) -> dict[str, dict[str, Any]]:
-    if not isinstance(value, dict):
-        raise vol.Invalid("defaults: a mapping of domain: {attribute: value}")
-    result = {}
-    for domain, values in value.items():
-        if domain not in ("light", "climate", "cover"):
-            raise vol.Invalid(f"defaults: unknown domain '{domain}'")
-        result[domain] = parse_defaults(domain, values)
-    return result
-
-
 PLATFORM_SCHEMA = CALENDAR_PLATFORM_SCHEMA.extend(
     {
         vol.Optional(CONF_NAME, default="program"): cv.string,
-        vol.Optional(CONF_DEFAULTS, default={}): _defaults,
+        vol.Optional(CONF_DEFAULTS): object,  # gungors before 2.0; ignored
     }
 )
 
@@ -97,7 +85,12 @@ async def async_setup_platform(
 ) -> None:
     await async_setup_reload_service(hass, DOMAIN, PLATFORMS)
     manager = async_get_manager(hass)
-    await manager.async_configure(config[CONF_DEFAULTS])
+    if config.get(CONF_DEFAULTS):
+        _LOGGER.warning(
+            "calendar.program `defaults:` is ignored since gungors 2.0: the default chain "
+            "(gungors Configure > Varsayılanlar) holds the values"
+        )
+    await manager.async_configure()
     async_add_entities([ProgramCalendar(config[CONF_NAME])], True)
     platform = entity_platform.async_get_current_platform()
     uid = {vol.Required("uid"): cv.string}
@@ -274,7 +267,7 @@ class ProgramCalendar(CalendarEntity):
             "preheating": sorted({k.split("|", 1)[0] for k in self._manager.preheating()}),
             "pinned": sorted(self._manager.pinned),
             "timeless": sorted(self._manager.timeless),
-            "defaults": defaults_json(self._manager.defaults),
+            "defaults": async_get_defaults(self.hass).text,
         }
 
     async def async_pause(self, uid: str) -> None:

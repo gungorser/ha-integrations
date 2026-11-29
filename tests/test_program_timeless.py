@@ -40,7 +40,7 @@ async def test_timeless_is_validated(hass: HomeAssistant, calls) -> None:
     await setup_all(hass)
     with pytest.raises(HomeAssistantError, match="not a gungors entity"):
         await call(hass, "save_timeless_program", summary="x",
-                   description=json.dumps({"target": "light.other", "light": {"state": "on"}}))
+                   description=json.dumps({"target": "light.other", "light": {"brightness_pct": {"min": 50}}}))
     with pytest.raises(HomeAssistantError, match="no start or end"):
         await call(hass, "save_timeless_program", summary="x",
                    description=json.dumps({**SLEEP, "start": "sunset"}))
@@ -198,11 +198,11 @@ async def test_pins_and_list(
             "dtstart": (now + timedelta(hours=2)).isoformat(),
             "dtend": (now + timedelta(hours=3)).isoformat(),
             "rrule": "FREQ=DAILY",
-            "description": json.dumps({"target": LIGHT, "light": {"state": "on"}}),
+            "description": json.dumps({"target": LIGHT, "light": {"brightness_pct": {"min": 50}}}),
         },
     })
     assert (await client.receive_json())["success"]
-    await add_entry(hass, "Eski", {"target": LIGHT, "light": {"state": "on"}},
+    await add_entry(hass, "Eski", {"target": LIGHT, "light": {"brightness_pct": {"min": 50}}},
                     timedelta(hours=4), timedelta(hours=5))
     uid = await save_sleep(hass)
     manager = async_get_manager(hass)

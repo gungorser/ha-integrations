@@ -18,8 +18,8 @@ are active for it now (features/program.py enforces them).
   occurrence gets its real times from its own day's sun (occurrence_times), and
   everything here (conflicts, starts and ends, the calendar) uses those.
 - A running occurrence can be paused (`gungors.pause_program`): until it is
-  resumed or ends it counts as not active, so its `on_start` attributes return to
-  their defaults as at an end, and resuming applies it again as at a start.
+  resumed or ends it counts as not active (its limits lift as at an end), and
+  resuming applies it again as at a start.
 - A timeless program (`timeless` in the store, no time of its own) is started
   and stopped on demand (`gungors.start_program` / `stop_program`): a start adds
   a one-off entry from now (or a later `start`) for `duration` (24 h when not
@@ -34,20 +34,17 @@ are active for it now (features/program.py enforces them).
   day). `conflicts()` lists what a run would pause, before it starts. Runs skip
   the conflict check on saving.
 - Preheat: thermostats also get the programs starting within PREHEAT_HORIZON
-  whose climate on_start temperature rule they should reach by the start (entries
+  whose climate temperature `min` they should reach by the start (entries
   with `climate: preheat: false` and timeless runs excluded); features/program.py
   opens the window. An occurrence being preheated can be paused like a running
   one; its pause lasts until its end.
 - Any entry or timeless program can be pinned (`gungors.pin_program`); the
   program card lists the pinned ones first.
-- A default can be a template (the covers' built-in one follows the sun:
-  open while it is up); whenever its result changes, the entities whose default
-  it is take the new value (unless an on_start rule holds that attribute).
-- The defaults come from the `default` presets (presets.py, `gungors: presets:`)
-  over the older calendar `defaults:` over the built-in ones; `gungors.reload`
-  picks up a change. Defaults stored by
-  gungors before 1.9.0 (from the program card) are dropped once, with a warning
-  if they differed from the YAML ones.
+- The values programs clamp come from the default chain (defaults.py); the
+  calendar's older `defaults:` are ignored.
+- Entries of an older format are written again in the current one once; the
+  store as it was before is kept in `.storage/gungors.program.format<N>` (a
+  rollback to an older gungors copies it back).
 """
 from __future__ import annotations
 
@@ -65,19 +62,14 @@ from ical.event import Event
 import voluptuous as vol
 
 from homeassistant.components import persistent_notification
-from homeassistant.core import CALLBACK_TYPE, Event as HAEvent, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import (
     area_registry as ar,
     device_registry as dr,
     entity_registry as er,
 )
-from homeassistant.helpers.event import (
-    TrackTemplate,
-    async_track_point_in_utc_time,
-    async_track_template_result,
-)
-from homeassistant.helpers.template import Template
+from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.sun import get_astral_location
 from homeassistant.util import dt as dt_util
@@ -85,12 +77,9 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN
 from .rules import (
     DOMAINS,
-    SUN_TEMPLATE,
     Program,
     SunTime,
-    defaults_json,
     dump_program,
-    is_template,
     parse_program,
     rules_conflict,
 )
@@ -104,8 +93,9 @@ DATA_MANAGER = "program"
 STORAGE_KEY = f"{DOMAIN}.program"
 STORAGE_VERSION = 1
 # Entry format: 2 = rules carry the set/let flag; 3 = Home Assistant's attribute names;
-# 4 = `set` written as `on_start` (rules may carry `allow`).
-FORMAT = 4
+# 4 = `set` written as `on_start` (rules may carry `allow`); 5 = limits only (min/max,
+# colour lists, enforced_presets), grouped by domain.
+FORMAT = 5
 CHECK_HORIZON = datetime.timedelta(days=366)
 # Refresh at least this often (an entry far in the future, a missed timer).
 MAX_SLEEP = datetime.timedelta(hours=1)
@@ -116,13 +106,6 @@ SUN_MARGIN = datetime.timedelta(days=1)
 DEFAULT_RUN = datetime.timedelta(hours=24)
 # Thermostats hear of programs this far ahead, to preheat for them (features/program.py).
 PREHEAT_HORIZON = datetime.timedelta(hours=3)
-
-DEFAULT_DEFAULTS: dict[str, dict[str, Any]] = {
-    "light": {"on": False, "color": (255, 255, 255)},
-    "climate": {"hvac_mode": "off"},
-    "cover": {"position": SUN_TEMPLATE},
-}
-
 
 @dataclass(frozen=True)
 class Instance:
@@ -248,7 +231,6 @@ class ProgramManager:
     def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
         self.calendar = Calendar()
-        self.defaults: dict[str, dict[str, Any]] = {k: dict(v) for k, v in DEFAULT_DEFAULTS.items()}
         self.configured = False
         self.entities: dict[str, ProgramFeature] = {}
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
@@ -269,18 +251,13 @@ class ProgramManager:
         self.no_resume: dict[str, list[str]] = {}
         # Timeless programs: uid -> {"summary", "description"}.
         self.timeless: dict[str, dict[str, str]] = {}
-        self._yaml_defaults: dict[str, dict[str, Any]] = {}
-        # Template defaults being tracked: text -> remove callback.
-        self._templates: dict[str, CALLBACK_TYPE] = {}
         # What each thermostat preheats for: entity id -> its gw_preheat_info().
         self.preheat: dict[str, dict[str, Any]] = {}
 
     # --- setup ---------------------------------------------------------------
 
-    async def async_configure(self, defaults: dict[str, dict[str, Any]]) -> None:
+    async def async_configure(self) -> None:
         """Called by the calendar platform: load the entries and start."""
-        self._yaml_defaults = defaults
-        self._apply_defaults()
         if not self._loaded:
             data = await self._store.async_load()
             if data and data.get("ics"):
@@ -293,20 +270,14 @@ class ProgramManager:
                 self.timeless = dict(data.get("timeless", {}))
                 self.no_resume = {k: list(v) for k, v in data.get("no_resume", {}).items()}
             self._loaded = True
-            save = False
-            if data and "defaults" in data:
-                # Set from the program card before 1.9.0; the YAML is the only source now.
-                if data["defaults"] != defaults_json(self.defaults):
-                    _LOGGER.warning(
-                        "program defaults set from the card are dropped, the YAML ones apply"
-                        " (put these in the calendar's `defaults:` to keep them): %s",
-                        data["defaults"],
-                    )
-                save = True
             if data and data.get("format", 1) < FORMAT:
-                self._migrate(data.get("format", 1))
-                save = True
-            if save:
+                old = data.get("format", 1)
+                backup: Store[dict[str, Any]] = Store(
+                    self.hass, STORAGE_VERSION, f"{STORAGE_KEY}.format{old}"
+                )
+                if await backup.async_load() is None:
+                    await backup.async_save(data)
+                self._migrate(old)
                 await self._async_save()
         self.configured = True
         await self.async_refresh(force=True)
@@ -316,9 +287,6 @@ class ProgramManager:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
-        for remove in self._templates.values():
-            remove()
-        self._templates.clear()
         self._cancel_timer()
         self.configured = False
 
@@ -327,7 +295,6 @@ class ProgramManager:
         self.entities[entity.entity_id] = entity
         self._assigned.pop(entity.entity_id, None)
         if self.configured:
-            self._track_templates()
             self.hass.async_create_task(self.async_refresh())
 
         @callback
@@ -409,82 +376,31 @@ class ProgramManager:
         }
         await self._store.async_save(data)
 
-    # --- defaults ------------------------------------------------------------
-
-    def _apply_defaults(self) -> None:
-        """The `default` presets over the calendar's YAML defaults over the built-in ones."""
-        from .presets import yaml_default  # noqa: PLC0415
-
-        self.defaults = {
-            domain: {
-                **DEFAULT_DEFAULTS.get(domain, {}),
-                **self._yaml_defaults.get(domain, {}),
-                **yaml_default(self.hass, domain),
-            }
-            for domain in DEFAULT_DEFAULTS
-        }
-        self._track_templates()
-
-    @callback
-    def async_presets_changed(self) -> None:
-        """The presets were reloaded: their `default`s are the domain defaults."""
-        self._apply_defaults()
-
-    @callback
-    def _track_templates(self) -> None:
-        """Follow every template default (the domains' and the entities' own)."""
-        texts: set[str] = set()
-        for domain, values in self.defaults.items():
-            texts |= {v for v in values.values() if is_template(v)}
-        for entity_id, entity in self.entities.items():
-            own = entity.gw_program_defaults(self.defaults.get(entity_id.split(".")[0], {}))
-            texts |= {v for v in own.values() if is_template(v)}
-        for text in set(self._templates) - texts:
-            self._templates.pop(text)()
-        for text in texts - set(self._templates):
-            info = async_track_template_result(
-                self.hass,
-                [TrackTemplate(Template(text, self.hass), None)],
-                self._template_action(text),
-            )
-            self._templates[text] = info.async_remove
-
-    def _template_action(self, text: str) -> Callable[..., None]:
-        @callback
-        def action(_event: HAEvent | None, _updates: Any) -> None:
-            self._template_changed(text)
-
-        return action
-
-    @callback
-    def _template_changed(self, text: str) -> None:
-        """A template default has a new result: the entities it is the default of take it."""
-        for entity_id, entity in list(self.entities.items()):
-            domain_defaults = self.defaults.get(entity_id.split(".")[0], {})
-            values = entity.gw_program_defaults(domain_defaults)
-            attrs = [a for a, v in values.items() if v == text]
-            if attrs:
-                self.hass.async_create_task(
-                    entity.gw_program_apply_defaults(attrs, domain_defaults)
-                )
-
     def _migrate(self, old: int) -> None:
-        """Rewrite the entries in the current format.
-
-        Format 2: rules are `let` unless marked `set`; earlier entries all become `set`.
-        Format 3: Home Assistant's attribute names (the description is written again).
-        Format 4: `set: true` is written as `on_start: true` (written again too).
-        """
+        """Rewrite the entries and timeless programs in the current format (rules.py
+        reads every older one); what an entry loses is logged."""
         for event in self.calendar.events:
             try:
                 program = parse_program(event.description)
-            except vol.Invalid:
+            except vol.Invalid as err:
+                _LOGGER.warning("program '%s' can't be read, left as it is: %s", event.summary, err)
                 continue
-            if old < 2:
-                program = replace(
-                    program, rules={a: replace(c, on_start=True) for a, c in program.rules.items()}
+            if program.dropped:
+                _LOGGER.warning(
+                    "program '%s': dropped %s", event.summary, ", ".join(program.dropped)
                 )
             event.description = dump_program(program)
+        for uid, item in self.timeless.items():
+            try:
+                program = parse_program(item["description"])
+            except vol.Invalid as err:
+                _LOGGER.warning("program '%s' can't be read, left as it is: %s", item["summary"], err)
+                continue
+            if program.dropped:
+                _LOGGER.warning(
+                    "program '%s': dropped %s", item["summary"], ", ".join(program.dropped)
+                )
+            self.timeless[uid] = {**item, "description": dump_program(program)}
         _LOGGER.info("program entries migrated from format %s to %s", old, FORMAT)
 
     def _changed(self) -> None:
@@ -975,17 +891,14 @@ class ProgramManager:
                     self._notify_skip(instance, clash, entity_id)
                     continue
                 accepted.append((instance, rules))
-        # Programs a thermostat may preheat for: their climate on_start temperature rules.
+        # Programs a thermostat may preheat for: their climate temperature `min`.
         upcoming: dict[str, list[tuple[Instance, dict]]] = {e: [] for e in self.entities}
         for instance in sorted(coming, key=lambda i: (i.start, i.uid)):
             assert instance.program is not None
             if self._key(instance) in self.paused:
                 continue
-            rules = {
-                a: c for a, c in instance.program.rules.items()
-                if a in ("temperature", "hvac_mode") and DOMAINS[a] == "climate"
-            }
-            if "temperature" not in rules or not rules["temperature"].on_start:
+            rules = {a: c for a, c in instance.program.rules.items() if a == "temperature"}
+            if "temperature" not in rules or rules["temperature"].min is None:
                 continue
             for entity_id in self.resolve(instance.program):
                 if entity_id.startswith("climate.") and entity_id in upcoming:
@@ -1013,10 +926,7 @@ class ProgramManager:
                 continue
             self._assigned[entity_id] = key
             try:
-                await entity.gw_program_set(
-                    listed(assigned), self.defaults.get(entity_id.split(".")[0], {}),
-                    listed(coming_here),
-                )
+                await entity.gw_program_set(listed(assigned), listed(coming_here))
             except Exception:  # noqa: BLE001  (one entity must not stop the others)
                 _LOGGER.exception("%s: applying programs failed", entity_id)
 

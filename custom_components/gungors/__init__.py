@@ -5,9 +5,11 @@ hidden original entity through its `link` feature, and the other features in its
 YAML list add behaviour on top. Platforms are configured in YAML
 (`cover: - platform: gungors`, `climate: ...`, `light: ...`).
 
-The `gungors.reload` service reloads the YAML of all platforms and the shared
-presets (`gungors: presets:`, presets.py) without a restart (Python changes still
-need a restart). `gungors.blink` flashes gungors lights (feedback, see
+The `gungors.reload` service reloads the YAML of all platforms (and, without a
+config entry, `gungors: defaults:`) without a restart (Python changes still need
+a restart). The default chain (defaults.py) is set in Configure > Varsayılanlar;
+the presets of gungors before 2.0 are turned into it once (and kept, so an older
+gungors still finds them). `gungors.blink` flashes gungors lights (feedback, see
 features/link_light.py). Feature services (`gungors.set_pid_gain`,
 `gungors.pause_program`, ...) are registered here once for all domains and call
 the feature's method on each targeted entity.
@@ -17,6 +19,7 @@ the feature's method on each targeted entity.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 import voluptuous as vol
@@ -35,7 +38,10 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN
 from .immich import CONF_IMMICH, DATA_IMMICH, IMMICH_SCHEMA, ImmichManager
-from .presets import CONF_PRESETS, async_set_presets, presets_schema
+from .defaults import async_get_defaults, dump_links, links_from_presets
+from .presets import CONF_PRESETS, presets_schema
+
+CONF_DEFAULTS = "defaults"
 
 PLATFORMS = [
     Platform.CALENDAR,
@@ -50,6 +56,7 @@ CONFIG_SCHEMA = vol.Schema(
         vol.Optional(DOMAIN): vol.Schema(
             {
                 vol.Optional(CONF_PRESETS, default={}): presets_schema,
+                vol.Optional(CONF_DEFAULTS): cv.string,
                 vol.Optional(CONF_IMMICH): IMMICH_SCHEMA,
             }
         )
@@ -65,6 +72,7 @@ BLINK_SCHEMA = {
 }
 
 DATA_HASS_CONFIG = "hass_config"
+_LOGGER = logging.getLogger(__name__)
 
 __all__ = ["DOMAIN", "PLATFORMS"]
 
@@ -81,7 +89,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         _warn_yaml(hass, yaml_conf)
     else:
         # No entry yet: run on the YAML as before, and import it into an entry.
-        async_set_presets(hass, yaml_conf.get(CONF_PRESETS, {}))
+        await async_get_defaults(hass).async_set(_yaml_defaults(yaml_conf))
         await _async_setup_immich(hass, yaml_conf.get(CONF_IMMICH))
         hass.async_create_task(
             hass.config_entries.flow.async_init(
@@ -91,15 +99,12 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         )
 
     async def presets_reloaded(_event: Event) -> None:
-        from .program import async_get_manager  # noqa: PLC0415
-
         if hass.config_entries.async_entries(DOMAIN):
-            return  # presets and Immich come from the entry (options flow)
+            return  # defaults and Immich come from the entry (options flow)
         conf = await async_integration_yaml_config(hass, DOMAIN)
         if conf is None:
             return
-        async_set_presets(hass, (conf.get(DOMAIN) or {}).get(CONF_PRESETS, {}))
-        async_get_manager(hass).async_presets_changed()
+        await async_get_defaults(hass).async_set(_yaml_defaults(conf.get(DOMAIN) or {}))
         await _async_setup_immich(hass, (conf.get(DOMAIN) or {}).get(CONF_IMMICH))
 
     hass.bus.async_listen(f"event_{DOMAIN}_reloaded", presets_reloaded)
@@ -134,11 +139,22 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     return True
 
 
+def _yaml_defaults(yaml_conf: dict[str, Any]) -> str | None:
+    """The chain from `gungors: defaults:`, or from the older `presets:`."""
+    if yaml_conf.get(CONF_DEFAULTS):
+        return yaml_conf[CONF_DEFAULTS]
+    if yaml_conf.get(CONF_PRESETS):
+        return dump_links(links_from_presets(yaml_conf[CONF_PRESETS]))
+    return None
+
+
 def _import_data(yaml_conf: dict[str, Any]) -> dict[str, Any]:
-    """The YAML presets and immich in the entry's stored shape."""
+    """The YAML defaults (presets) and immich in the entry's stored shape."""
     from .config_flow import immich_options, presets_options  # noqa: PLC0415
 
     result: dict[str, Any] = {"presets": presets_options(yaml_conf.get(CONF_PRESETS) or {})}
+    if (text := _yaml_defaults(yaml_conf)) is not None:
+        result["defaults"] = text
     if yaml_conf.get(CONF_IMMICH):
         result["immich"] = immich_options(yaml_conf[CONF_IMMICH])
     return result
@@ -146,7 +162,7 @@ def _import_data(yaml_conf: dict[str, Any]) -> dict[str, Any]:
 
 def _warn_yaml(hass: HomeAssistant, yaml_conf: dict[str, Any]) -> None:
     """YAML presets/immich next to an entry are ignored: say so (Repairs)."""
-    keys = [k for k in (CONF_PRESETS, CONF_IMMICH) if yaml_conf.get(k)]
+    keys = [k for k in (CONF_PRESETS, CONF_DEFAULTS, CONF_IMMICH) if yaml_conf.get(k)]
     if not keys:
         ir.async_delete_issue(hass, DOMAIN, "yaml_ignored")
         return
@@ -174,11 +190,20 @@ async def _async_entry_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 async def _async_apply_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    from .program import async_get_manager  # noqa: PLC0415
-
     options = entry.options
-    async_set_presets(hass, presets_schema(options.get("presets") or {}))
-    async_get_manager(hass).async_presets_changed()
+    if "defaults" not in options:
+        # gungors before 2.0: the presets become the chain (they stay for a rollback).
+        try:
+            presets = presets_schema(options.get("presets") or {})
+        except vol.Invalid:
+            presets = {}
+        text = dump_links(links_from_presets(presets))
+        _LOGGER.warning("gungors presets turned into the default chain:\n%s", text)
+        options = {**options, "defaults": text}
+        hass.config_entries.async_update_entry(entry, options=options)
+    defaults = async_get_defaults(hass)
+    if not defaults.ready or defaults.source != options.get("defaults"):
+        await defaults.async_set(options.get("defaults"))
     immich = options.get("immich")
     await _async_setup_immich(hass, IMMICH_SCHEMA(dict(immich)) if immich else None)
     await _async_setup_budget_thuis(hass, options.get("budget_thuis"))
@@ -187,8 +212,8 @@ async def _async_apply_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Back to the built-in presets; Immich stops."""
-    async_set_presets(hass, {})
+    """Back to the built-in defaults; Immich stops."""
+    await async_get_defaults(hass).async_set(None)
     await _async_setup_immich(hass, None)
     await _async_setup_budget_thuis(hass, None)
     return await hass.config_entries.async_unload_platforms(entry, [Platform.SENSOR])

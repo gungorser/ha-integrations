@@ -76,6 +76,8 @@ class Request:
     tags: set[str] = field(default_factory=set)
     # Set by a feature that changed the request (a program rule clamped it).
     adjusted: bool = False
+    # The preset (defaults.py) the request applies, e.g. a pushbutton's `dim`.
+    preset: str | None = None
 
 
 class Feature:

@@ -68,17 +68,17 @@ async def events(hass: HomeAssistant, start: datetime, end: datetime) -> list[di
 
 def test_parse_sun_times() -> None:
     program = parse_program(
-        "target: light.a\nstart: sunset-30m\nend: Sunrise + 1h30m\nlight: {state: 'on'}"
+        "target: light.a\nstart: sunset-30m\nend: Sunrise + 1h30m\nlight: {brightness_pct: {max: 50}}"
     )
     assert program.start == SunTime("sunset", timedelta(minutes=-30))
     assert program.end == SunTime("sunrise", timedelta(hours=1, minutes=30))
     text = dump_program(program)
     assert "start: sunset-30m\nend: sunrise+1h30m\n" in text
     assert parse_program(text) == program
-    assert parse_program("target: light.a\nstart: sunrise+2h\nlight: {state: 'on'}").end is None
+    assert parse_program("target: light.a\nstart: sunrise+2h\nlight: {brightness_pct: {max: 50}}").end is None
     for bad in ("noon", "sunset-", "sunset+30", 5):
         with pytest.raises(vol.Invalid, match="sunrise or sunset"):
-            parse_program(f"target: light.a\nstart: {bad}\nlight: {{state: 'on'}}")
+            parse_program(f"target: light.a\nstart: {bad}\nlight: {{brightness_pct: {{max: 50}}}}")
 
 
 async def test_daily_start_follows_the_sun(
@@ -128,7 +128,7 @@ async def test_sun_start_with_fixed_end_and_conflicts(
     # Sunrise is about 08:10 in October: sunrise+2h -> 14:00 is about 10:10-14:00.
     assert at(hass, tomorrow, 10) < sun(hass, "sunrise", tomorrow) + timedelta(hours=2)
     await create(hass, hass_ws_client, "gündüz",
-                 {"target": LIGHT, "start": "sunrise+2h", "light": {"state": "on"}},
+                 {"target": LIGHT, "start": "sunrise+2h", "light": {"brightness_pct": {"min": 50}}},
                  at(hass, tomorrow, 10), at(hass, tomorrow, 14))
     found = await events(hass, at(hass, tomorrow, 0), at(hass, tomorrow, 23))
     assert found[0]["start"] == sun(hass, "sunrise", tomorrow) + timedelta(hours=2)
@@ -147,6 +147,6 @@ async def test_sun_start_after_the_end_skips_the_day(
 ) -> None:
     await setup_all(hass)
     await create(hass, hass_ws_client, "akşam",
-                 {"target": LIGHT, "start": "sunset", "light": {"state": "on"}},
+                 {"target": LIGHT, "start": "sunset", "light": {"brightness_pct": {"min": 50}}},
                  at(hass, TODAY, 13), at(hass, TODAY, 14))
     assert await events(hass, at(hass, TODAY, 0), at(hass, TODAY, 23, 59)) == []

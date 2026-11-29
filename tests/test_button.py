@@ -247,18 +247,18 @@ async def test_light_double_toggles_brightness(hass: HomeAssistant, calls) -> No
     await press(hass, "1_double")  # -> dim, colour kept
     data = lamp_calls(calls, "turn_on")[-1]
     assert data["brightness"] == round(10 * 255 / 100)
-    assert "rgb_color" not in data
+    assert tuple(data["rgb_color"]) == (255, 0, 0)
     lamp(hass, True, round(10 * 255 / 100), rgb=(255, 0, 0))
     await hass.async_block_till_done()
     await press(hass, "1_double")  # at dim -> default brightness
     assert lamp_calls(calls, "turn_on")[-1]["brightness"] == 255
-    # All off: on at the default colour, dim.
+    # All off: on at dim in the remembered colour.
     lamp(hass, False)
     await hass.async_block_till_done()
     await press(hass, "1_double")
     data = lamp_calls(calls, "turn_on")[-1]
     assert data["brightness"] == round(10 * 255 / 100)
-    assert tuple(data["rgb_color"]) == (255, 255, 255)
+    assert tuple(data["rgb_color"]) == (255, 0, 0)
 
 
 async def test_light_hold_toggles_colour(hass: HomeAssistant, calls) -> None:
@@ -270,7 +270,7 @@ async def test_light_hold_toggles_colour(hass: HomeAssistant, calls) -> None:
     await press(hass, "1_hold")  # -> night, brightness kept
     data = lamp_calls(calls, "turn_on")[-1]
     assert tuple(data["rgb_color"]) == (255, 0, 0)
-    assert "brightness" not in data
+    assert data["brightness"] == 100
     lamp(hass, True, 100, rgb=(255, 0, 0))
     await hass.async_block_till_done()
     await press(hass, "1_hold")
@@ -278,25 +278,29 @@ async def test_light_hold_toggles_colour(hass: HomeAssistant, calls) -> None:
     lamp(hass, False)
     await hass.async_block_till_done()
     calls.clear()
-    await press(hass, "1_hold")  # all off: nothing
-    assert not lamp_calls(calls, "turn_on")
+    await press(hass, "1_hold")  # all off: on in night at the remembered brightness
+    data = lamp_calls(calls, "turn_on")[-1]
+    assert tuple(data["rgb_color"]) == (255, 0, 0)
+    assert data["brightness"] == 100
 
 
 async def test_presets_from_yaml_and_args(hass: HomeAssistant, calls) -> None:
     assert await async_setup_component(
         hass, "gungors",
-        {"gungors": {"presets": {"light": {"dim": {"brightness_pct": 20},
-                                           "warm": {"rgb_color": [255, 180, 100]}}}}},
+        {"gungors": {"defaults": "- name: global\n  light:\n    dim: {brightness_pct: 20}\n"
+                                 "    night: {rgb_color: [255, 180, 100]}\n"}},
     )
     await setup_all(hass)
-    await setup_button(hass, {"buttons": {1: {"light": {"hold": "warm"}}}})
+    await setup_button(hass, {"buttons": {1: {"light": {"hold": "dim"}}}})
     lamp(hass, True, 200, rgb=(255, 255, 255))
     await hass.async_block_till_done()
     calls.clear()
     await press(hass, "1_double")
     assert lamp_calls(calls, "turn_on")[-1]["brightness"] == round(20 * 255 / 100)
-    await press(hass, "1_hold")
-    assert tuple(lamp_calls(calls, "turn_on")[-1]["rgb_color"]) == (255, 180, 100)
+    lamp(hass, True, 200, rgb=(255, 255, 255))
+    await hass.async_block_till_done()
+    await press(hass, "1_hold")  # named dim
+    assert lamp_calls(calls, "turn_on")[-1]["brightness"] == round(20 * 255 / 100)
 
 
 async def test_rule_limit_warns(hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory) -> None:
@@ -321,7 +325,7 @@ async def test_rule_limit_warns(hass: HomeAssistant, calls, freezer: FrozenDateT
     await hass.async_block_till_done()
     assert lamp_calls(calls, "turn_off")
     assert not lamp_calls(calls, "turn_on")
-    # Double (dim) with a stricter rule: clamped, then two red blinks.
+    # Double (dim) with a stricter rule: the preset is clamped already, no warning.
     await add_entry(hass, "night", {"target": LIGHT, "light": {"brightness_pct": {"max": 5}}},
                     timedelta(minutes=-1), timedelta(hours=2))
     lamp(hass, False)
@@ -333,7 +337,7 @@ async def test_rule_limit_warns(hass: HomeAssistant, calls, freezer: FrozenDateT
     # The blinks run as their own task, so their order against the clamped call varies.
     reds = [d for d in ons if tuple(d.get("rgb_color") or ()) == (255, 0, 0)]
     clamped = [d for d in ons if d not in reds]
-    assert len(reds) == 2
+    assert not reds
     assert clamped and all(d["brightness"] == round(5 * 255 / 100) for d in clamped)
 
 
@@ -496,14 +500,18 @@ async def test_blink_during_blink_restores_first(hass: HomeAssistant, calls, mon
 # --- presets as program defaults -----------------------------------------------------
 
 
-async def test_default_preset_is_program_default(hass: HomeAssistant, calls) -> None:
+async def test_older_presets_become_the_chain(hass: HomeAssistant, calls) -> None:
     assert await async_setup_component(
         hass, "gungors",
         {"gungors": {"presets": {"light": {"default": {"state": "off", "rgb_color": [255, 200, 150]}}}}},
     )
     await setup_all(hass)
-    defaults = hass.states.get("calendar.program").attributes["defaults"]
-    assert defaults["light"]["rgb_color"] == [255, 200, 150]
+    await setup_button(hass, {"buttons": {1: "light"}})
+    assert "255, 200, 150" in hass.states.get("calendar.program").attributes["defaults"]
+    lamp(hass, False)
+    await hass.async_block_till_done()
+    await press(hass, "1_single")
+    assert tuple(lamp_calls(calls, "turn_on")[-1]["rgb_color"]) == (255, 200, 150)
 
 
 async def test_light_hold_back_with_a_white_only_light(hass: HomeAssistant, calls) -> None:

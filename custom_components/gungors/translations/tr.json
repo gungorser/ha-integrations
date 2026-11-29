@@ -16,68 +16,8 @@
         "title": "Gungor Customizations",
         "description": "Ne ayarlamak istiyorsun?",
         "menu_options": {
-          "presets": "Presets: ışık, termostat ve perde ayarları",
+          "defaults": "Varsayılanlar: preset değerleri (varsayılan zinciri)",
           "services": "Services: Immich ve Budget Thuis"
-        }
-      },
-      "presets": {
-        "title": "Presets",
-        "description": "Duvar anahtarlarının ve programların kullandığı hazır ayarlar. Bir başlığa basınca açılır, tekrar basınca kapanır.{error}",
-        "sections": {
-          "light": {
-            "name": "Işık",
-            "description": "Duvardaki anahtarlara basınca ışıkların alacağı ayarlar. Boş bırakılan alan değiştirilmez.",
-            "data": {
-              "default_state": "Normal ayar: açık / kapalı",
-              "default_brightness_pct": "Normal ayar: parlaklık",
-              "default_rgb_color": "Normal ayar: renk",
-              "default_color_temp_kelvin": "Normal ayar: beyaz tonu",
-              "default_templates": "Normal ayar: koşula göre değerler",
-              "dim_state": "Kısık ışık: açık / kapalı",
-              "dim_brightness_pct": "Kısık ışık: parlaklık",
-              "dim_rgb_color": "Kısık ışık: renk",
-              "dim_color_temp_kelvin": "Kısık ışık: beyaz tonu",
-              "dim_templates": "Kısık ışık: koşula göre değerler",
-              "night_state": "Gece ışığı: açık / kapalı",
-              "night_brightness_pct": "Gece ışığı: parlaklık",
-              "night_rgb_color": "Gece ışığı: renk",
-              "night_color_temp_kelvin": "Gece ışığı: beyaz tonu",
-              "night_templates": "Gece ışığı: koşula göre değerler"
-            },
-            "data_description": {
-              "default_templates": "İleri düzey, isteğe bağlı: bir değeri koşula göre hesaplatmak için Jinja şablonu, ör. brightness_pct: \"{{ 30 if is_state('sun.sun','below_horizon') else 100 }}\". Buradaki değer yukarıdaki alanın yerine geçer.",
-              "default_color_temp_kelvin": "Renk yerine beyaz ışık: 2000 K sıcak (sarı), 6500 K soğuk (mavi). Renk ya da beyaz tonundan birini doldur.",
-              "dim_templates": "İleri düzey, isteğe bağlı: bir değeri koşula göre hesaplatmak için Jinja şablonu, ör. brightness_pct: \"{{ 30 if is_state('sun.sun','below_horizon') else 100 }}\". Buradaki değer yukarıdaki alanın yerine geçer.",
-              "dim_color_temp_kelvin": "Renk yerine beyaz ışık: 2000 K sıcak (sarı), 6500 K soğuk (mavi). Renk ya da beyaz tonundan birini doldur.",
-              "night_templates": "İleri düzey, isteğe bağlı: bir değeri koşula göre hesaplatmak için Jinja şablonu, ör. brightness_pct: \"{{ 30 if is_state('sun.sun','below_horizon') else 100 }}\". Buradaki değer yukarıdaki alanın yerine geçer.",
-              "night_color_temp_kelvin": "Renk yerine beyaz ışık: 2000 K sıcak (sarı), 6500 K soğuk (mavi). Renk ya da beyaz tonundan birini doldur.",
-              "default_state": "Tek basışta ve bir program bitince ışık bu ayara döner.",
-              "dim_brightness_pct": "Çift basış: sadece parlaklık bu değere iner, renk aynı kalır.",
-              "night_rgb_color": "Basılı tutma: sadece renk bu renge döner, parlaklık aynı kalır."
-            }
-          },
-          "climate": {
-            "name": "Termostat",
-            "description": "Bir program bittiğinde termostatların döndüğü ayar.",
-            "data": {
-              "default_state": "Normal ayar: ısıtma açık / kapalı",
-              "default_temperature": "Normal ayar: hedef sıcaklık",
-              "default_templates": "Normal ayar: koşula göre değerler"
-            },
-            "data_description": {
-              "default_templates": "İleri düzey, isteğe bağlı: bir değeri koşula göre hesaplatmak için Jinja şablonu, ör. brightness_pct: \"{{ 30 if is_state('sun.sun','below_horizon') else 100 }}\". Buradaki değer yukarıdaki alanın yerine geçer."
-            }
-          },
-          "cover": {
-            "name": "Perde",
-            "description": "Gün doğumunda, gün batımında ve bir program bitince perdelerin gideceği konum.",
-            "data": {
-              "default_current_position": "Perdelerin normal konumu"
-            },
-            "data_description": {
-              "default_current_position": "0 kapalı, 100 tamamen açık. Sayı ya da şablon yazılabilir; şu anki şablon gündüz açar, gece kapatır."
-            }
-          }
         }
       },
       "services": {
@@ -207,6 +147,13 @@
         "description": "{email} adresine bir mail gönderildi. Maildeki giriş linkine TIKLAMA: sağ tıklayıp linki kopyala ve buraya yapıştır. (Tıkladıysan ve tarayıcı budgetthuis://login_success?code=... adresinde kaldıysa onu da yapıştırabilirsin.){error}",
         "data": {
           "link": "Maildeki giriş linki"
+        }
+      },
+      "defaults": {
+        "title": "Varsayılanlar",
+        "description": "Varsayılan zinciri YAML olarak: preset değerleri (ışık off/on/dim/night, ısıtma off/heat, perde savecost). Halkalar sırayla; ilk `global`; `target`, `when` (koşullar) ve `parent` isteğe bağlı. Programlar bu değerleri sadece sınırlar.{error}",
+        "data": {
+          "defaults": "Varsayılan zinciri (YAML)"
         }
       }
     },
