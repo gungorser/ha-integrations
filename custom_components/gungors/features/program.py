@@ -399,8 +399,11 @@ class Program(Feature):
                 if layers:
                     layers.append((f"rules:{program['uid']}", layers[-1][1]))
                 continue
+            key = program.get("layer") or f"program:{program['uid']}"
+            if any(k == key for k, _ in layers):
+                continue  # another timing of the same instance: one layer
             try:
-                layers.append((f"program:{program['uid']}", manager.resolve(instance)))
+                layers.append((key, manager.resolve(instance)))
             except vol.Invalid as err:
                 _LOGGER.warning("%s: program %s: %s", self.entity_id, program["summary"], err)
         return layers
@@ -532,8 +535,10 @@ class Program(Feature):
         top = self._prog_class_top or ""
         program = None
         if layer is not None and top.startswith("program:"):
-            uid = top.split(":", 1)[1]
-            program = next((p for p in self._prog_active if p["uid"] == uid), None)
+            program = next(
+                (p for p in self._prog_active
+                 if (p.get("layer") or f"program:{p['uid']}") == top), None
+            )
         now = dt_util.utcnow()
         for event, edge, sign in (("on_after_start", "start", 1), ("on_before_end", "end", -1)):
             if program is None or layer is None:

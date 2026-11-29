@@ -245,8 +245,10 @@ end: wakeup_time
 ```
 
 The class must be `ui: program`, the fields must be ones it asks, a time field must exist.
-Several entries with the same name are one instance at several times (a weekday and a weekend
-entry).
+Several class entries with the same name (case and accents ignored) are one instance at
+several times (a weekday and a weekend entry): saving one gives the others its class, target and
+fields (each keeps its own times and start / end), and overlapping or back-to-back timings are
+one layer with one memory (`on_entry` runs once).
 
 The older form (rules programs) still works: limits grouped by domain, then by axis (format
 5, gungors 2.0); it is a layer of the class below it, with its own memory:
