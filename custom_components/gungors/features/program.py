@@ -3,7 +3,7 @@
 `- program` (first in the feature list); a thermostat may add
 `- program: {preheat: {rate: 1.5, max: {hours: 3}}}` (see Preheat).
 
-Presets (defaults.py): light `off`, `on`, `dim`, `night`; climate `off`, `heat`;
+Presets (defaults.py): light `off`, `on`, `dim`, `night`, `warm`; climate `off`, `heat`;
 cover `savecost`. Their values come from the config chain; the programs that are
 active for the entity (calendar.program, rules.py) clamp them:
 
@@ -448,7 +448,7 @@ class Program(Feature):
         if domain == "light":
             if values.get("on") is False:
                 return {"on": False}
-            if name in ("dim", "night"):
+            if name in ("dim", "night", "warm"):
                 # The remembered state (the `on` preset where nothing is remembered) and
                 # this preset's own axis; a colour replaces a colour temperature.
                 state = self._prog_light_values(presets.get("on", {}))

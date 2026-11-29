@@ -56,6 +56,8 @@ import unicodedata
 import uuid
 from typing import TYPE_CHECKING, Any
 
+from astral import Observer
+from astral import sun as astral_sun
 from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
 from ical.event import Event
@@ -71,7 +73,6 @@ from homeassistant.helpers import (
 )
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.storage import Store
-from homeassistant.helpers.sun import get_astral_location
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
@@ -140,9 +141,12 @@ def _as_datetime(value: datetime.date | datetime.datetime) -> datetime.datetime:
 
 def sun_moment(hass: HomeAssistant, moment: SunTime, day: datetime.date) -> datetime.datetime | None:
     """`moment` on `day` (house time), None if the sun doesn't rise or set that day."""
-    location, elevation = get_astral_location(hass)
+    # astral.sun with HA's loaded time zone: no zoneinfo file read in the event loop.
+    observer = Observer(hass.config.latitude, hass.config.longitude, hass.config.elevation)
     try:
-        at = getattr(location, moment.event)(day, local=True, observer_elevation=elevation)
+        at = getattr(astral_sun, moment.event)(
+            observer, day, tzinfo=dt_util.get_default_time_zone()
+        )
     except ValueError:  # polar day or night
         return None
     return dt_util.as_local(at) + moment.offset

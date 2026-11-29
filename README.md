@@ -115,6 +115,7 @@ presets; their values come from a chain of links (`defaults.py`; Configure > Var
 | light | `on` | brightness, colour | white 100 % |
 | light | `dim` | brightness only | 10 % |
 | light | `night` | colour only | red |
+| light | `warm` | colour temperature only | 2700 K |
 | climate | `off` | state (heat at a temperature too) | off |
 | climate | `heat` | temperature | 21 °C |
 | cover | `savecost` | position | 100 (`gece`: 0) |
@@ -125,6 +126,7 @@ presets; their values come from a chain of links (`defaults.py`; Configure > Var
     on: {rgb_color: white, brightness_pct: 100}
     dim: {brightness_pct: 10}
     night: {rgb_color: red}
+    warm: {color_temp_kelvin: 2700}
   climate:
     heat: {temperature: 21}
   cover:
@@ -152,7 +154,7 @@ presets; their values come from a chain of links (`defaults.py`; Configure > Var
   one wins. The result is worked out again every time, so a restart gives the same chain.
 - Axes (Home Assistant's names): light `brightness_pct`, `rgb_color` (a name or `[r, g, b]`),
   `color_temp_kelvin`, `state`; climate `state` (`heat`/`off`), `temperature`; cover
-  `current_position`. `dim` carries only brightness, `night` only colour.
+  `current_position`. `dim` carries only brightness, `night` only colour, `warm` only a colour temperature.
 - Programs (below) are links above the chain that only clamp its values.
 - Each entity with `program` keeps its selected preset (restored over a restart): a preset
   request (a pushbutton, a rerun) selects it, turning on or off otherwise selects `on`/`heat`
@@ -162,7 +164,7 @@ presets; their values come from a chain of links (`defaults.py`; Configure > Var
   never locks. On the first start of 2.0 the selection is taken from the state and nothing
   is sent.
 - A light remembers its brightness and colour while off: `on` sets both from the preset,
-  `dim` only the brightness and `night` only the colour of the remembered state.
+  `dim` only the brightness, `night` the colour and `warm` the colour temperature of the remembered state.
 
 ## Pushbuttons
 
@@ -202,7 +204,7 @@ event:
   hold `night` (in `night` already: back to `on`'s colour). An off light turns on with its
   remembered state plus the gesture's axis. The presets are each light's own (its chain,
   clamped by its programs), so a press never breaks a program (args `single:`, `double:`,
-  `hold:` name another preset). Five single presses on, off, on, off, on, each within 3 s,
+  `hold:` name another preset, e.g. `double: warm`). Five single presses on, off, on, off, on, each within 3 s,
   suspend a light's programs for a minute (sudo): it lights at the chain's own `on`.
 - `climate`: toggles `off` / `heat` (one blink: green on, blue off; red when a program keeps the
   heating on). `program`: starts or stops the timeless program (two blinks).
@@ -252,8 +254,8 @@ cover:
   (`min` lifts `off`, `max` lowers `on`; a colour goes to the nearest of the list) and every
   request. A light brightness `min` above 0 or any climate temperature `min` makes the device
   impossible to turn off (`off` is then on / heating at the `min`). `enforced_presets` (light
-  `off`/`on`/`dim`/`night`, climate `off`/`heat`, cover `savecost`) keeps the domain at those
-  presets (`[dim, night]` both axes; `on` can't go with `dim` or `night`).
+  `off`/`on`/`dim`/`night`/`warm`, climate `off`/`heat`, cover `savecost`) keeps the domain at those
+  presets (`[dim, night]` both axes; `on` can't go with `dim`, `night` or `warm`).
 - Older entries (format 4) are read and written again once: `eq` or a plain number -> min =
   max, an exact colour -> a list of one, light `state: "off"` -> `enforced_presets: [off]`,
   climate `state` -> `enforced_presets`, light `state: "on"`, `on_start`, `set` and `allow`

@@ -761,3 +761,28 @@ def test_home_assistant_names() -> None:
         "climate: {temperature: {min: 21}}\ncover: {current_position: {max: 30}}"
     )
     assert set(program.rules) == {"brightness", "color", "temperature", "position"}
+
+
+async def test_warm_preset(hass: HomeAssistant, calls) -> None:
+    """`warm` carries only a colour temperature; a link sets it per room."""
+    await setup_all(hass)
+    defaults = async_get_defaults(hass)
+    assert defaults.resolve(LIGHT)["warm"] == {"color_temp": 2700.0}
+    await defaults.async_set(
+        "- name: global\n- name: nonroom\n"
+        f"  target: {LIGHT}\n  light:\n    warm: {{color_temp_kelvin: 2200}}\n"
+    )
+    await hass.async_block_till_done()
+    # the calendar shows the new chain at once
+    assert "nonroom" in hass.states.get(CALENDAR).attributes["defaults"]
+    entity = hass.data["light"].get_entity(LIGHT)
+    lamp(hass, True, 200, rgb=WHITE)
+    await hass.async_block_till_done()
+    data = entity.gw_preset_data("warm")
+    # the remembered brightness stays, the colour temperature replaces the colour
+    assert data["color_temp_kelvin"] == 2200 and "rgb_color" not in data
+    assert hass.states.get(LIGHT).attributes["presets"]["warm"] == {"color_temp_kelvin": 2200}
+    program = parse_program("target: x\nlight: {enforced_presets: [warm]}")
+    assert program.rules["light_presets"].options == ("warm",)
+    with pytest.raises(vol.Invalid, match="dim, night or warm"):
+        parse_program("target: x\nlight: {enforced_presets: [on, warm]}")
