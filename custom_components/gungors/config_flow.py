@@ -405,7 +405,44 @@ class GungorsOptionsFlow(OptionsFlow):
         return copy.deepcopy(dict(self.config_entry.options))
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        return self.async_show_menu(step_id="init", menu_options=["defaults", "services"])
+        return self.async_show_menu(
+            step_id="init", menu_options=["fields", "defaults", "services"]
+        )
+
+    # --- fields
+
+    async def async_step_fields(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """The values of the house-wide fields and of the fixed classes' fields
+        (defaults.py, option `fields`): one section each."""
+        from .defaults import class_forms  # noqa: PLC0415
+
+        options = self._options()
+        forms = class_forms(async_get_defaults(self.hass))
+        groups = {"": forms["house"], **forms["fixed"]}
+        if user_input is not None:
+            fields: dict[str, dict[str, Any]] = {}
+            for group, items in groups.items():
+                given = user_input.get(group or "house") or {}
+                values = {f["name"]: given[f["name"]] for f in items if f["name"] in given}
+                if values:
+                    fields[group] = values
+            options["fields"] = fields
+            return self.async_create_entry(data=options)
+        saved = options.get("fields") or {}
+        schema: dict[Any, Any] = {}
+        for group, items in groups.items():
+            if not items:
+                continue
+            inner: dict[Any, Any] = {}
+            for item in items:
+                default = (saved.get(group) or {}).get(item["name"], item["default"])
+                key = vol.Optional(item["name"], default=default) if default is not None else (
+                    vol.Optional(item["name"]))
+                inner[key] = selector.selector(item["selector"] or {"text": {}})
+            schema[vol.Required(group or "house")] = section(vol.Schema(inner), {"collapsed": False})
+        return self.async_show_form(step_id="fields", data_schema=vol.Schema(schema))
 
     async def async_step_services(
         self, user_input: dict[str, Any] | None = None

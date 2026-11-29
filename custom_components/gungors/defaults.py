@@ -270,3 +270,45 @@ def presets_shown(domain: str, presets: dict[str, dict[str, Any]]) -> dict[str, 
             shown[_SHOWN.get(attr, attr)] = value
         result[preset] = shown
     return result
+
+
+def field_selector(manager: DefaultsManager, resolved: Resolved | None, spec: Any) -> dict[str, Any]:
+    """A field's selector for a form: `preset: {domain}` becomes a select of the presets
+    the class has for that domain (`on` left out, it is no choice)."""
+    selector = dict(spec.selector or {})
+    preset = selector.get("preset")
+    if preset is not None:
+        domain = (preset or {}).get("domain", "light")
+        names = resolved.preset_names(domain) if resolved is not None else ["off"]
+        return {"select": {"options": [n for n in names if n != "on"], "mode": "dropdown"}}
+    return selector
+
+
+def class_forms(manager: DefaultsManager) -> dict[str, Any]:
+    """What a UI asks: the house-wide fields, each fixed class's own fields (Configure)
+    and each program class's asked fields (the program card), with defaults."""
+    config = manager.config
+    house = [
+        {"name": name, "default": manager.house_fields().get(name), "selector": dict(f.selector or {})}
+        for name, f in config.fields.items() if f.asked
+    ]
+    fixed: dict[str, list[dict[str, Any]]] = {}
+    for name in config.offered("fixed"):
+        resolved = manager.resolve(Instance(name, name))
+        fixed[name] = [
+            {"name": key, "default": resolved.fields.get(key),
+             "selector": field_selector(manager, resolved, spec)}
+            for key, spec in config.classes[name].fields.items() if spec.asked
+        ]
+    programs: dict[str, list[dict[str, Any]]] = {}
+    for name in config.offered("program"):
+        resolved = manager.resolve(Instance(name, name))
+        specs: dict[str, Any] = {}
+        for cls in resolved.chain:
+            specs.update({k: v for k, v in config.classes[cls].fields.items() if v.asked})
+        programs[name] = [
+            {"name": key, "default": resolved.fields.get(key),
+             "selector": field_selector(manager, resolved, specs[key])}
+            for key in resolved.asked if key in specs
+        ]
+    return {"house": house, "fixed": fixed, "programs": programs}

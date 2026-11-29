@@ -122,3 +122,17 @@ async def test_coverlight_mixin(hass: HomeAssistant, calls, freezer: FrozenDateT
                                    {"entity_id": COVER, "position": 80}, blocking=True)
     await hass.async_block_till_done()
     assert hass.states.get(BLIND).attributes["current_position"] == 15
+
+
+async def test_ws_classes(hass: HomeAssistant, calls, hass_ws_client) -> None:
+    await setup_all(hass)
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "gungors/classes"})
+    result = (await client.receive_json())["result"]
+    assert set(result["programs"]) == {"bedroom", "livingroom"}
+    heat = next(f for f in result["programs"]["bedroom"] if f["name"] == "heat")
+    assert heat["default"] == "cozy"
+    assert heat["selector"]["select"]["options"] == ["off", "warm", "cozy", "rest", "frost"]
+    assert [f["name"] for f in result["fixed"]["global"]][:2] == ["light", "heat"]
+    assert result["fixed"]["cover_insulation"] == []
+    assert {f["name"] for f in result["house"]} >= {"wakeup_time", "kaan_sleep_time"}

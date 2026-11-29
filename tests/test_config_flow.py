@@ -109,7 +109,7 @@ async def _open(hass: HomeAssistant, entry: MockConfigEntry, *path: str) -> dict
     """Configure: menu Varsayılanlar / Services, Services: menu Immich / Budget Thuis."""
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.MENU
-    assert result["menu_options"] == ["defaults", "services"]
+    assert result["menu_options"] == ["fields", "defaults", "services"]
     for step in path:
         result = await hass.config_entries.options.async_configure(
             result["flow_id"], {"next_step_id": step}
@@ -263,3 +263,23 @@ async def test_immich_form_video_scan(hass: HomeAssistant) -> None:
         result["flow_id"], _immich_input(videos={"ml_url": ""})
     )
     assert "videos" not in entry.options["immich"]
+
+
+async def test_fields_form(hass: HomeAssistant) -> None:
+    entry = await _entry(hass, {"presets": {}, "defaults": BUILTIN_TEXT})
+    result = await _open(hass, entry, "fields")
+    names = [f["name"] for f in voluptuous_serialize.convert(
+        result["data_schema"], custom_serializer=cv.custom_serializer)]
+    assert names == ["house", "global"]  # cover_insulation has no fields of its own
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {
+        "house": {"wakeup_time": "06:30:00"},
+        "global": {"heat": "rest", "cozy_temperature": 20},
+    })
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.options["fields"]["global"]["heat"] == "rest"
+    manager = async_get_defaults(hass)
+    assert manager.house_fields()["wakeup_time"] == "06:30:00"
+    top = manager.fixed()[-1]
+    assert top.event("on_entry", "climate") == "rest"
+    assert manager.values(top, "climate", "cozy") == {"hvac_mode": "heat", "temperature": 20}

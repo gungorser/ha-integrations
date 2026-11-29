@@ -116,7 +116,19 @@ async def async_setup_platform(
     if not hass.data.setdefault(DOMAIN, {}).get(DATA_WS):
         websocket_api.async_register_command(hass, ws_programs)
         websocket_api.async_register_command(hass, ws_conflicts)
+        websocket_api.async_register_command(hass, ws_classes)
         hass.data[DOMAIN][DATA_WS] = True
+
+
+@websocket_api.websocket_command({vol.Required("type"): "gungors/classes"})
+@callback
+def ws_classes(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The program classes the card offers, with the fields it asks (defaults.py)."""
+    from .defaults import class_forms  # noqa: PLC0415
+
+    connection.send_result(msg["id"], class_forms(async_get_defaults(hass)))
 
 
 @websocket_api.websocket_command({vol.Required("type"): "gungors/programs"})
