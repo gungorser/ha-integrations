@@ -300,6 +300,8 @@ class Program(Feature):
     # temperature it heated at); a layer's memory goes with it.
     _prog_memories: dict[str, dict[str, Any]] = {}
     _prog_top: str | None = None  # the key of the stack's top layer
+    # Light: the state before a preset left `on` (per layer); `on` goes back to it.
+    _prog_before: dict[str, dict[str, Any]] = {}
     _prog_class_top: str | None = None  # the top layer with a class (its events apply)
     _prog_timers: dict[tuple[str, str], Any] = {}
     _prog_unsupported: set[str] = set()
@@ -348,6 +350,7 @@ class Program(Feature):
         layers = self._prog_layers()
         keys = [key for key, _ in layers]
         self._prog_memories = {k: v for k, v in self._prog_memories.items() if k in keys}
+        self._prog_before = {k: v for k, v in self._prog_before.items() if k in keys}
         top = keys[-1] if keys else None
         class_top = next((k for k in reversed(keys) if not k.startswith("rules:")), None)
         entered = class_top != self._prog_class_top and self._prog_class_top is not None
@@ -709,9 +712,12 @@ class Program(Feature):
             if values.get("on") is False:
                 return {"on": False}
             # The remembered state and this preset's own axes; a colour replaces a
-            # colour temperature. `on` is the remembered state alone.
+            # colour temperature. `on` is the remembered state alone: the state before a
+            # preset left `on` (dim -> on), else the layer's memory.
             state: dict[str, Any] = {}
             remembered = self._prog_memory_now() if clamp else self._prog_memory_free()
+            if name == "on" and self._prog_before.get(self._prog_top or ""):
+                remembered = dict(self._prog_before[self._prog_top or ""])
             for values_ in (self._prog_light_values(remembered),
                             self._prog_light_values(values)):
                 if {"rgb_color", "color_temp_kelvin"} & set(values_):
@@ -754,6 +760,13 @@ class Program(Feature):
         """The selected preset after a request (a UI change keeps it)."""
         if request.preset is not None:
             if request.preset in (self._prog_presets or self.gw_presets()):
+                if self._prog_domain == "light":
+                    key = self._prog_top or ""
+                    if request.preset == "on":
+                        self._prog_before = {k: v for k, v in self._prog_before.items() if k != key}
+                    elif (request.preset != "off" and self._prog_selected in (None, "on")
+                          and self.is_on):
+                        self._prog_before = {**self._prog_before, key: self._prog_light_state()}
                 self._prog_selected = request.preset
             return
         if TAG in request.tags:

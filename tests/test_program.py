@@ -573,8 +573,7 @@ async def test_climate_heat_is_clamped(
 async def test_cover_savecost_and_limit(
     hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
 ) -> None:
-    hass.states.async_set("input_select.mevsim", "kis")
-    await setup_all(hass)
+    await setup_all(hass)  # cover_insulation's season: winter
     assert hass.states.get(COVER).attributes["preset"] is None
     # The sun sets in winter: cover_insulation's on_evening closes them (keepoptimal).
     hass.states.async_set("sun.sun", "below_horizon")

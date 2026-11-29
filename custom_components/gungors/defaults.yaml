@@ -25,17 +25,19 @@ classes:
       cover: {open: {current_position: 100}, closed: {current_position: 0}}
     events:
       on_entry: {light: "{{ fields.light }}", climate: "{{ fields.heat }}"}
-      on_single: {light: ['on','off'], climate: ['on','off'], cover: [open, closed]}
-      on_double: {light: ['off', dim]}
+      on_single: {light: ['on','off'], climate: ['on','off'], cover: open}
+      on_double: {light: [dim, 'on'], cover: closed}
       on_hold: {light: [warm, white]}
   cover_insulation:
     ui: fixed
     base: global
+    fields:
+      season: {default: winter, selector: {select: {options: [winter, summer]}}}
     defaults:
       cover:
         keepoptimal:
-          current_position: >-
-            {% set day = is_state('sun.sun','above_horizon') %}{% set winter = is_state('input_select.mevsim','kis') %}{{ 100 if day == winter else 0 }}
+          # winter: open by day, closed at night; summer: the other way round
+          current_position: "{{ 100 if is_state('sun.sun', 'above_horizon') == (fields.season == 'winter') else 0 }}"
     events: {on_entry: {cover: keepoptimal}, on_morning: {cover: keepoptimal}, on_evening: {cover: keepoptimal}}
   bedroom:
     ui: program
