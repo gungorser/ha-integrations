@@ -904,6 +904,14 @@ class Program(Feature):
     # --- chain ---------------------------------------------------------------
 
     async def gw_request(self, request: Request) -> bool:
+        if (
+            self._prog_domain == "cover" and not request.from_device
+            and (self.is_opening or self.is_closing)
+            and request.data.get("position") is not None and not request.data.get("stop")
+        ):
+            # A request to a moving cover stops it (as the wall buttons always did).
+            request.data = {"stop": True}
+            request.preset = None
         self._prog_select(request)
         if (
             self._prog_domain == "light" and BUTTON_TAG in request.tags
