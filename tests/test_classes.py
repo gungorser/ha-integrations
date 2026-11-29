@@ -47,7 +47,8 @@ async def test_events_merge_and_disable(resolver):
     r = resolver.resolve(Instance("Yatak", "bedroom", (), {"heat": "cozy"}))
     assert r.events["on_entry"] == {"light": "night", "climate": "cozy", "cover": "closed"}
     assert "on_morning" not in r.events and "on_hold" not in r.events
-    assert r.event("on_single", "cover") == ["open", "closed"]
+    assert r.event("on_single", "cover") == "open"
+    assert r.event("on_double", "cover") == "closed"
     assert r.event("on_emergency", "light") == "full"
     lamp = resolver.resolve(Instance("Yatak", "bedroom", (), {"nightlight": True}))
     assert lamp.event("on_entry", "light") == "nightlamp"
@@ -79,13 +80,12 @@ async def test_presets_not_overridden(resolver):
 
 async def test_preset_template_renders(hass, resolver):
     hass.states.async_set("sun.sun", "above_horizon")
-    hass.states.async_set("input_select.mevsim", "kis")
     r = resolver.resolve(Instance("Salon", "livingroom", ("salon",), {"light": "white"}))
     assert r.event("on_entry", "light") == "white"
     assert r.preset_names("cover") == ["on", "off", "open", "closed", "keepoptimal"]
     assert resolver.values("cover", r.presets["cover"]["keepoptimal"], {"fields": r.fields}) == {"position": 100}
-    hass.states.async_set("input_select.mevsim", "yaz")
-    assert resolver.values("cover", r.presets["cover"]["keepoptimal"], {"fields": r.fields}) == {"position": 0}
+    summer = resolver.resolve(Instance("Salon", "livingroom", (), {}), {"cover_insulation": {"season": "summer"}})
+    assert resolver.values("cover", summer.presets["cover"]["keepoptimal"], {"fields": summer.fields}) == {"position": 0}
 
 
 def test_invalid():

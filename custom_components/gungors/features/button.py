@@ -506,7 +506,7 @@ class Buttons(_ButtonBase):
         preset = lead.gw_event_choice(event)
         if preset is None:
             return False
-        if domain == "cover" and gesture == "single":
+        if domain == "cover":
             moving = [e for e in entities if self.hass.states.get(e).state in (
                 CoverState.OPENING, CoverState.CLOSING)]
             if moving:

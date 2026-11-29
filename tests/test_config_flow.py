@@ -270,10 +270,11 @@ async def test_fields_form(hass: HomeAssistant) -> None:
     result = await _open(hass, entry, "fields")
     names = [f["name"] for f in voluptuous_serialize.convert(
         result["data_schema"], custom_serializer=cv.custom_serializer)]
-    assert names == ["house", "global"]  # cover_insulation has no fields of its own
+    assert names == ["house", "global", "cover_insulation"]
     result = await hass.config_entries.options.async_configure(result["flow_id"], {
         "house": {"wakeup_time": "06:30:00"},
         "global": {"heat": "rest", "cozy_temperature": 20},
+        "cover_insulation": {"season": "winter"},
     })
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
@@ -283,3 +284,16 @@ async def test_fields_form(hass: HomeAssistant) -> None:
     top = manager.fixed()[-1]
     assert top.event("on_entry", "climate") == "rest"
     assert manager.values(top, "climate", "cozy") == {"hvac_mode": "heat", "temperature": 20}
+
+
+async def test_season_field_moves_the_covers(hass: HomeAssistant) -> None:
+    """cover_insulation's season: winter open by day, summer closed by day."""
+    from .test_program import BLIND, setup_all  # noqa: PLC0415
+
+    await setup_all(hass)  # sun above the horizon
+    entity = hass.data["cover"].get_entity("cover.salon_cover")
+    assert entity.gw_presets()["keepoptimal"]["position"] == 100
+    manager = async_get_defaults(hass)
+    await manager.async_set(manager.source, {"cover_insulation": {"season": "summer"}})
+    await hass.async_block_till_done()
+    assert entity.gw_presets()["keepoptimal"]["position"] == 0

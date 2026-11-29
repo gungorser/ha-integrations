@@ -243,7 +243,7 @@ async def test_light_single(hass: HomeAssistant, calls) -> None:
     assert tuple(data["rgb_color"]) == (255, 255, 255)
 
 async def test_light_double_toggles_brightness(hass: HomeAssistant, calls) -> None:
-    """global on_double [off, dim]: a lit light goes to dim, at dim off, off to dim."""
+    """global on_double [dim, on]: dim, then back to the state before it; off -> dim."""
     await setup_all(hass)
     await setup_button(hass, {"buttons": {1: "light"}})
     lamp(hass, True, 200, rgb=(255, 0, 0))
@@ -255,8 +255,9 @@ async def test_light_double_toggles_brightness(hass: HomeAssistant, calls) -> No
     assert tuple(data["rgb_color"]) == (255, 0, 0)
     lamp(hass, True, 128, rgb=(255, 0, 0))
     await hass.async_block_till_done()
-    await press(hass, "1_double")  # at dim -> off
-    assert lamp_calls(calls, "turn_off")
+    await press(hass, "1_double")  # at dim -> on, as before dim
+    data = lamp_calls(calls, "turn_on")[-1]
+    assert data["brightness"] == 200 and tuple(data["rgb_color"]) == (255, 0, 0)
     lamp(hass, False)
     await hass.async_block_till_done()
     await press(hass, "1_double")  # off -> dim in the remembered colour

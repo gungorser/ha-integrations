@@ -165,6 +165,8 @@ classes:
   classes and kept in `defaults_2x`), `fields` (`{"": {house fields}, "global": {...}}`).
   Websocket `gungors/classes`: the house fields, the fixed classes' fields and the program
   classes with the fields they ask (a `preset` selector as a select of the class's presets).
+- `cover_insulation` has the field `season` (`winter`: open by day, closed at night; `summer`:
+  the other way round), set in Configure > Alanlar; a change moves the covers at once.
 - Entity attributes: `preset` (the selected one), `presets` (their values now), `layer` (the
   top layer: `fixed:<class>`, `program:<uid>`, `rules:<uid>`).
 
@@ -205,8 +207,9 @@ event:
 - Each gesture is first the targets' class event (`on_single`, `on_double`, `on_hold`, one
   decision for the whole target from its first lit entity); when the class does not define it,
   or the button names a preset (`single:`, `double:`, `hold:`), the old function below runs.
-  Built in: light single `on`/`off`, double `dim`/`off`, hold `warm`/`white`; climate single
-  `on`/`off`; cover single `open`/`closed` (a press while it moves stops it).
+  Built in: light single `on`/`off`, double `dim`/`on` (`on` goes back to the state before
+  `dim`), hold `warm`/`white`; climate single `on`/`off`; cover single `open`, double `closed`,
+  hold the floor (old function). A press while a cover moves stops it.
 - `light` (old function): single `off` / `on`; double `dim`; hold `night`, with their
   remembered state plus the gesture's axis. Five single presses on, off, on, off, on, each
   within 3 s, run the class's `on_emergency` (else full white) past the limits for a minute.

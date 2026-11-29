@@ -134,5 +134,5 @@ async def test_ws_classes(hass: HomeAssistant, calls, hass_ws_client) -> None:
     assert heat["default"] == "cozy"
     assert heat["selector"]["select"]["options"] == ["off", "warm", "cozy", "rest", "frost"]
     assert [f["name"] for f in result["fixed"]["global"]][:2] == ["light", "heat"]
-    assert result["fixed"]["cover_insulation"] == []
+    assert [f["name"] for f in result["fixed"]["cover_insulation"]] == ["season"]
     assert {f["name"] for f in result["house"]} >= {"wakeup_time", "kaan_sleep_time"}
