@@ -245,7 +245,8 @@ end: wakeup_time
 ```
 
 The class must be `ui: program`, the fields must be ones it asks, a time field must exist.
-Several class entries with the same name (case and accents ignored) are one instance at
+Several class entries with the same name (case and accents ignored; a title after " · " is
+left out: "Salon · mamadag" is a timing of "Salon") are one instance at
 several times (a weekday and a weekend entry): saving one gives the others its class, target and
 fields (each keeps its own times and start / end), and overlapping or back-to-back timings are
 one layer with one memory (`on_entry` runs once).
