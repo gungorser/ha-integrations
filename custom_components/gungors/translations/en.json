@@ -157,10 +157,19 @@
             "name": "House"
           },
           "global": {
-            "name": "global"
+            "name": "Whole house"
           },
           "cover_insulation": {
-            "name": "cover_insulation"
+            "name": "Cover insulation"
+          },
+          "home_times": {
+            "name": "Home times"
+          },
+          "frost_protection": {
+            "name": "Frost protection"
+          },
+          "sync": {
+            "name": "Sync"
           }
         }
       }

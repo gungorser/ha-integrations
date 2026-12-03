@@ -324,15 +324,21 @@ def class_forms(manager: DefaultsManager) -> dict[str, Any]:
             field_form(key, spec, resolved.fields.get(key))
             for key, spec in config.classes[name].fields.items() if spec.asked
         ]
-        # the fields of its mixins too (cover insulation's season, frost protection's temperature)
-        fixed[name] += [
-            field_form(key, spec, resolved.fields[key] if key in resolved.fields else spec.default)
-            for key, spec in mixin_fields(config, name).items()
-            if all(item["name"] != key for item in fixed[name])
-        ]
+    # each mixin of a fixed class is its own group in Configure (home times, cover insulation, ...)
+    mixins: dict[str, dict[str, Any]] = {}
+    for cls in config.classes.values():
+        if any(config.classes[o].ui == "fixed" for o in cls.mixin or ()):
+            owner = next(o for o in cls.mixin if config.classes[o].ui == "fixed")
+            values = manager.resolve(Instance(owner, owner)).fields
+            items = [
+                field_form(key, spec, values[key] if key in values else spec.default)
+                for key, spec in cls.fields.items() if spec.asked
+            ]
+            if items:
+                mixins[cls.name] = {"owner": owner, "fields": items}
     # the times of the fixed classes (the home_times mixin) are house fields too: the program
     # card offers them as start/end
-    for items in fixed.values():
+    for items in [*fixed.values(), *(m["fields"] for m in mixins.values())]:
         house += [i for i in items if "time" in i["selector"] and all(h["name"] != i["name"] for h in house)]
     programs: dict[str, list[dict[str, Any]]] = {}
     for name in config.offered("program"):
@@ -349,4 +355,4 @@ def class_forms(manager: DefaultsManager) -> dict[str, Any]:
             key, spec = mixin
             if key not in specs:
                 programs[name].append(field_form(key, spec, spec.default))
-    return {"house": house, "fixed": fixed, "programs": programs}
+    return {"house": house, "fixed": fixed, "mixins": mixins, "programs": programs}

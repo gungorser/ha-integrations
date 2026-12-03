@@ -472,10 +472,10 @@ class Resolver:
             return {}
         # house-wide values saved before the times became a mixin (group "") count too
         user = {k: v for k, v in fixed.get("", {}).items() if k in cls.fields}
-        user.update(fixed.get(cls.name, {}))
         for owner in cls.mixin:
             if self.config.classes[owner].ui == "fixed":
-                user.update(fixed.get(owner, {}))
+                user.update({k: v for k, v in fixed.get(owner, {}).items() if k in cls.fields})
+        user.update(fixed.get(cls.name, {}))  # its own group (Configure's section) wins
         return user
 
     def field_values(
