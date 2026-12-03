@@ -272,16 +272,17 @@ def presets_shown(domain: str, presets: dict[str, dict[str, Any]]) -> dict[str, 
     return result
 
 
-def field_selector(manager: DefaultsManager, resolved: Resolved | None, spec: Any) -> dict[str, Any]:
-    """A field's selector for a form: `preset: {domain}` becomes a select of the presets
-    the class has for that domain (`on` left out, it is no choice)."""
-    selector = dict(spec.selector or {})
-    preset = selector.get("preset")
-    if preset is not None:
-        domain = (preset or {}).get("domain", "light")
-        names = resolved.preset_names(domain) if resolved is not None else ["off"]
-        return {"select": {"options": [n for n in names if n != "on"], "mode": "dropdown"}}
-    return selector
+def field_form(name: str, spec: Any, default: Any) -> dict[str, Any]:
+    """One field for a form, in Home Assistant's field schema: the selector goes to the
+    frontend as it is (an empty config stays `{boolean: {}}`)."""
+    item: dict[str, Any] = {"name": name, "default": default, "selector": dict(spec.selector or {})}
+    for key in ("description", "required", "advanced", "example"):
+        value = getattr(spec, key)
+        if value:
+            item[key] = value
+    if spec.name:
+        item["label"] = spec.name
+    return item
 
 
 def mixin_fields(config: Config, klass: str) -> dict[str, Any]:
@@ -298,15 +299,14 @@ def class_forms(manager: DefaultsManager) -> dict[str, Any]:
     and each program class's asked fields (the program card), with defaults."""
     config = manager.config
     house = [
-        {"name": name, "default": manager.house_fields().get(name), "selector": dict(f.selector or {})}
+        field_form(name, f, manager.house_fields().get(name))
         for name, f in config.fields.items() if f.asked
     ]
     fixed: dict[str, list[dict[str, Any]]] = {}
     for name in config.offered("fixed"):
         resolved = manager.resolve(Instance(name, name))
         fixed[name] = [
-            {"name": key, "default": resolved.fields.get(key),
-             "selector": field_selector(manager, resolved, spec)}
+            field_form(key, spec, resolved.fields.get(key))
             for key, spec in config.classes[name].fields.items() if spec.asked
         ]
     programs: dict[str, list[dict[str, Any]]] = {}
@@ -316,14 +316,12 @@ def class_forms(manager: DefaultsManager) -> dict[str, Any]:
         for cls in resolved.chain:
             specs.update({k: v for k, v in config.classes[cls].fields.items() if v.asked})
         programs[name] = [
-            {"name": key, "default": resolved.fields.get(key),
-             "selector": field_selector(manager, resolved, specs[key])}
+            field_form(key, specs[key], resolved.fields.get(key))
             for key in resolved.asked if key in specs
         ]
         # fields of the class's mixins that are off now (asked once a checkbox adds them)
         for mixin in mixin_fields(config, name).items():
             key, spec = mixin
             if key not in specs:
-                programs[name].append({"name": key, "default": spec.default,
-                                       "selector": field_selector(manager, resolved, spec)})
+                programs[name].append(field_form(key, spec, spec.default))
     return {"house": house, "fixed": fixed, "programs": programs}

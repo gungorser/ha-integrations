@@ -441,7 +441,7 @@ class GungorsOptionsFlow(OptionsFlow):
                 default = (saved.get(group) or {}).get(item["name"], item["default"])
                 key = vol.Optional(item["name"], default=default) if default is not None else (
                     vol.Optional(item["name"]))
-                inner[key] = selector.selector(item["selector"] or {"text": {}})
+                inner[key] = selector.selector(item["selector"])
             schema[vol.Required(group or "house")] = section(vol.Schema(inner), {"collapsed": False})
         return self.async_show_form(step_id="fields", data_schema=vol.Schema(schema))
 
