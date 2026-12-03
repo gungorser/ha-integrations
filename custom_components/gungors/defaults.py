@@ -204,8 +204,16 @@ class DefaultsManager:
         return [self.resolve(Instance(name, name)) for name in self.config.offered("fixed")]
 
     def house_fields(self) -> dict[str, Any]:
+        """The house's time fields ({name: "HH:MM"}): the time fields of the fixed classes
+        (the `home_times` mixin of global) and the old house-wide `fields:`."""
         values = {name: f.default for name, f in self.config.fields.items()}
         values.update(self.fields.get("", {}))
+        for name in self.config.offered("fixed"):
+            resolved = self.resolve(Instance(name, name))
+            for cls in resolved.chain:
+                for key, spec in self.config.classes[cls].fields.items():
+                    if spec.asked and "time" in (spec.selector or {}) and key in resolved.fields:
+                        values[key] = resolved.fields[key]
         return values
 
     def values(self, resolved: Resolved, domain: str, preset: str) -> dict[str, Any] | None:
@@ -304,8 +312,9 @@ def class_forms(manager: DefaultsManager) -> dict[str, Any]:
     """What a UI asks: the house-wide fields, each fixed class's own fields (Configure)
     and each program class's asked fields (the program card), with defaults."""
     config = manager.config
+    times = manager.house_fields()
     house = [
-        field_form(name, f, manager.house_fields().get(name))
+        field_form(name, f, times.get(name))
         for name, f in config.fields.items() if f.asked
     ]
     fixed: dict[str, list[dict[str, Any]]] = {}
@@ -321,6 +330,10 @@ def class_forms(manager: DefaultsManager) -> dict[str, Any]:
             for key, spec in mixin_fields(config, name).items()
             if all(item["name"] != key for item in fixed[name])
         ]
+    # the times of the fixed classes (the home_times mixin) are house fields too: the program
+    # card offers them as start/end
+    for items in fixed.values():
+        house += [i for i in items if "time" in i["selector"] and all(h["name"] != i["name"] for h in house)]
     programs: dict[str, list[dict[str, Any]]] = {}
     for name in config.offered("program"):
         resolved = manager.resolve(Instance(name, name))

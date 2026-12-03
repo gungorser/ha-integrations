@@ -269,10 +269,9 @@ async def test_fields_form(hass: HomeAssistant) -> None:
     result = await _open(hass, entry, "fields")
     names = [f["name"] for f in voluptuous_serialize.convert(
         result["data_schema"], custom_serializer=cv.custom_serializer)]
-    assert names == ["house", "global"]
+    assert names == ["global"]  # the times are a mixin of global
     result = await hass.config_entries.options.async_configure(result["flow_id"], {
-        "house": {"wakeup_time": "06:30:00"},
-        "global": {"heat": "rest", "cozy_temperature": 20, "season": "winter"},
+        "global": {"heat": "rest", "cozy_temperature": 20, "season": "winter", "wakeup_time": "06:30:00"},
     })
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
@@ -295,3 +294,10 @@ async def test_season_field_moves_the_covers(hass: HomeAssistant) -> None:
     await manager.async_set(manager.source, {"cover_insulation": {"season": "summer"}})
     await hass.async_block_till_done()
     assert entity.gw_presets()["keepoptimal"]["position"] == 0
+
+
+async def test_old_house_group_still_read(hass: HomeAssistant) -> None:
+    """Times saved before they became a mixin (group "") keep their value."""
+    entry = await _entry(hass, {"presets": {}, "fields": {"": {"wakeup_time": "06:15:00"}}})
+    await hass.async_block_till_done()
+    assert async_get_defaults(hass).house_fields()["wakeup_time"] == "06:15:00"
