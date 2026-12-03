@@ -157,7 +157,11 @@ classes:
   `on_single`/`on_double`/`on_hold` (pushbuttons), `on_emergency` (five button presses on,
   off, on, off, on within 3 s each: the limits are lifted for a minute), `on_morning`/
   `on_evening` (sun.sun), `on_after_start`/`on_before_end` (with `hours`). A value is a preset,
-  a list (the next one after the current) or a template.
+  a list (the next one after the current) or a template. `full+warm` combines presets left to
+  right (a later colour replaces an earlier one); every part must be defined (3.0.5).
+- A field's selector is any Home Assistant selector, `preset: {domain}` (the class's presets)
+  or `option: [a, b]` (short for a select of these). The fields of a class's mixins are offered
+  in the program card too (shown once their checkbox is on).
 - The stack of an entity: the fixed instances, then the active programs by start. Its top
   gives the presets, limits and events. Each layer keeps its own memory of the state; when it
   ends its memory goes and the one below returns. An engine event (`on_entry`, the sun,

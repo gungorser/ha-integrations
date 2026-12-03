@@ -284,6 +284,15 @@ def field_selector(manager: DefaultsManager, resolved: Resolved | None, spec: An
     return selector
 
 
+def mixin_fields(config: Config, klass: str) -> dict[str, Any]:
+    """The asked fields of the mixins of a class ({name: Field})."""
+    result: dict[str, Any] = {}
+    for cls in config.classes.values():
+        if cls.mixin == klass:
+            result.update({k: v for k, v in cls.fields.items() if v.asked})
+    return result
+
+
 def class_forms(manager: DefaultsManager) -> dict[str, Any]:
     """What a UI asks: the house-wide fields, each fixed class's own fields (Configure)
     and each program class's asked fields (the program card), with defaults."""
@@ -311,4 +320,10 @@ def class_forms(manager: DefaultsManager) -> dict[str, Any]:
              "selector": field_selector(manager, resolved, specs[key])}
             for key in resolved.asked if key in specs
         ]
+        # fields of the class's mixins that are off now (asked once a checkbox adds them)
+        for mixin in mixin_fields(config, name).items():
+            key, spec = mixin
+            if key not in specs:
+                programs[name].append({"name": key, "default": spec.default,
+                                       "selector": field_selector(manager, resolved, spec)})
     return {"house": house, "fixed": fixed, "programs": programs}

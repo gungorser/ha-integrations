@@ -898,7 +898,10 @@ class ProgramManager:
             )
         except vol.Invalid as err:
             raise HomeAssistantError(f"'{summary}': {err}") from err
-        unknown = [k for k, _ in program.fields if k not in resolved.asked]
+        from .defaults import mixin_fields  # noqa: PLC0415
+
+        optional = mixin_fields(manager.config, program.klass or "")
+        unknown = [k for k, _ in program.fields if k not in resolved.asked and k not in optional]
         if unknown:
             raise HomeAssistantError(
                 f"'{summary}': unknown fields {', '.join(unknown)}"
