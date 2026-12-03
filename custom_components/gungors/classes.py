@@ -232,6 +232,16 @@ SELECTORS = set(HA_SELECTORS)
 FIELD_KEYS = {"name", "description", "required", "advanced", "example", "default", "selector"}
 
 
+def _allowed(spec: Field, value: Any) -> bool:
+    """A value a user saved earlier may no longer be an option of its select (a list that
+    was narrowed): it is ignored and the default applies."""
+    select = (spec.selector or {}).get("select")
+    options = select.get("options") if isinstance(select, dict) else None
+    if not options or select.get("multiple"):
+        return True
+    return value in [o.get("value") if isinstance(o, dict) else o for o in options]
+
+
 def _fields(owner: str, data: Any) -> dict[str, Field]:
     if data is None:
         return {}
@@ -473,7 +483,7 @@ class Resolver:
                 if spec.asked:
                     if spec.default != INHERIT or key not in values:
                         values[key] = spec.default if spec.default != INHERIT else None
-                    if key in user:
+                    if key in user and _allowed(spec, user[key]):
                         values[key] = user[key]
                     if cls.ui != "fixed" and not self._is_fixed_mixin(cls) and key not in asked:
                         asked.append(key)

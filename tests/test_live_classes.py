@@ -107,3 +107,10 @@ def test_package_merge_keeps_the_classes() -> None:
     config = parse_config(merged["gungors"]["defaults"])
     assert config.fields["wakeup_time"].selector == {"time": {}}
     assert config.classes["bedroom"].fields["nightlight"].selector == {"boolean": {}}
+
+
+async def test_saved_value_outside_the_options_is_ignored(hass: HomeAssistant) -> None:
+    """The heat list was narrowed to warm/cozy/rest: a saved `off` falls back to the default."""
+    manager = async_get_defaults(hass)
+    await manager.async_set(LIVE, {"global": {"heat": "off"}})
+    assert manager.fixed()[-1].fields["heat"] == "cozy"
