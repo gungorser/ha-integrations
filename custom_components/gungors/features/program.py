@@ -567,7 +567,12 @@ class Program(Feature):
         self._prog_timers = timers
 
     async def _prog_run(self, name: str) -> None:
+        """Run the selected preset again (a start, a reload, a new layer, new values). Like an
+        engine event, it does not turn on a light that is off: the selection is kept for its
+        next turn-on."""
         if not self.available:
+            return
+        if self._prog_domain == "light" and not self.is_on and name != "off":
             return
         data = self.gw_preset_data(name)
         if data:

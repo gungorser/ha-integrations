@@ -174,3 +174,23 @@ async def test_same_name_entries_are_one_instance(
     await tick(hass, freezer, timedelta(hours=2))
     assert hass.states.get(LIGHT).attributes["layer"] == "program:yatak"
     assert hass.states.get(TRV).attributes["temperature"] == 24
+
+
+async def test_rerun_does_not_turn_on_an_off_light(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """A reload / restart reruns the selected preset: an off light stays off (night only
+    remembered), as with on_entry."""
+    await setup_all(hass)
+    lamp(hass, False)
+    await hass.async_block_till_done()
+    await add_entry(hass, "Yatak", bedroom(), timedelta(minutes=1), timedelta(hours=8))
+    await tick(hass, freezer, timedelta(minutes=1, seconds=2))
+    assert hass.states.get(LIGHT).attributes["preset"] == "night"
+    before = len(calls.of("light", "turn_on", LAMP))
+    entity = hass.data["light"].get_entity(LIGHT)
+    entity._prog_started = False  # as after a reload: the first refresh reruns the selection
+    await entity._prog_refresh()
+    await hass.async_block_till_done()
+    assert len(calls.of("light", "turn_on", LAMP)) == before
+    assert hass.states.get(LIGHT).state == "off"
