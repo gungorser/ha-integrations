@@ -180,6 +180,10 @@ classes:
   mixin of `global` is the explicit way: `on_sync` holds what a program's devices should be
   (light included); `gungors.sync_program` (`uid`, the program card's sync button) runs it on
   every device of the running class program, over what the user did meanwhile.
+- A field may carry `visibility: {other_field: value | [values]}`: the program card shows it only
+  while the other fields have those values (`deepsleep_hours` and `deepsleep_preset` follow
+  `deepsleep_heat: true`, `preheat_rate` follows `preheat: true`). The field's saved value is kept
+  while hidden.
 - Home Assistant drops empty mappings from package YAML, so `selector: {boolean: {}}` arrives as
   `{}` and the classes are refused: write `selector: boolean` (or `time`).
 - The stack of an entity: the fixed instances, then the active programs by start. Its top

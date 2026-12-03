@@ -286,6 +286,8 @@ def field_form(name: str, spec: Any, default: Any) -> dict[str, Any]:
             item[key] = value
     if spec.name:
         item["label"] = spec.name
+    if spec.visibility:
+        item["visibility"] = dict(spec.visibility)
     return item
 
 
