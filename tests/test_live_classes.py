@@ -38,7 +38,7 @@ async def test_live_classes(hass: HomeAssistant, caplog) -> None:
 
 async def test_combined_preset_needs_its_parts(hass: HomeAssistant, caplog) -> None:
     manager = async_get_defaults(hass)
-    await manager.async_set(LIVE.replace("'full+' ~ fields.light", "'full+pink'"), {})
+    await manager.async_set(LIVE.replace("''full+'' ~ fields.light", "''full+pink''"), {})
     assert "unknown preset 'full+pink'" in caplog.text
 
 
@@ -72,3 +72,20 @@ def test_field_schema_is_home_assistants() -> None:
                 {"default": 1, "visible": "x"}):
         with pytest.raises(vol.Invalid):
             parse_config({"classes": {"a": {"fields": {"x": bad}}}})
+
+
+async def test_off_means_frost_with_the_mixin(hass: HomeAssistant) -> None:
+    """Classes above global just say `off`; the frost_protection mixin (global's field) makes
+    it frost protection, else it is a real off."""
+    manager = async_get_defaults(hass)
+    await manager.async_set(LIVE, {})
+    top = manager.fixed()[-1]
+    assert manager.values(top, "climate", "off") == {"hvac_mode": "off"}
+    assert "frost" not in top.presets.get("climate", {})
+    await manager.async_set(LIVE, {"global": {"frost_protection": True, "frost_temperature": 6}})
+    top = manager.fixed()[-1]
+    assert top.chain[-1] == "frost_protection"
+    assert manager.values(top, "climate", "off") == {"hvac_mode": "heat", "temperature": 6.0}
+    # the programs see it too: a bedroom just says off
+    bedroom = manager.resolve(Instance("Yatak", "bedroom", ("yatak",), {}))
+    assert manager.values(bedroom, "climate", "off")["hvac_mode"] == "heat"

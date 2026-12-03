@@ -164,6 +164,18 @@ classes:
   selector as it is (`boolean: {}`, `time: {}`, `number`, `select: {options: [...]}`...). Other
   keys and unknown selectors are refused. A plain value instead of a mapping fixes the field.
   The fields of a class's mixins are offered in the program card too (shown once their checkbox is on).
+- Preheat (`on_preheat`, the `preheat` mixin of the bedroom and livingroom classes, switched on by
+  their `preheat` field): `on_preheat: {rate: °C/h, hours: longest lead (3)}` reaches the program's
+  heating preset (its `on_entry` climate, or `climate: <preset>`) by its start: (target - room
+  temperature) / rate before the start the preset is applied; pausing or deleting the program
+  before its start returns the heating. The room temperature is the thermostat's `temperature`
+  feature. `mixin:` takes a class or a list (every program class that offers it).
+- `off` of a domain can be an alias (`defaults: climate: {'off': frost}`): the classes above just
+  say `off`, what it means is decided low. The `frost_protection` mixin of `global` (its field
+  switches it on, with the `frost` preset and `frost_temperature`) makes climate `off` frost
+  protection; without it `off` is a real off. `cover_insulation` (the `insulation` field, with
+  `season`) is a mixin of `global` too: a fixed class can add mixins from its own fields in
+  `base`, and the fields of its mixins are set in Configure with its own.
 - The stack of an entity: the fixed instances, then the active programs by start. Its top
   gives the presets, limits and events. Each layer keeps its own memory of the state; when it
   ends its memory goes and the one below returns. An engine event (`on_entry`, the sun,

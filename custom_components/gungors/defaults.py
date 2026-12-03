@@ -62,7 +62,8 @@ def is_classes(text: str | None) -> bool:
         return False
     try:
         return bool(parse_config(text).classes)
-    except vol.Invalid:
+    except vol.Invalid as err:
+        _LOGGER.error("gungors defaults are not valid classes, the built-in ones apply: %s", err)
         return False
 
 
@@ -219,6 +220,9 @@ class DefaultsManager:
             base = {"hvac_mode": "off" if preset == "off" else "heat"}
         else:
             base = {}
+        alias = resolved.aliases.get(domain, {}).get(preset)
+        if alias is not None:
+            return self.values(resolved, domain, alias)  # e.g. climate off = frost
         if preset in ("on", "off"):
             if domain == "cover":
                 base = {"position": 100.0 if preset == "on" else 0.0}
@@ -289,7 +293,7 @@ def mixin_fields(config: Config, klass: str) -> dict[str, Any]:
     """The asked fields of the mixins of a class ({name: Field})."""
     result: dict[str, Any] = {}
     for cls in config.classes.values():
-        if cls.mixin == klass:
+        if klass in (cls.mixin or ()):
             result.update({k: v for k, v in cls.fields.items() if v.asked})
     return result
 
@@ -308,6 +312,12 @@ def class_forms(manager: DefaultsManager) -> dict[str, Any]:
         fixed[name] = [
             field_form(key, spec, resolved.fields.get(key))
             for key, spec in config.classes[name].fields.items() if spec.asked
+        ]
+        # the fields of its mixins too (cover insulation's season, frost protection's temperature)
+        fixed[name] += [
+            field_form(key, spec, resolved.fields[key] if key in resolved.fields else spec.default)
+            for key, spec in mixin_fields(config, name).items()
+            if all(item["name"] != key for item in fixed[name])
         ]
     programs: dict[str, list[dict[str, Any]]] = {}
     for name in config.offered("program"):
