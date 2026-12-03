@@ -218,7 +218,7 @@ classes:
         name: Ön ısıtma
         description: Program başlarken oda hedef sıcaklıkta olsun diye ısıtma önceden
           açılır
-        default: false
+        default: true
         selector: boolean
     defaults:
       light:
@@ -267,7 +267,7 @@ classes:
         name: Ön ısıtma
         description: Program başlarken oda hedef sıcaklıkta olsun diye ısıtma önceden
           açılır
-        default: false
+        default: true
         selector: boolean
       light:
         name: Işık

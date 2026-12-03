@@ -61,7 +61,7 @@ classes:
       nightlight: {name: "Gece lambası", description: "Uyku boyunca soluk gece lambası yansın", default: false, selector: boolean}
       coverlight: {name: "Perde aralık kalsın", description: "Perde tamamen kapanmasın, ışık süzülsün", default: false, selector: boolean}
       deepsleep_heat: {name: "Derin uyku ısıtma", description: "Uykunun başında ve sonunda oda daha sıcak, derin uyku sırasında normal sıcaklık", default: false, selector: boolean}
-      preheat: {name: "Ön ısıtma", description: "Program başlarken oda hedef sıcaklıkta olsun diye ısıtma önceden açılır", default: false, selector: boolean}
+      preheat: {name: "Ön ısıtma", description: "Program başlarken oda hedef sıcaklıkta olsun diye ısıtma önceden açılır", default: true, selector: boolean}
       deepsleep_hours: {name: "Başta ve sonda kaç saat", description: "Uykunun başından ve sonundan kaç saat daha sıcak tutulsun", default: 1, selector: {number: {min: 0.5, max: 4, step: 0.5}}}
       deepsleep_preset: {name: "Başta ve sonda ısı", description: "Uykunun başında ve sonunda kullanılacak ısıtma ayarı", default: inherit, selector: {select: {options: [{value: warm, label: Sıcak}, {value: cozy, label: Rahat}, {value: rest, label: Dinlenme}]}}}
     defaults:
@@ -80,7 +80,7 @@ classes:
     base: "{{ ['global'] + (['preheat'] if fields.preheat else []) }}"
     fields:
       heat: {name: "Isıtma", description: "Isıtma açılınca hangi sıcaklıkta çalışsın", default: inherit, selector: {select: {options: [{value: warm, label: Sıcak}, {value: cozy, label: Rahat}, {value: rest, label: Dinlenme}]}}}
-      preheat: {name: "Ön ısıtma", description: "Program başlarken oda hedef sıcaklıkta olsun diye ısıtma önceden açılır", default: false, selector: boolean}
+      preheat: {name: "Ön ısıtma", description: "Program başlarken oda hedef sıcaklıkta olsun diye ısıtma önceden açılır", default: true, selector: boolean}
       light: {name: "Işık", description: "Tuşa basınca ve programda yanacak ışık rengi", default: inherit, selector: {select: {options: [{value: warm, label: Sıcak beyaz}, {value: white, label: Beyaz}]}}}
     events:
       on_entry: {climate: "{{ fields.heat }}"}
