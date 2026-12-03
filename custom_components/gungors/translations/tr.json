@@ -157,10 +157,19 @@
             "name": "Ev"
           },
           "global": {
-            "name": "global"
+            "name": "Tüm ev"
           },
           "cover_insulation": {
-            "name": "cover_insulation"
+            "name": "Perde yalıtımı"
+          },
+          "home_times": {
+            "name": "Ev saatleri"
+          },
+          "frost_protection": {
+            "name": "Ayaz koruması"
+          },
+          "sync": {
+            "name": "Eşitleme"
           }
         }
       }

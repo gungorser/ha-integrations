@@ -269,9 +269,12 @@ async def test_fields_form(hass: HomeAssistant) -> None:
     result = await _open(hass, entry, "fields")
     names = [f["name"] for f in voluptuous_serialize.convert(
         result["data_schema"], custom_serializer=cv.custom_serializer)]
-    assert names == ["global"]  # the times are a mixin of global
+    assert names == ["global", "home_times", "cover_insulation", "frost_protection"]  # a section per mixin
     result = await hass.config_entries.options.async_configure(result["flow_id"], {
-        "global": {"heat": "rest", "cozy_temperature": 20, "season": "winter", "wakeup_time": "06:30:00"},
+        "global": {"heat": "rest", "cozy_temperature": 20},
+        "cover_insulation": {"season": "winter"},
+        "home_times": {"wakeup_time": "06:30:00"},
+        "frost_protection": {},
     })
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
@@ -301,3 +304,13 @@ async def test_old_house_group_still_read(hass: HomeAssistant) -> None:
     entry = await _entry(hass, {"presets": {}, "fields": {"": {"wakeup_time": "06:15:00"}}})
     await hass.async_block_till_done()
     assert async_get_defaults(hass).house_fields()["wakeup_time"] == "06:15:00"
+
+
+async def test_mixin_value_saved_under_global_still_wins_until_resaved(hass: HomeAssistant) -> None:
+    """A mixin value saved under its old owner group is read; its own group wins."""
+    entry = await _entry(hass, {"presets": {}, "fields": {
+        "global": {"wakeup_time": "06:15:00"}, "home_times": {"wakeup_time": "06:45:00"}}})
+    await hass.async_block_till_done()
+    assert async_get_defaults(hass).house_fields()["wakeup_time"] == "06:45:00"
+    entry2 = hass.config_entries.async_get_entry(entry.entry_id)
+    assert entry2 is not None

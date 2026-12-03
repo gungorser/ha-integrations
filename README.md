@@ -79,7 +79,7 @@ Services; Services is a menu Immich / Budget Thuis. Forms use closed sections th
 opens and closes (Home Assistant does not nest sections, so the menus give the upper level).
 Each form saves on submit:
 
-- Ev konfigürasyonu (3.0.0): the fields of the fixed classes (one section each; the house's times are the input-only `home_times` mixin of `global`).
+- Ev konfigürasyonu (3.0.0): the fields of the fixed classes (one section each). Each mixin of a fixed class (`home_times`, `cover_insulation`, `frost_protection`) has its own section too, its values saved under its own name; the section title is in `translations/*.json` (`sections`). Program mixins are asked in the program card instead.
   The classes themselves are YAML, `gungors: defaults:` (ha-configs `gungors/packages/gungors.yaml`,
   since 3.0.3; `gungors.reload` applies a change; without it the built-in `defaults.yaml`).
 - Services > Immich: sections general, users, people, trips, faceless photos, Partou. Users are a list (add /
