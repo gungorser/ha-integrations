@@ -42,7 +42,7 @@ entry that breaks a rule is not created and the log says why.
 | `valve` | climate | `{opening, closing, min}` | Demand onto the TRV valve opening/closing degree numbers |
 | `pwm` | climate | `{entity, period, min_cycle_duration}` | Demand onto an on/off heater by pulse-width modulation |
 | `buttons` | event | list of functions | Pushbutton ready functions `light`, `cover`, `climate`, `program`, `custom`, placed on keys by the location rule (below) |
-| `custom` | event | `{<slot>: {action, target, data}}` | Any action on a free slot of a pushbutton (`2_hold`) |
+| `custom` | event | `{<slot>: {action, target, data}}` | Any action on a free slot of a pushbutton (`2_hold`); `hold: null` on a light / cover frees its slot |
 | `relay` | event | `{<key>: switch or light}` | A key's LED relay follows the key's function: on while one of its targets is on (below) |
 
 Each feature module's docstring (`features/*.py`) is its full reference: behaviour, options,
@@ -233,6 +233,8 @@ event:
   form still reads.
 - Slots are `<button>_<gesture>` (`single`, `double`, `hold`; a one-button model's are button
   1's). The `custom` feature (`{<slot>: {action, target, data}}`) takes any slot left free.
+  A `light` or `cover` gesture set to null leaves its slot free for a `custom` on the same key:
+  `- light: {button: 1, hold: null}` and `- custom: {button: 1, action: script.turn_on, ...}`.
 - Each gesture is first the targets' class event (`on_single`, `on_double`, `on_hold`, one
   decision for the whole target from its first lit entity); when the class does not define it,
   or the button names a preset (`single:`, `double:`, `hold:`), the old function below runs.

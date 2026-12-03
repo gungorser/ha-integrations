@@ -120,6 +120,12 @@ def test_location_rule() -> None:
     assert [(e["button"], e["args"].get("target")) for e in two] == [
         (3, None), (2, {"area_id": ["araba"]}),
     ]
+    # A freed gesture: light without hold, a custom on its key's hold; cover without double.
+    freed = _placed([{"light": {"button": 1, "hold": None}},
+                     {"custom": {"action": "switch.toggle", "button": 1}},
+                     {"cover": {"button": 2, "double": None}}], 2)
+    assert freed == {"1_single": "light", "1_double": "light", "1_hold": "custom",
+                     "2_single": "cover", "2_hold": "cover"}
     # The old numbered form still reads (climate's program becomes its own function).
     old = _placed({1: "light", 2: {"climate": {"program": "x"}}, 3: "cover"})
     assert old["2_single"] == "climate" and old["2_double"] == "program"
@@ -135,6 +141,8 @@ def test_location_rule() -> None:
         (["light", "light"], 3, "left"),           # one slot twice
         ([{"light": {"button": 3}}], 2, "left"),   # no such key
         ([{"climate": {"program": "x"}}], 3, "left"),  # program is its own function
+        # the light keeps its hold: a custom on 1_hold clashes
+        ([{"light": {"button": 1}}, {"custom": {"action": "switch.toggle", "button": 1}}], 2, None),
     ],
 )
 def test_location_rule_errors(buttons, keys, door) -> None:
@@ -222,6 +230,23 @@ async def test_one_button_model(hass: HomeAssistant, calls) -> None:
     await press(hass, "single")
     assert hass.states.get(WRAPPER).attributes["event_type"] == "1_single"
     assert calls.of("switch", "toggle", "switch.x")
+
+
+async def test_freed_gesture_takes_custom(hass: HomeAssistant, calls) -> None:
+    """`hold: null` leaves the light's hold to a custom function; single stays the light's."""
+    await setup_all(hass)
+    toggle = {"action": "switch.toggle", "target": {"entity_id": "switch.x"}}
+    await setup_button(hass, {"buttons": [
+        {"light": {"button": 1, "hold": None}}, {"custom": {**toggle, "button": 1}},
+    ]})
+    hass.services.async_register("switch", "toggle", lambda call: None)
+    lamp(hass, True, 200, rgb=(255, 255, 255))
+    await hass.async_block_till_done()
+    await press(hass, "1_hold")
+    assert calls.of("switch", "toggle", "switch.x")
+    assert not lamp_calls(calls, "turn_on") and not lamp_calls(calls, "turn_off")
+    await press(hass, "1_single")
+    assert lamp_calls(calls, "turn_off")
 
 
 # --- light ---------------------------------------------------------------------------
