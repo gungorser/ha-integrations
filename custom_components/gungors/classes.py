@@ -225,6 +225,9 @@ def _fields(owner: str, data: Any) -> dict[str, Field]:
             selector = spec.get("selector")
             if selector is not None and not isinstance(selector, dict):
                 raise vol.Invalid(f"{owner}: field {name}: selector is a mapping")
+            if selector is not None and isinstance(selector.get("option"), list):
+                # `option: [a, b]` is short for a select of these options
+                selector = {"select": {"options": list(selector["option"])}}
             result[name] = Field(spec.get("default"), selector)
         else:
             result[name] = Field(spec, None)  # a plain value fixes the field
@@ -469,12 +472,34 @@ class Resolver:
                     continue
                 item = _render(self.render, item, variables)
                 for preset in item if isinstance(item, list) else [item]:
+                    if isinstance(preset, str) and "+" in preset:
+                        self._combine(domain, preset, presets)
                     if preset not in (*BUILTIN_PRESETS, *presets.get(domain, {})):
                         warnings.append(f"{instance.name}: {event} {domain}: unknown preset '{preset}'")
                 domains[domain] = item
         for text in warnings:
             _LOGGER.warning("gungors defaults: %s", text)
         return Resolved(instance, chain, values, asked, presets, limits, events, warnings)
+
+    @staticmethod
+    def _combine(domain: str, name: str, presets: dict[str, dict[str, dict[str, Any]]]) -> None:
+        """`full+warm`: the presets' attributes, left to right; a later colour (rgb, kelvin,
+        ...) replaces an earlier one. Added to `presets` when every part is defined."""
+        defined = presets.get(domain, {})
+        parts = [p.strip() for p in name.split("+")]
+        if name in defined or not all(p in defined for p in parts):
+            return
+        merged: dict[str, Any] = {}
+        for part in parts:
+            for key, value in defined[part].items():
+                axis = _AXES.get(domain, {}).get(key)
+                same = SAME_AXIS.get(axis) if axis else None
+                if same:
+                    for other in [k for k in merged
+                                  if SAME_AXIS.get(_AXES.get(domain, {}).get(k)) == same]:
+                        merged.pop(other)
+                merged[key] = value
+        defined[name] = merged
 
     def values(self, domain: str, attrs: dict[str, Any], variables: dict[str, Any]) -> dict[str, Any]:
         """A preset's attributes rendered and converted: {axis: value}."""
