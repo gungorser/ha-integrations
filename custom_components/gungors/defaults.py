@@ -220,12 +220,9 @@ class DefaultsManager:
             base = {"hvac_mode": "off" if preset == "off" else "heat"}
         else:
             base = {}
-        if domain == "climate" and preset == "off":
-            # What `off` means for heating is decided low (global's field `heat_off`: off, or a
-            # preset such as frost protection); the classes above just say `off`.
-            low = resolved.fields.get("heat_off")
-            if low not in (None, "off") and low in resolved.presets.get("climate", {}):
-                return self.values(resolved, domain, str(low))
+        alias = resolved.aliases.get(domain, {}).get(preset)
+        if alias is not None:
+            return self.values(resolved, domain, alias)  # e.g. climate off = frost
         if preset in ("on", "off"):
             if domain == "cover":
                 base = {"position": 100.0 if preset == "on" else 0.0}
@@ -315,6 +312,12 @@ def class_forms(manager: DefaultsManager) -> dict[str, Any]:
         fixed[name] = [
             field_form(key, spec, resolved.fields.get(key))
             for key, spec in config.classes[name].fields.items() if spec.asked
+        ]
+        # the fields of its mixins too (cover insulation's season, frost protection's temperature)
+        fixed[name] += [
+            field_form(key, spec, resolved.fields[key] if key in resolved.fields else spec.default)
+            for key, spec in mixin_fields(config, name).items()
+            if all(item["name"] != key for item in fixed[name])
         ]
     programs: dict[str, list[dict[str, Any]]] = {}
     for name in config.offered("program"):

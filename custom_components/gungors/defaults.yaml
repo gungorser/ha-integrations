@@ -9,10 +9,12 @@ fields:
 classes:
   global:
     ui: fixed
+    base: "{{ (['cover_insulation'] if fields.insulation else []) + (['frost_protection'] if fields.frost_protection else []) }}"
     fields:
+      insulation: {name: Yalıtım, description: "Perdeler mevsime göre ısı tasarrufu yapsın (kışın gündüz açık, geceleri kapalı)", default: true, selector: {boolean: {}}}
+      frost_protection: {name: Ayaz koruması, description: "Isıtma kapalıyken de oda donmasın (kapalı = gerçekten kapalı)", default: false, selector: {boolean: {}}}
       light:            {default: warm, selector: {select: {options: [warm, white]}}}
       heat:             {default: cozy, selector: {select: {options: [warm, cozy, rest]}}}
-      heat_off:         {default: 'off', selector: {select: {options: ['off', frost]}}}   # what `off` means for heating
       warm_temperature: {default: 23, selector: {number: {min: 5, max: 30, step: 0.5}}}
       cozy_temperature: {default: 21, selector: {number: {min: 5, max: 30, step: 0.5}}}
       rest_temperature: {default: 18, selector: {number: {min: 5, max: 30, step: 0.5}}}
@@ -22,7 +24,6 @@ classes:
         warm: {temperature: "{{ fields.warm_temperature }}"}
         cozy: {temperature: "{{ fields.cozy_temperature }}"}
         rest: {temperature: "{{ fields.rest_temperature }}"}
-        frost: {temperature: 5}
       cover: {open: {current_position: 100}, closed: {current_position: 0}}
     events:
       on_entry: {light: "{{ fields.light }}", climate: "{{ fields.heat }}"}
@@ -30,8 +31,7 @@ classes:
       on_double: {light: [dim, 'on'], cover: closed}
       on_hold: {light: [warm, white]}
   cover_insulation:
-    ui: fixed
-    base: global
+    mixin: global
     fields:
       season: {default: winter, selector: {select: {options: [winter, summer]}}}
     defaults:
@@ -40,15 +40,23 @@ classes:
           # winter: open by day, closed at night; summer: the other way round
           current_position: "{{ 100 if is_state('sun.sun', 'above_horizon') == (fields.season == 'winter') else 0 }}"
     events: {on_entry: {cover: keepoptimal}, on_morning: {cover: keepoptimal}, on_evening: {cover: keepoptimal}}
+  frost_protection:
+    mixin: global
+    fields:
+      frost_temperature: {name: Ayaz koruması sıcaklığı, default: 5, selector: {number: {min: 3, max: 10, step: 0.5, unit_of_measurement: "°C"}}}
+    defaults:
+      climate:
+        frost: {temperature: "{{ fields.frost_temperature }}"}
+        'off': frost   # with this mixin climate `off` means frost protection; the classes above just say `off`
   bedroom:
     ui: program
-    base: "{{ ['cover_insulation'] + (['nightlight'] if fields.nightlight else []) + (['coverlight'] if fields.coverlight else []) + (['edgeheat'] if fields.edgeheat else []) + (['preheat'] if fields.preheat else []) }}"
+    base: "{{ ['global'] + (['nightlight'] if fields.nightlight else []) + (['coverlight'] if fields.coverlight else []) + (['edgeheat'] if fields.edgeheat else []) + (['preheat'] if fields.preheat else []) }}"
     fields:
       heat: {default: inherit, selector: {select: {options: [warm, cozy, rest]}}}
       nightlight: {default: false, selector: {boolean: {}}}
       coverlight: {default: false, selector: {boolean: {}}}
       edgeheat: {default: false, selector: {boolean: {}}}
-      preheat: {name: Ön ısıtma, description: Program başlarken odanın ısıtma sıcaklığında olması için ısıtma erkenden açılır, default: false, selector: {boolean: {}}}
+      preheat: {name: Ön ısıtma, description: "Program başlarken odanın ısıtma sıcaklığında olması için ısıtma erkenden açılır", default: false, selector: {boolean: {}}}
       edge_hours: {default: 1, selector: {number: {min: 0.5, max: 4, step: 0.5}}}
       edge_heat: {default: inherit, selector: {select: {options: [warm, cozy, rest]}}}
     defaults:
@@ -63,10 +71,10 @@ classes:
       on_emergency: {light: full}
   livingroom:
     ui: program
-    base: "{{ ['cover_insulation'] + (['preheat'] if fields.preheat else []) }}"
+    base: "{{ ['global'] + (['preheat'] if fields.preheat else []) }}"
     fields:
       heat: {default: inherit, selector: {select: {options: [warm, cozy, rest]}}}
-      preheat: {name: Ön ısıtma, description: Program başlarken odanın ısıtma sıcaklığında olması için ısıtma erkenden açılır, default: false, selector: {boolean: {}}}
+      preheat: {name: Ön ısıtma, description: "Program başlarken odanın ısıtma sıcaklığında olması için ısıtma erkenden açılır", default: false, selector: {boolean: {}}}
       light: {default: inherit, selector: {select: {options: [warm, white]}}}
     events:
       on_entry: {light: "{{ fields.light }}", climate: "{{ fields.heat }}"}

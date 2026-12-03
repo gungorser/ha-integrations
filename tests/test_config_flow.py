@@ -269,11 +269,10 @@ async def test_fields_form(hass: HomeAssistant) -> None:
     result = await _open(hass, entry, "fields")
     names = [f["name"] for f in voluptuous_serialize.convert(
         result["data_schema"], custom_serializer=cv.custom_serializer)]
-    assert names == ["house", "global", "cover_insulation"]
+    assert names == ["house", "global"]
     result = await hass.config_entries.options.async_configure(result["flow_id"], {
         "house": {"wakeup_time": "06:30:00"},
-        "global": {"heat": "rest", "cozy_temperature": 20},
-        "cover_insulation": {"season": "winter"},
+        "global": {"heat": "rest", "cozy_temperature": 20, "season": "winter"},
     })
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()

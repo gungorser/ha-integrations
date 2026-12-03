@@ -22,7 +22,7 @@ def resolver(hass):
 def test_offered():
     config = parse_config(TEXT)
     assert config.offered("program") == ["bedroom", "livingroom"]
-    assert config.offered("fixed") == ["global", "cover_insulation"]
+    assert config.offered("fixed") == ["global"]
 
 
 async def test_bedroom_chain_by_fields(resolver):

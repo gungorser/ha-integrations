@@ -158,6 +158,7 @@ class Klass:
     defaults: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)  # domain > preset > HA key > value
     limits: dict[str, dict[str, Any]] = field(default_factory=dict)  # domain > HA key > limit
     events: dict[str, Any] = field(default_factory=dict)  # event > None | {domain: value | None, hours}
+    aliases: dict[str, dict[str, str]] = field(default_factory=dict)  # domain > built-in name > preset
 
 
 @dataclass
@@ -214,6 +215,7 @@ class Resolved:
     limits: dict[str, dict[str, Limit]]  # domain > axis > limit
     events: dict[str, dict[str, Any]]  # event > domain > value (+ "hours")
     warnings: list[str] = field(default_factory=list)
+    aliases: dict[str, dict[str, str]] = field(default_factory=dict)  # domain > built-in name > preset
 
     def preset_names(self, domain: str) -> list[str]:
         return [*BUILTIN_PRESETS, *self.presets.get(domain, {})]
@@ -287,6 +289,7 @@ def _class(name: str, data: Any) -> Klass:
     if base is not None and not isinstance(base, (str, list)):
         raise vol.Invalid(f"class {name}: base is a class, a list or a template")
     defaults: dict[str, dict[str, dict[str, Any]]] = {}
+    aliases: dict[str, dict[str, str]] = {}
     for domain, presets in (data.get("defaults") or {}).items():
         if domain not in DOMAINS:
             raise vol.Invalid(f"class {name}: defaults: unknown domain '{domain}'")
@@ -294,8 +297,16 @@ def _class(name: str, data: Any) -> Klass:
             raise vol.Invalid(f"class {name}: defaults {domain}: a mapping of preset: values")
         for preset, values in presets.items():
             preset = _name(preset)
+            if preset in BUILTIN_PRESETS and isinstance(values, str):
+                # `off: frost`: what the built-in name means for this domain (decided low,
+                # e.g. by a mixin; the classes above just say `off`)
+                aliases.setdefault(domain, {})[preset] = values
+                continue
             if preset in BUILTIN_PRESETS:
-                raise vol.Invalid(f"class {name}: {domain} {preset} is built in, not defined")
+                raise vol.Invalid(
+                    f"class {name}: {domain} {preset} is built in, not defined (it can be"
+                    f" an alias of a preset: `{preset}: <preset>`)"
+                )
             if not isinstance(values, dict) or not values:
                 raise vol.Invalid(f"class {name}: {domain} {preset}: a mapping of attribute: value")
             parsed: dict[str, Any] = {}
@@ -338,7 +349,7 @@ def _class(name: str, data: Any) -> Klass:
                              _name(v) if isinstance(v, bool) else v) for k, v in value.items()}
     return Klass(
         name, ui, mixin, base,
-        _fields(f"class {name}", data.get("fields")), defaults, limits, events,
+        _fields(f"class {name}", data.get("fields")), defaults, limits, events, aliases,
     )
 
 
@@ -395,7 +406,11 @@ class Resolver:
         base = cls.base
         if base is None:
             return []
-        base = _render(self.render, base, {"fields": values})
+        # fields of classes not in the chain (yet) have their defaults, so a base template of a
+        # class further down (global's, seen from a program class) renders without warnings
+        known = {k: (None if f.default == INHERIT else f.default)
+                 for c in self.config.classes.values() for k, f in c.fields.items() if f.asked}
+        base = _render(self.render, base, {"fields": {**known, **values}})
         if isinstance(base, str):
             base = [b.strip() for b in base.split(",")] if "," in base else [base]
         if not isinstance(base, (list, tuple)):
@@ -420,6 +435,23 @@ class Resolver:
                 order.append(item)
         return order
 
+    def _is_fixed_mixin(self, cls: Klass) -> bool:
+        """A mixin of a fixed class: its fields are set in Configure, not asked by programs."""
+        return any(self.config.classes[o].ui == "fixed" for o in cls.mixin or ())
+
+    def _user_values(self, cls: Klass, fixed: dict[str, dict[str, Any]]) -> dict[str, Any]:
+        """What the user set for a class: a fixed class's own, and a mixin's through the
+        fixed class it refines (the old group of a class that became a mixin still counts)."""
+        if cls.ui == "fixed":
+            return fixed.get(cls.name, {})
+        if cls.mixin is None:
+            return {}
+        user = dict(fixed.get(cls.name, {}))
+        for owner in cls.mixin:
+            if self.config.classes[owner].ui == "fixed":
+                user.update(fixed.get(owner, {}))
+        return user
+
     def field_values(
         self, chain: list[str], given: dict[str, Any], fixed: dict[str, dict[str, Any]]
     ) -> tuple[dict[str, Any], list[str]]:
@@ -429,14 +461,14 @@ class Resolver:
         asked: list[str] = []
         for name in chain:
             cls = self.config.classes[name]
-            user = fixed.get(name, {}) if cls.ui == "fixed" else {}
+            user = self._user_values(cls, fixed)
             for key, spec in cls.fields.items():
                 if spec.asked:
                     if spec.default != INHERIT or key not in values:
                         values[key] = spec.default if spec.default != INHERIT else None
                     if key in user:
                         values[key] = user[key]
-                    if cls.ui != "fixed" and key not in asked:
+                    if cls.ui != "fixed" and not self._is_fixed_mixin(cls) and key not in asked:
                         asked.append(key)
                 else:
                     values[key] = spec.default
@@ -515,9 +547,17 @@ class Resolver:
                     if preset not in (*BUILTIN_PRESETS, *presets.get(domain, {})):
                         warnings.append(f"{instance.name}: {event} {domain}: unknown preset '{preset}'")
                 domains[domain] = item
+        aliases: dict[str, dict[str, str]] = {}
+        for name in chain:
+            for domain, items in self.config.classes[name].aliases.items():
+                for builtin, target in items.items():
+                    if target not in presets.get(domain, {}):
+                        warnings.append(f"{name}: {domain} {builtin}: unknown preset '{target}'")
+                    else:
+                        aliases.setdefault(domain, {}).setdefault(builtin, target)
         for text in warnings:
             _LOGGER.warning("gungors defaults: %s", text)
-        return Resolved(instance, chain, values, asked, presets, limits, events, warnings)
+        return Resolved(instance, chain, values, asked, presets, limits, events, warnings, aliases)
 
     @staticmethod
     def _combine(domain: str, name: str, presets: dict[str, dict[str, dict[str, Any]]]) -> None:

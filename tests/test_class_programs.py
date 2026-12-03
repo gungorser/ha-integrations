@@ -76,7 +76,7 @@ async def test_bedroom_entry_limits_and_exit(
     await tick(hass, freezer, timedelta(hours=7, minutes=58))
     await tick(hass, freezer, timedelta(minutes=2))
     attrs = hass.states.get(LIGHT).attributes
-    assert attrs["layer"] == "fixed:cover_insulation"
+    assert attrs["layer"] == "fixed:global"
     data = calls.of("light", "turn_on", LAMP)[-1]
     assert data["color_temp_kelvin"] == 2200 and "rgb_color" not in data
 
@@ -133,8 +133,9 @@ async def test_ws_classes(hass: HomeAssistant, calls, hass_ws_client) -> None:
     heat = next(f for f in result["programs"]["bedroom"] if f["name"] == "heat")
     assert heat["default"] == "cozy"
     assert heat["selector"]["select"]["options"] == ["warm", "cozy", "rest"]
-    assert [f["name"] for f in result["fixed"]["global"]][:2] == ["light", "heat"]
-    assert [f["name"] for f in result["fixed"]["cover_insulation"]] == ["season"]
+    names = [f["name"] for f in result["fixed"]["global"]]
+    assert names[:2] == ["insulation", "frost_protection"] and {"season", "frost_temperature"} <= set(names)
+    assert "cover_insulation" not in result["fixed"]
     assert {f["name"] for f in result["house"]} >= {"wakeup_time", "kaan_sleep_time"}
 
 
