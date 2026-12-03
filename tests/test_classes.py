@@ -27,16 +27,16 @@ def test_offered():
 
 async def test_bedroom_chain_by_fields(resolver):
     plain = resolver.resolve(Instance("Yatak", "bedroom", ("yatak",), {"heat": "cozy"}))
-    assert plain.chain == ["global", "cover_insulation", "bedroom"]
+    assert plain.chain == ["global", "cover_insulation", "sync", "bedroom"]
     baby = resolver.resolve(Instance("Bebek", "bedroom", ("bebek",), {"coverlight": True, "heat": "warm"}))
-    assert baby.chain == ["global", "cover_insulation", "bedroom", "coverlight"]
-    assert baby.asked == ["heat", "nightlight", "coverlight", "edgeheat", "preheat", "edge_hours", "edge_heat"]
+    assert baby.chain == ["global", "cover_insulation", "sync", "bedroom", "coverlight"]
+    assert baby.asked == ["heat", "nightlight", "coverlight", "deepsleep_heat", "preheat", "deepsleep_hours", "deepsleep_preset"]
 
 
 async def test_fields_inherit_and_fixed(resolver):
     r = resolver.resolve(Instance("Yatak", "bedroom", (), {}))
     assert r.fields["heat"] == "cozy"  # inherited from global
-    assert r.fields["edge_heat"] is None  # no base field: nothing to inherit
+    assert r.fields["deepsleep_preset"] is None  # no base field: nothing to inherit
     r = resolver.resolve(Instance("Yatak", "bedroom", (), {}), {"global": {"heat": "rest", "cozy_temperature": 20}})
     assert r.fields["heat"] == "rest"
     assert r.event("on_entry", "climate") == "rest"
@@ -45,18 +45,19 @@ async def test_fields_inherit_and_fixed(resolver):
 
 async def test_events_merge_and_disable(resolver):
     r = resolver.resolve(Instance("Yatak", "bedroom", (), {"heat": "cozy"}))
-    assert r.events["on_entry"] == {"light": "night", "climate": "cozy", "cover": "closed"}
+    assert r.events["on_entry"] == {"climate": "cozy", "cover": "closed"}  # never the light
+    assert r.events["on_sync"] == {"light": "night", "climate": "cozy", "cover": "closed"}
     assert "on_morning" not in r.events and "on_hold" not in r.events
     assert r.event("on_single", "cover") == "open"
     assert r.event("on_double", "cover") == "closed"
     assert r.event("on_emergency", "light") == "full"
     lamp = resolver.resolve(Instance("Yatak", "bedroom", (), {"nightlight": True}))
-    assert lamp.event("on_entry", "light") == "nightlamp"
+    assert lamp.event("on_sync", "light") == "nightlamp"
     assert lamp.events["on_morning"] == {"light": "off"}
 
 
-async def test_edgeheat_timers(resolver):
-    r = resolver.resolve(Instance("Yatak", "bedroom", (), {"edgeheat": True, "heat": "rest", "edge_heat": "warm", "edge_hours": 1.5}))
+async def test_deepsleep_heat_timers(resolver):
+    r = resolver.resolve(Instance("Yatak", "bedroom", (), {"deepsleep_heat": True, "heat": "rest", "deepsleep_preset": "warm", "deepsleep_hours": 1.5}))
     assert r.event("on_entry", "climate") == "warm"
     assert r.events["on_after_start"] == {"hours": 1.5, "climate": "rest"}
     assert r.events["on_before_end"] == {"hours": 1.5, "climate": "warm"}
@@ -81,7 +82,7 @@ async def test_presets_not_overridden(resolver):
 async def test_preset_template_renders(hass, resolver):
     hass.states.async_set("sun.sun", "above_horizon")
     r = resolver.resolve(Instance("Salon", "livingroom", ("salon",), {"light": "white"}))
-    assert r.event("on_entry", "light") == "white"
+    assert r.event("on_sync", "light") == "white"
     assert r.preset_names("cover") == ["on", "off", "open", "closed", "keepoptimal"]
     assert resolver.values("cover", r.presets["cover"]["keepoptimal"], {"fields": r.fields}) == {"position": 100}
     summer = resolver.resolve(Instance("Salon", "livingroom", (), {}), {"cover_insulation": {"season": "summer"}})

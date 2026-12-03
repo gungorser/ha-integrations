@@ -163,3 +163,14 @@ blink:
 reload:
 
 immich_run: {}
+
+sync_program:
+  target:
+    entity:
+      integration: gungors
+      domain: calendar
+  fields:
+    uid:
+      required: true
+      selector:
+        text:

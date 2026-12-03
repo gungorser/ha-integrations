@@ -517,6 +517,23 @@ class Program(Feature):
         await self.gw_request(Request(data, tags={TAG} if engine else set(), preset=preset))
         return True
 
+    async def gw_sync(self, layer: str) -> bool:
+        """The sync mixin: run `on_sync` of the program `layer` now, overriding what the user
+        did (a light that is off is turned on for it). False when this device is not at that
+        program (another one is on top) or it defines nothing for this domain."""
+        if not self._prog_ready or self._prog_class_top != layer:
+            return False
+        preset = self.gw_event_choice("on_sync")
+        if preset is None or preset not in self.gw_presets():
+            return False
+        data = self.gw_preset_data(preset)
+        if not data:
+            return False
+        _LOGGER.debug("%s: on_sync -> %s %s", self.entity_id, preset, data)
+        self._prog_selected = preset
+        await self.gw_request(Request(data, tags={TAG}, preset=preset))
+        return True
+
     async def _prog_emergency(self, preset: str) -> bool:
         """on_emergency: the limits are lifted for SUSPEND s and the preset applies."""
         self._prog_suspend()

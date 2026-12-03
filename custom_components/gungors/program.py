@@ -807,6 +807,22 @@ class ProgramManager:
         self._changed()
         await self.async_refresh()
 
+    async def async_sync(self, uid: str) -> None:
+        """Bring every device of the running class program `uid` to its `on_sync` defaults
+        (the sync mixin's event), whatever the user did meanwhile."""
+        running = [i for i in self._running(uid) if i.program is not None and i.program.klass]
+        if not running:
+            raise HomeAssistantError(f"Program {uid} is not a running class program")
+        instance = running[0]
+        assert instance.program is not None
+        layer = f"program:{instance_key(instance.summary)}"
+        done = 0
+        for entity_id in self.resolve(instance.program):
+            entity = self.entities.get(entity_id)
+            if entity is not None and await entity.gw_sync(layer):
+                done += 1
+        _LOGGER.info("sync '%s': %d devices", instance.summary, done)
+
     async def async_resume(self, uid: str) -> None:
         """Apply the paused running occurrence of entry `uid` again."""
         keys = {k for k in self.paused if k.split("|", 1)[0] == uid}

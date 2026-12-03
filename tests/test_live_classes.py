@@ -26,14 +26,14 @@ async def test_live_classes(hass: HomeAssistant, caplog) -> None:
     assert values["brightness"] == 100.0 and values["color"] == (255, 255, 255) and "color_temp" not in values
     forms = class_forms(manager)
     light = next(f for f in forms["fixed"]["global"] if f["name"] == "light")
-    assert light["selector"] == {"select": {"options": ["warm", "white"]}}
+    assert [o["value"] for o in light["selector"]["select"]["options"]] == ["warm", "white"]
     boolean = next(f for f in forms["programs"]["bedroom"] if f["name"] == "nightlight")
     assert boolean["selector"] == {"boolean": {}}
     assert next(f for f in forms["house"] if f["name"] == "wakeup_time")["selector"] == {"time": {}}
     names = [f["name"] for f in forms["programs"]["bedroom"]]
-    assert {"edgeheat", "edge_hours", "edge_heat"} <= set(names)
-    # an edge field kept while edgeheat is off is no error
-    manager.resolve(Instance("x", "bedroom", ("yatak",), {"edge_hours": 2}))
+    assert {"deepsleep_heat", "deepsleep_hours", "deepsleep_preset"} <= set(names)
+    # an edge field kept while deepsleep_heat is off is no error
+    manager.resolve(Instance("x", "bedroom", ("yatak",), {"deepsleep_hours": 2}))
 
 
 async def test_combined_preset_needs_its_parts(hass: HomeAssistant, caplog) -> None:
@@ -84,8 +84,26 @@ async def test_off_means_frost_with_the_mixin(hass: HomeAssistant) -> None:
     assert "frost" not in top.presets.get("climate", {})
     await manager.async_set(LIVE, {"global": {"frost_protection": True, "frost_temperature": 6}})
     top = manager.fixed()[-1]
-    assert top.chain[-1] == "frost_protection"
+    assert "frost_protection" in top.chain
     assert manager.values(top, "climate", "off") == {"hvac_mode": "heat", "temperature": 6.0}
     # the programs see it too: a bedroom just says off
     bedroom = manager.resolve(Instance("Yatak", "bedroom", ("yatak",), {}))
     assert manager.values(bedroom, "climate", "off")["hvac_mode"] == "heat"
+
+
+def test_package_merge_keeps_the_classes() -> None:
+    """Home Assistant drops empty mappings from package YAML (`{boolean: {}}` arrived as `{}`
+    and the whole classes file was refused): the live file must survive its merge."""
+    import json  # noqa: PLC0415
+
+    import yaml  # noqa: PLC0415
+    from homeassistant.config import _recursive_merge  # noqa: PLC0415
+
+    from custom_components.gungors.classes import parse_config  # noqa: PLC0415
+
+    live = yaml.safe_load(LIVE)
+    merged: dict = {}
+    _recursive_merge(merged, {"gungors": {"defaults": json.loads(json.dumps(live))}})
+    config = parse_config(merged["gungors"]["defaults"])
+    assert config.fields["wakeup_time"].selector == {"time": {}}
+    assert config.classes["bedroom"].fields["nightlight"].selector == {"boolean": {}}

@@ -176,6 +176,12 @@ classes:
   protection; without it `off` is a real off. `cover_insulation` (the `insulation` field, with
   `season`) is a mixin of `global` too: a fixed class can add mixins from its own fields in
   `base`, and the fields of its mixins are set in Configure with its own.
+- Light is never part of `on_entry` (a program ending does not switch the light). The `sync`
+  mixin of `global` is the explicit way: `on_sync` holds what a program's devices should be
+  (light included); `gungors.sync_program` (`uid`, the program card's sync button) runs it on
+  every device of the running class program, over what the user did meanwhile.
+- Home Assistant drops empty mappings from package YAML, so `selector: {boolean: {}}` arrives as
+  `{}` and the classes are refused: write `selector: boolean` (or `time`).
 - The stack of an entity: the fixed instances, then the active programs by start. Its top
   gives the presets, limits and events. Each layer keeps its own memory of the state; when it
   ends its memory goes and the one below returns. An engine event (`on_entry`, the sun,

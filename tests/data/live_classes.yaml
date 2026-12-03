@@ -1,55 +1,68 @@
 fields:
   wakeup_time:
+    name: Uyanma saati
+    description: Evin uyanma saati; programlarda başlangıç/bitiş olarak kullanılır
     default: 07:00
-    selector:
-      time: {}
+    selector: time
   kaan_sleep_time:
+    name: Kaan uyku saati
+    description: Kaan'ın akşam uyku saati
     default: '19:30'
-    selector:
-      time: {}
+    selector: time
   parents_sleep_time:
+    name: Ebeveyn uyku saati
+    description: Ebeveynlerin uyku saati
     default: '23:00'
-    selector:
-      time: {}
+    selector: time
   back_home_time:
+    name: Eve dönüş saati
+    description: Genelde eve dönülen saat
     default: '17:30'
-    selector:
-      time: {}
+    selector: time
 classes:
   global:
     ui: fixed
     base: '{{ ([''cover_insulation''] if fields.insulation else []) + ([''frost_protection'']
-      if fields.frost_protection else []) }}'
+      if fields.frost_protection else []) + [''sync''] }}'
     fields:
       insulation:
         name: Yalıtım
         description: Perdeler mevsime göre ısı tasarrufu yapsın (kışın gündüz açık,
           geceleri kapalı)
         default: true
-        selector:
-          boolean: {}
+        selector: boolean
       frost_protection:
         name: Ayaz koruması
-        description: Isıtma kapalıyken de oda donmasın (kapalı = gerçekten kapalı)
+        description: Isıtma kapalıyken oda donmasın; kapalıysa ısıtma gerçekten kapanır
         default: false
-        selector:
-          boolean: {}
+        selector: boolean
       light:
+        name: Işık
+        description: Tuşa basınca ve programda yanacak ışık rengi
         default: warm
         selector:
           select:
             options:
-            - warm
-            - white
+            - value: warm
+              label: Sıcak beyaz
+            - value: white
+              label: Beyaz
       heat:
+        name: Isıtma
+        description: Isıtma açılınca hangi sıcaklıkta çalışsın
         default: cozy
         selector:
           select:
             options:
-            - warm
-            - cozy
-            - rest
+            - value: warm
+              label: Sıcak
+            - value: cozy
+              label: Rahat
+            - value: rest
+              label: Dinlenme
       warm_temperature:
+        name: Sıcak sıcaklığı
+        description: Sıcak ısıtma ayarının sıcaklığı (°C)
         default: 23
         selector:
           number:
@@ -57,6 +70,8 @@ classes:
             max: 30
             step: 0.5
       cozy_temperature:
+        name: Rahat sıcaklığı
+        description: Rahat ısıtma ayarının sıcaklığı (°C)
         default: 21
         selector:
           number:
@@ -64,6 +79,8 @@ classes:
             max: 30
             step: 0.5
       rest_temperature:
+        name: Dinlenme sıcaklığı
+        description: Dinlenme ısıtma ayarının sıcaklığı (°C)
         default: 18
         selector:
           number:
@@ -94,7 +111,6 @@ classes:
           current_position: 0
     events:
       on_entry:
-        light: 'off'
         climate: 'off'
         cover: closed
       on_single:
@@ -114,12 +130,16 @@ classes:
     mixin: global
     fields:
       season:
+        name: Mevsim
+        description: Perde yalıtımı hangi mevsim mantığıyla çalışsın
         default: winter
         selector:
           select:
             options:
-            - winter
-            - summer
+            - value: winter
+              label: Kış
+            - value: summer
+              label: Yaz
     defaults:
       cover:
         keepoptimal:
@@ -127,6 +147,8 @@ classes:
             (fields.season == ''winter'') else 0 }}'
     events:
       on_entry:
+        cover: keepoptimal
+      on_sync:
         cover: keepoptimal
       on_morning:
         cover: keepoptimal
@@ -137,6 +159,7 @@ classes:
     fields:
       frost_temperature:
         name: Ayaz koruması sıcaklığı
+        description: Ayaz koruması açıkken ısıtma kapatılınca korunan sıcaklık (°C)
         default: 5
         selector:
           number:
@@ -149,39 +172,54 @@ classes:
         frost:
           temperature: '{{ fields.frost_temperature }}'
         'off': frost
+  sync:
+    mixin: global
+    events:
+      on_sync:
+        light: 'off'
+        climate: 'off'
+        cover: closed
   bedroom:
     ui: program
     base: '{{ [''global''] + ([''nightlight''] if fields.nightlight else []) + ([''coverlight'']
-      if fields.coverlight else []) + ([''edgeheat''] if fields.edgeheat else [])
-      + ([''preheat''] if fields.preheat else []) }}'
+      if fields.coverlight else []) + ([''deepsleep_heat''] if fields.deepsleep_heat
+      else []) + ([''preheat''] if fields.preheat else []) }}'
     fields:
       heat:
+        name: Isıtma
+        description: Isıtma açılınca hangi sıcaklıkta çalışsın
         default: rest
         selector:
           select:
             options:
-            - warm
-            - cozy
-            - rest
+            - value: warm
+              label: Sıcak
+            - value: cozy
+              label: Rahat
+            - value: rest
+              label: Dinlenme
       nightlight:
+        name: Gece lambası
+        description: Uyku boyunca soluk gece lambası yansın
         default: false
-        selector:
-          boolean: {}
+        selector: boolean
       coverlight:
+        name: Perde aralık kalsın
+        description: Perde tamamen kapanmasın, ışık süzülsün
         default: false
-        selector:
-          boolean: {}
-      edgeheat:
+        selector: boolean
+      deepsleep_heat:
+        name: Derin uyku ısıtma
+        description: Uykunun başında ve sonunda oda daha sıcak, derin uyku sırasında
+          normal sıcaklık
         default: false
-        selector:
-          boolean: {}
+        selector: boolean
       preheat:
         name: Ön ısıtma
-        description: Program başlarken odanın ısıtma sıcaklığında olması için ısıtma
-          erkenden açılır
+        description: Program başlarken oda hedef sıcaklıkta olsun diye ısıtma önceden
+          açılır
         default: false
-        selector:
-          boolean: {}
+        selector: boolean
     defaults:
       light:
         night:
@@ -197,6 +235,9 @@ classes:
         - night
     events:
       on_entry:
+        cover: closed
+        climate: '{{ fields.heat }}'
+      on_sync:
         light: 'off'
         cover: closed
         climate: '{{ fields.heat }}'
@@ -210,29 +251,39 @@ classes:
     base: '{{ [''global''] + ([''preheat''] if fields.preheat else []) }}'
     fields:
       heat:
+        name: Isıtma
+        description: Isıtma açılınca hangi sıcaklıkta çalışsın
         default: inherit
         selector:
           select:
             options:
-            - warm
-            - cozy
-            - rest
+            - value: warm
+              label: Sıcak
+            - value: cozy
+              label: Rahat
+            - value: rest
+              label: Dinlenme
       preheat:
         name: Ön ısıtma
-        description: Program başlarken odanın ısıtma sıcaklığında olması için ısıtma
-          erkenden açılır
+        description: Program başlarken oda hedef sıcaklıkta olsun diye ısıtma önceden
+          açılır
         default: false
-        selector:
-          boolean: {}
+        selector: boolean
       light:
+        name: Işık
+        description: Tuşa basınca ve programda yanacak ışık rengi
         default: inherit
         selector:
           select:
             options:
-            - warm
-            - white
+            - value: warm
+              label: Sıcak beyaz
+            - value: white
+              label: Beyaz
     events:
       on_entry:
+        climate: '{{ fields.heat }}'
+      on_sync:
         light: '{{ fields.light }}'
         climate: '{{ fields.heat }}'
   nightlight:
@@ -242,7 +293,7 @@ classes:
         nightlamp:
           brightness_pct: 10
     events:
-      on_entry:
+      on_sync:
         light: nightlamp
       on_morning:
         light: 'off'
@@ -259,40 +310,51 @@ classes:
     events:
       on_entry:
         cover: sleepcover
-  edgeheat:
+      on_sync:
+        cover: sleepcover
+  deepsleep_heat:
     mixin: bedroom
     fields:
-      edge_hours:
+      deepsleep_hours:
+        name: Başta ve sonda kaç saat
+        description: Uykunun başından ve sonundan kaç saat daha sıcak tutulsun
         default: 1
         selector:
           number:
             min: 0.5
             max: 4
             step: 0.5
-      edge_heat:
+      deepsleep_preset:
+        name: Başta ve sonda ısı
+        description: Uykunun başında ve sonunda kullanılacak ısıtma ayarı
         default: cozy
         selector:
           select:
             options:
-            - warm
-            - cozy
-            - rest
+            - value: warm
+              label: Sıcak
+            - value: cozy
+              label: Rahat
+            - value: rest
+              label: Dinlenme
     events:
       on_entry:
-        climate: '{{ fields.edge_heat }}'
+        climate: '{{ fields.deepsleep_preset }}'
+      on_sync:
+        climate: '{{ fields.deepsleep_preset }}'
       on_after_start:
-        hours: '{{ fields.edge_hours }}'
+        hours: '{{ fields.deepsleep_hours }}'
         climate: '{{ fields.heat }}'
       on_before_end:
-        hours: '{{ fields.edge_hours }}'
-        climate: '{{ fields.edge_heat }}'
+        hours: '{{ fields.deepsleep_hours }}'
+        climate: '{{ fields.deepsleep_preset }}'
   preheat:
     mixin:
     - bedroom
     - livingroom
     fields:
       preheat_rate:
-        name: Isıtma hızı
+        name: Isıtma hızı (°C/saat)
         description: Odanın ısınma hızı (°C/saat); ısıtma program başlamadan bu hesapla
           açılır
         default: 0.3

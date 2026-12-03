@@ -96,6 +96,7 @@ async def async_setup_platform(
     for service, schema, method in (
         ("pause_program", uid, "async_pause"),
         ("resume_program", uid, "async_resume"),
+        ("sync_program", uid, "async_sync"),
         ("pin_program", {**uid, vol.Optional("pinned", default=True): cv.boolean}, "async_pin"),
         ("start_program", {
             **uid,
@@ -288,6 +289,9 @@ class ProgramCalendar(CalendarEntity):
 
     async def async_resume(self, uid: str) -> None:
         await self._manager.async_resume(uid)
+
+    async def async_sync(self, uid: str) -> None:
+        await self._manager.async_sync(uid)
 
     async def async_pin(self, uid: str, pinned: bool = True) -> None:
         await self._manager.async_pin(uid, pinned)

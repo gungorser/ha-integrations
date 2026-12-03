@@ -71,7 +71,7 @@ UI = ("fixed", "program")
 BUILTIN_PRESETS = ("on", "off")
 EVENTS = (
     "on_entry", "on_single", "on_double", "on_hold", "on_emergency",
-    "on_morning", "on_evening", "on_after_start", "on_before_end", "on_preheat",
+    "on_morning", "on_evening", "on_after_start", "on_before_end", "on_preheat", "on_sync",
 )
 TIMED_EVENTS = ("on_after_start", "on_before_end")
 # on_preheat: the climate preset of the program's on_entry (or `climate: <preset>`) is reached
@@ -248,9 +248,16 @@ def _fields(owner: str, data: Any) -> dict[str, Field]:
                     f" (Home Assistant's: {', '.join(sorted(FIELD_KEYS))})"
                 )
             selector = spec.get("selector")
+            if isinstance(selector, str):
+                # `selector: boolean` is `{boolean: {}}`: Home Assistant drops empty mappings
+                # from package YAML (`{boolean: {}}` would arrive as `{}`)
+                selector = {selector: {}}
             if selector is not None:
                 if not isinstance(selector, dict) or len(selector) != 1:
-                    raise vol.Invalid(f"{owner}: field {name}: selector is one Home Assistant selector")
+                    raise vol.Invalid(
+                        f"{owner}: field {name}: selector is one Home Assistant selector (a mapping or its name;"
+                        " an empty `{boolean: {}}` is dropped by package YAML: write `selector: boolean`)"
+                    )
                 kind = next(iter(selector))
                 if kind not in SELECTORS:
                     raise vol.Invalid(f"{owner}: field {name}: unknown selector '{kind}'")
