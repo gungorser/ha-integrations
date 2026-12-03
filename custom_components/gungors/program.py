@@ -984,7 +984,9 @@ class ProgramManager:
             if self._key(instance) in self.paused:
                 continue
             rules = {a: c for a, c in instance.program.rules.items() if a == "temperature"}
-            if "temperature" not in rules or rules["temperature"].min is None:
+            if instance.program.klass:
+                rules = {}  # a class program says itself how it is preheated for (on_preheat)
+            elif "temperature" not in rules or rules["temperature"].min is None:
                 continue
             for entity_id in self.resolve(instance.program):
                 if entity_id.startswith("climate.") and entity_id in upcoming:

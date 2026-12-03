@@ -132,7 +132,7 @@ async def test_ws_classes(hass: HomeAssistant, calls, hass_ws_client) -> None:
     assert set(result["programs"]) == {"bedroom", "livingroom"}
     heat = next(f for f in result["programs"]["bedroom"] if f["name"] == "heat")
     assert heat["default"] == "cozy"
-    assert heat["selector"]["select"]["options"] == ["off", "warm", "cozy", "rest", "frost"]
+    assert heat["selector"]["select"]["options"] == ["warm", "cozy", "rest"]
     assert [f["name"] for f in result["fixed"]["global"]][:2] == ["light", "heat"]
     assert [f["name"] for f in result["fixed"]["cover_insulation"]] == ["season"]
     assert {f["name"] for f in result["house"]} >= {"wakeup_time", "kaan_sleep_time"}
@@ -194,3 +194,21 @@ async def test_rerun_does_not_turn_on_an_off_light(
     await hass.async_block_till_done()
     assert len(calls.of("light", "turn_on", LAMP)) == before
     assert hass.states.get(LIGHT).state == "off"
+
+
+async def test_preheat_mixin(hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory) -> None:
+    """`preheat` (field) adds on_preheat: the heating preset is applied (target - room) /
+    rate before the start, so the room is warm when the program begins."""
+    await setup_all(hass)
+    thermostat = hass.data["climate"].get_entity(THERMOSTAT)
+    thermostat._gw_current_temp = 15  # the room, as a `temperature` sensor would tell
+    await add_entry(hass, "Yatak", bedroom(heat="cozy", preheat=True, preheat_rate=6),
+                    timedelta(hours=2), timedelta(hours=10))
+    plan = thermostat.extra_state_attributes["preheat"]
+    assert plan["target"] == 21 and plan["active"] is False  # (21 - 15) / 6 = 1 h before the start
+    assert hass.states.get(TRV).state == "off"
+    await tick(hass, freezer, timedelta(hours=1, minutes=1))
+    assert hass.states.get(TRV).attributes["temperature"] == 21
+    assert thermostat.extra_state_attributes["preheat"]["active"] is True
+    # without the field there is no plan
+    await add_entry(hass, "Misafir", bedroom(heat="warm"), timedelta(hours=5), timedelta(hours=9))

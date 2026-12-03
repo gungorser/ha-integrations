@@ -30,7 +30,7 @@ async def test_bedroom_chain_by_fields(resolver):
     assert plain.chain == ["global", "cover_insulation", "bedroom"]
     baby = resolver.resolve(Instance("Bebek", "bedroom", ("bebek",), {"coverlight": True, "heat": "warm"}))
     assert baby.chain == ["global", "cover_insulation", "bedroom", "coverlight"]
-    assert baby.asked == ["heat", "nightlight", "coverlight", "edgeheat", "edge_hours", "edge_heat"]
+    assert baby.asked == ["heat", "nightlight", "coverlight", "edgeheat", "preheat", "edge_hours", "edge_heat"]
 
 
 async def test_fields_inherit_and_fixed(resolver):

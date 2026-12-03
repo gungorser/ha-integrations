@@ -62,7 +62,8 @@ def is_classes(text: str | None) -> bool:
         return False
     try:
         return bool(parse_config(text).classes)
-    except vol.Invalid:
+    except vol.Invalid as err:
+        _LOGGER.error("gungors defaults are not valid classes, the built-in ones apply: %s", err)
         return False
 
 
@@ -219,6 +220,12 @@ class DefaultsManager:
             base = {"hvac_mode": "off" if preset == "off" else "heat"}
         else:
             base = {}
+        if domain == "climate" and preset == "off":
+            # What `off` means for heating is decided low (global's field `heat_off`: off, or a
+            # preset such as frost protection); the classes above just say `off`.
+            low = resolved.fields.get("heat_off")
+            if low not in (None, "off") and low in resolved.presets.get("climate", {}):
+                return self.values(resolved, domain, str(low))
         if preset in ("on", "off"):
             if domain == "cover":
                 base = {"position": 100.0 if preset == "on" else 0.0}
@@ -289,7 +296,7 @@ def mixin_fields(config: Config, klass: str) -> dict[str, Any]:
     """The asked fields of the mixins of a class ({name: Field})."""
     result: dict[str, Any] = {}
     for cls in config.classes.values():
-        if cls.mixin == klass:
+        if klass in (cls.mixin or ()):
             result.update({k: v for k, v in cls.fields.items() if v.asked})
     return result
 

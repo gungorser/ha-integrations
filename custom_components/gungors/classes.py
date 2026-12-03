@@ -71,9 +71,12 @@ UI = ("fixed", "program")
 BUILTIN_PRESETS = ("on", "off")
 EVENTS = (
     "on_entry", "on_single", "on_double", "on_hold", "on_emergency",
-    "on_morning", "on_evening", "on_after_start", "on_before_end",
+    "on_morning", "on_evening", "on_after_start", "on_before_end", "on_preheat",
 )
 TIMED_EVENTS = ("on_after_start", "on_before_end")
+# on_preheat: the climate preset of the program's on_entry (or `climate: <preset>`) is reached
+# by its start; `rate` in degrees per hour (needed), `hours` the longest lead (default 3).
+PREHEAT_EVENT = "on_preheat"
 # Events the user's gestures raise (the button feature); the others come from the engine.
 GESTURES = ("on_single", "on_double", "on_hold", "on_emergency")
 INHERIT = "inherit"
@@ -149,7 +152,7 @@ class Field:
 class Klass:
     name: str
     ui: str | None = None
-    mixin: str | None = None
+    mixin: tuple[str, ...] | None = None  # the classes it refines (the program classes that offer it)
     base: Any = None  # str, list or template text
     fields: dict[str, Field] = field(default_factory=dict)
     defaults: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)  # domain > preset > HA key > value
@@ -273,6 +276,11 @@ def _class(name: str, data: Any) -> Klass:
     if ui is not None and ui not in UI:
         raise vol.Invalid(f"class {name}: ui is fixed or program")
     mixin = data.get("mixin")
+    if isinstance(mixin, (str, list, tuple)):
+        mixin = (mixin,) if isinstance(mixin, str) else tuple(mixin)
+        mixin = tuple(map(str, mixin)) or None
+    elif mixin is not None:
+        raise vol.Invalid(f"class {name}: mixin is a class name or a list of them")
     if mixin is not None and ui is not None:
         raise vol.Invalid(f"class {name}: a mixin has no ui")
     base = data.get("base")
@@ -319,14 +327,17 @@ def _class(name: str, data: Any) -> Klass:
         if not isinstance(value, dict):
             raise vol.Invalid(f"class {name}: {event}: a mapping of domain: preset (or null)")
         for key in value:
-            if key not in DOMAINS and not (key == "hours" and event in TIMED_EVENTS):
+            extra = ("hours",) if event in TIMED_EVENTS else ("hours", "rate") if event == PREHEAT_EVENT else ()
+            if key not in DOMAINS and key not in extra:
                 raise vol.Invalid(f"class {name}: {event}: unknown key '{key}'")
         if event in TIMED_EVENTS and "hours" not in value:
             raise vol.Invalid(f"class {name}: {event}: needs hours")
+        if event == PREHEAT_EVENT and "rate" not in value:
+            raise vol.Invalid(f"class {name}: {event}: needs rate")
         events[event] = {k: (list(map(_name, v)) if isinstance(v, list) else
                              _name(v) if isinstance(v, bool) else v) for k, v in value.items()}
     return Klass(
-        name, ui, str(mixin) if mixin is not None else None, base,
+        name, ui, mixin, base,
         _fields(f"class {name}", data.get("fields")), defaults, limits, events,
     )
 
@@ -352,8 +363,9 @@ def parse_config(text: str | dict[str, Any] | None) -> Config:
     for name, value in classes_data.items():
         config.classes[str(name)] = _class(str(name), value)
     for cls in config.classes.values():
-        if cls.mixin is not None and cls.mixin not in config.classes:
-            raise vol.Invalid(f"class {cls.name}: mixin of unknown class '{cls.mixin}'")
+        for owner in cls.mixin or ():
+            if owner not in config.classes:
+                raise vol.Invalid(f"class {cls.name}: mixin of unknown class '{owner}'")
         if isinstance(cls.base, (str, list)) and not is_template(cls.base):
             for base in [cls.base] if isinstance(cls.base, str) else cls.base:
                 if base not in config.classes:
@@ -489,11 +501,11 @@ class Resolver:
                         merged.pop(domain, None)
                     else:
                         merged[domain] = item
-                if not any(k in DOMAINS for k in merged):
+                if not any(k in DOMAINS for k in merged) and not (event == PREHEAT_EVENT and "rate" in merged):
                     events.pop(event, None)
         for event, domains in events.items():
             for domain, item in list(domains.items()):
-                if domain == "hours":
+                if domain in ("hours", "rate"):
                     domains[domain] = float(_render(self.render, item, variables))
                     continue
                 item = _render(self.render, item, variables)

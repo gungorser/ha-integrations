@@ -71,7 +71,7 @@ from homeassistant.util import color as color_util, dt as dt_util
 
 from ..const import DOMAIN
 from ..core import SOURCE_REMOTE, Feature, Request, register
-from ..classes import Instance as ClassInstance, Limit, Resolved
+from ..classes import PREHEAT_EVENT, Instance as ClassInstance, Limit, Resolved
 from ..defaults import async_get_defaults, presets_shown
 from ..rules import (
     DOMAINS,
@@ -112,6 +112,7 @@ PREHEAT_SCHEMA = vol.Schema({
     vol.Optional("max", default=datetime.timedelta(hours=3)): cv.positive_time_period,
 })
 PREHEAT_ATTRS = ("temperature",)
+
 
 # The attributes whose change the layer memory records.
 _MEMORY_ATTRS = ("brightness", "hs_color", "rgb_color", "color_temp_kelvin", "color_mode",
@@ -314,6 +315,10 @@ class Program(Feature):
     _prog_last: dict[str, Any] | None = None
     _prog_repeats = 0
     _prog_window: dict[str, Any] | None = None
+    # A class program's preheat (on_preheat): the plan, the open window and its timer.
+    _prog_cp_plan: dict[str, Any] | None = None
+    _prog_cp_open: dict[str, Any] | None = None
+    _prog_cp_unsub: Any = None
     _prog_preheat_last: dict[str, Any] | None = None
     _prog_follow: dict[str, Any] | None = None
     _prog_plan: dict[str, Any] | None = None
@@ -332,6 +337,7 @@ class Program(Feature):
         self._prog_coming = coming or []
         self._prog_ready = True
         self._prog_preheat_eval()
+        self._prog_cp_eval()
         await self._prog_apply()
 
     async def _prog_apply(self) -> None:
@@ -831,7 +837,7 @@ class Program(Feature):
         now = dt_util.utcnow()
         before = self._prog_window
         window = before
-        coming = sorted(self._prog_coming, key=lambda p: p["start"])
+        coming = sorted((p for p in self._prog_coming if not p.get("instance")), key=lambda p: p["start"])
         if window is not None and (conf is None or not any(
             p["uid"] == window["uid"] and p["start"] == window["at"] for p in coming
         )):
@@ -910,6 +916,104 @@ class Program(Feature):
         super().gw_temperature_changed()
         if self._prog_coming or self._prog_window is not None or self._prog_follow is not None:
             self._prog_preheat_tick()
+            self._prog_cp_eval()
+
+    # --- class program preheat (on_preheat) ----------------------------------
+
+    def _prog_cp_eval(self) -> None:
+        """Open the preheat window for the next coming class program whose class has
+        `on_preheat: {climate: preset, rate: °C/h, hours: longest lead}`: (target - room
+        temperature) / rate before its start the preset is applied, so the room is at the
+        program's temperature by its start. Pausing or deleting the program closes the window
+        and the heating returns to what it was."""
+        if self._prog_domain != "climate" or not self._prog_ready:
+            return
+        manager = async_get_defaults(self.hass)
+        if not manager.ready:
+            return
+        now = dt_util.utcnow()
+        chosen = None
+        for program in sorted((p for p in self._prog_coming if p.get("instance")), key=lambda p: p["start"]):
+            try:
+                resolved = manager.resolve(program["instance"])
+            except vol.Invalid:
+                continue
+            spec = resolved.events.get(PREHEAT_EVENT) or {}
+            preset = spec.get("climate") or resolved.event("on_entry", "climate")
+            preset = preset[0] if isinstance(preset, list) and preset else preset
+            values = manager.values(resolved, "climate", str(preset)) if preset else None
+            target = (values or {}).get("temperature")
+            if target is not None and spec.get("rate"):
+                chosen = (program, spec, str(preset), float(target))
+                break
+        plan: dict[str, Any] | None = None
+        opened = self._prog_cp_open
+        key = None
+        if chosen is not None:
+            program, spec, preset, target = chosen
+            key = f"{program['uid']}|{program['start']}"
+            at = dt_util.parse_datetime(program["start"])
+            rate = float(spec["rate"])
+            plan = {"uid": program["uid"], "summary": program["summary"], "target": target,
+                    "at": program["start"], "rate": rate, "start": None, "active": False}
+            current = self.current_temperature
+            if opened is not None and opened["key"] == key:
+                plan.update(start=opened["opened"], active=True)
+            elif at is not None and current is not None and current < target - PREHEAT_REACHED:
+                lead = min(datetime.timedelta(hours=(target - current) / rate),
+                           datetime.timedelta(hours=float(spec.get("hours") or 3)))
+                opens = at - lead
+                plan["start"] = opens.isoformat()
+                if now >= opens:
+                    if preset in self.gw_presets():
+                        self._prog_cp_open = opened = {
+                            "key": key, "at": program["start"], "preset": preset,
+                            "opened": dt_util.as_local(now).isoformat(), "before": self._prog_selected,
+                        }
+                        plan.update(start=opened["opened"], active=True)
+                        _LOGGER.info("%s: preheating for '%s' (%.1f° by %s)",
+                                     self.entity_id, program["summary"], target, program["start"])
+                        self.hass.async_create_task(self._prog_cp_apply(preset))
+                    else:
+                        _LOGGER.debug("%s: preheat preset %s is not known here", self.entity_id, preset)
+        if self._prog_cp_open is not None and self._prog_cp_open["key"] != key:
+            closed, self._prog_cp_open = self._prog_cp_open, None
+            started = dt_util.parse_datetime(closed["at"])
+            if started is not None and now < started:  # paused or deleted: the heating returns
+                self._prog_selected = closed["before"]
+                self._prog_engine_event()
+        self._prog_cp_plan = plan
+        self._prog_cp_plan_timer(plan, now)
+        if self._prog_plan is None:
+            from ..program import async_get_manager  # noqa: PLC0415
+
+            info = None
+            if plan is not None and plan["start"] is not None:
+                info = {"key": f"{plan['uid']}|{plan['at']}", "uid": plan["uid"],
+                        "start": plan["start"], "active": plan["active"]}
+            async_get_manager(self.hass).preheat_changed(self.entity_id, info)
+        self.async_write_ha_state()
+
+    def _prog_cp_plan_timer(self, plan: dict[str, Any] | None, now: datetime.datetime) -> None:
+        if self._prog_cp_unsub is not None:
+            self._prog_cp_unsub()
+            self._prog_cp_unsub = None
+        opens = dt_util.parse_datetime(plan["start"]) if plan and plan["start"] else None
+        if opens is None or plan is None or plan["active"] or opens <= now:
+            return
+
+        @callback
+        def fire(_now: Any) -> None:
+            self._prog_cp_unsub = None
+            self._prog_cp_eval()
+
+        self._prog_cp_unsub = async_track_point_in_utc_time(self.hass, fire, dt_util.as_utc(opens))
+
+    async def _prog_cp_apply(self, preset: str) -> None:
+        data = self.gw_preset_data(preset)
+        if data:
+            self._prog_selected = preset
+            await self.gw_request(Request(data, tags={TAG}, preset=preset))
 
     # --- chain ---------------------------------------------------------------
 
@@ -1044,11 +1148,22 @@ class Program(Feature):
                     self._prog_preheat_tick()
 
             self.async_on_remove(async_track_time_interval(self.hass, check, PREHEAT_CHECK))
+        if self._prog_domain == "climate":
+
+            @callback
+            def check_class(_now) -> None:
+                if self._prog_coming or self._prog_cp_open is not None:
+                    self._prog_cp_eval()
+
+            self.async_on_remove(async_track_time_interval(self.hass, check_class, PREHEAT_CHECK))
 
     async def async_will_remove_from_hass(self) -> None:
         for unsub in (self._prog_timers or {}).values():
             unsub()
         self._prog_timers = {}
+        if self._prog_cp_unsub is not None:
+            self._prog_cp_unsub()
+            self._prog_cp_unsub = None
         self._prog_cancel_recheck()
         self._prog_suspend_cancel()
         if self._prog_preheat_conf() is not None:
@@ -1526,4 +1641,6 @@ class Program(Feature):
         if self._prog_preheat_conf() is not None:
             attrs["preheat"] = self._prog_plan
             attrs["preheat_last"] = self._prog_preheat_last
+        if self._prog_cp_plan is not None and self._prog_plan is None:
+            attrs["preheat"] = self._prog_cp_plan
         return attrs

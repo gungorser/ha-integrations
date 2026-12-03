@@ -72,3 +72,15 @@ def test_field_schema_is_home_assistants() -> None:
                 {"default": 1, "visible": "x"}):
         with pytest.raises(vol.Invalid):
             parse_config({"classes": {"a": {"fields": {"x": bad}}}})
+
+
+async def test_off_means_heat_off(hass: HomeAssistant) -> None:
+    """Classes above global just say `off`; global's `heat_off` decides: real off or frost."""
+    manager = async_get_defaults(hass)
+    await manager.async_set(LIVE, {})
+    top = manager.fixed()[-1]
+    assert manager.values(top, "climate", "off") == {"hvac_mode": "off"}
+    await manager.async_set(LIVE, {"global": {"heat_off": "frost"}})
+    top = manager.fixed()[-1]
+    assert manager.values(top, "climate", "off") == manager.values(top, "climate", "frost")
+    assert manager.values(top, "climate", "off")["hvac_mode"] == "heat"
