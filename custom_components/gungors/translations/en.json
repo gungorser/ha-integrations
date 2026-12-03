@@ -3,158 +3,158 @@
     "step": {
       "user": {
         "title": "Gungor Customizations",
-        "description": "Adds the presets and Immich settings to Configure. Wrappers stay in YAML."
+        "description": "Preset ve Immich ayarlarını Yapılandır'a ekler. Wrapper'lar YAML'da kalır."
       }
     },
     "abort": {
-      "single_instance_allowed": "Already configured."
+      "single_instance_allowed": "Zaten kurulu."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Gungor Customizations",
-        "description": "What do you want to set up?",
+        "description": "Ne ayarlamak istiyorsun?",
         "menu_options": {
-          "fields": "Ev konfigürasyonu: house times and choices",
-          "services": "Services: Immich and Budget Thuis"
+          "fields": "Ev konfigürasyonu: saatler ve evin seçimleri",
+          "services": "Servisler: Immich ve Budget Thuis"
         }
       },
       "services": {
-        "title": "Services",
-        "description": "Which service do you want to set up?",
+        "title": "Servisler",
+        "description": "Hangi servisi ayarlamak istiyorsun?",
         "menu_options": {
-          "immich": "Immich: photo albums",
-          "budget_thuis": "Budget Thuis: electricity and gas usage"
+          "immich": "Immich: fotoğraf albümleri",
+          "budget_thuis": "Budget Thuis: elektrik ve gaz tüketimi"
         }
       },
       "immich": {
         "title": "Immich",
-        "description": "Sorts photos into person and trip albums automatically. Press a title to open it, press again to close it.{error}",
+        "description": "Fotoğrafları kişi ve tatil albümlerine otomatik dağıtır. Bir başlığa basınca açılır, tekrar basınca kapanır.{error}",
         "sections": {
           "general": {
-            "name": "General",
+            "name": "Genel",
             "data": {
-              "url": "Immich address",
-              "scan_interval": "How often to check",
-              "owner": "Owner of the shared albums",
-              "share_albums": "Share albums with all users",
-              "on_upload": "Run when a photo is uploaded"
+              "url": "Immich adresi",
+              "scan_interval": "Ne sıklıkla kontrol edilsin",
+              "owner": "Ortak albümlerin sahibi",
+              "share_albums": "Albümleri tüm kullanıcılarla paylaş",
+              "on_upload": "Yeni fotoğraf yüklenince çalış"
             },
             "data_description": {
-              "url": "Leave empty to turn the Immich automation off.",
-              "scan_interval": "Hours, minutes, seconds. All zero: only when the sync button is pressed.",
-              "owner": "Person and trip albums are created in this user's account; the others are added as editors.",
-              "share_albums": "When on, every album a user owns (hand-made ones too) is shared with the other users.",
-              "on_upload": "When on, gungors sets up a \"gungors\" workflow in each user's Immich account that notifies Home Assistant on every new photo or video. gungors runs once the uploads stop and Immich has recognised the faces (a few minutes later). The API keys need workflow permissions. Turning it off disables the workflow. The timer still runs; with this on, a long interval (e.g. 1 hour) is enough."
+              "url": "Boş bırakırsan Immich otomasyonu tamamen kapanır.",
+              "scan_interval": "Saat, dakika, saniye. Hepsi sıfırsa sadece Senkronize düğmesine basınca çalışır.",
+              "owner": "Kişi ve tatil albümleri bu kullanıcının hesabında açılır, diğer kullanıcılar düzenleyici olarak eklenir.",
+              "share_albums": "Açıksa bir kullanıcının açtığı her albüm (elle açılanlar dahil) diğer kullanıcılarla da paylaşılır.",
+              "on_upload": "Açıksa gungors her kullanıcının Immich hesabında \"gungors\" adlı bir workflow kurar; yeni bir fotoğraf ya da video yüklenince Home Assistant'a haber verir. gungors yüklemeler bitip Immich yüzleri tanıyınca (birkaç dakika sonra) çalışır. API anahtarlarında workflow izni gerekir. Kapatınca workflow devre dışı kalır. Zamanlayıcı yine çalışır; bu açıkken seyrek bir aralık (ör. 1 saat) yeterli."
             }
           },
           "users": {
-            "name": "Users",
+            "name": "Kullanıcılar",
             "data": {
-              "users": "Immich users"
+              "users": "Immich kullanıcıları"
             },
             "data_description": {
-              "users": "A name and that user's Immich API key per user (Immich > Account settings > API keys). A stored key is hidden; the eye icon shows it."
+              "users": "Her kullanıcı için bir ad ve o kullanıcının Immich API anahtarı (Immich > Hesap ayarları > API anahtarları). Kayıtlı anahtar gizli görünür, göz simgesiyle açılır."
             }
           },
           "people": {
-            "name": "Person albums",
+            "name": "Kişi albümleri",
             "data": {
-              "people": "Person and album"
+              "people": "Kişi ve albümü"
             },
             "data_description": {
-              "people": "One line per person: person: album. Left is the name of the recognised person in Immich, right the album that collects all their photos. E.g. Kaan: Kaan"
+              "people": "Her satır kişi: albüm. Soldaki, Immich'te yüzü tanınan kişinin adı; sağdaki, o kişinin bütün fotoğraflarının toplanacağı albüm. Ör. Kaan: Kaan"
             }
           },
           "trips": {
-            "name": "Trip albums",
+            "name": "Tatil albümleri",
             "data": {
-              "distance_km": "How far from home counts as a trip",
-              "advanced": "Advanced settings"
+              "distance_km": "Evden ne kadar uzak tatil sayılsın",
+              "advanced": "İleri ayarlar"
             },
             "data_description": {
-              "distance_km": "The first photo taken this far from home starts a trip, the first one at home ends it. Each trip gets its own album (e.g. antalya_2025).",
-              "advanced": "Optional. min_days: shortest trip in a country (e.g. netherlands: 2 = day trips inside the Netherlands are no trips); detail: which countries use the province or city name; names: how country names are written in album names."
+              "distance_km": "Evden bu kadar uzakta çekilen ilk fotoğraf bir tatil başlatır, evde çekilen ilk fotoğraf bitirir. Her tatil için ayrı bir albüm açılır (ör. antalya_2025).",
+              "advanced": "İsteğe bağlı. min_days: bir ülkedeki en kısa tatil (ör. netherlands: 2 = Hollanda içinde günübirlik gezi tatil sayılmaz); detail: hangi ülkede il ya da şehir adı kullanılsın; names: ülke adlarının albümdeki yazımı."
             }
           },
           "faceless": {
-            "name": "Photos without faces",
-            "description": "Only new uploads: images without a face, not a favourite and not put in an album by hand (screenshots, labels, receipts). Videos are never touched.",
+            "name": "Yüzsüz fotoğraflar",
+            "description": "Sadece yeni yüklenen fotoğraflar için: içinde yüz bulunmayan, favori olmayan ve elle bir albüme konmamış resimler (ekran görüntüsü, etiket, fiş gibi). Videolara dokunulmaz.",
             "data": {
-              "home": "Taken at home",
-              "trip": "Taken on a trip",
-              "wait": "Wait before deciding"
+              "home": "Evde çekilmişse",
+              "trip": "Tatilde çekilmişse",
+              "wait": "Karar vermeden önce bekleme"
             },
             "data_description": {
-              "home": "What happens to a photo without faces taken outside a trip.",
-              "trip": "What happens to a photo without faces taken on a trip. Into the trip album: it joins that trip's album even without faces.",
-              "wait": "Waits this long after the upload so Immich can finish face detection."
+              "home": "Tatil dışında çekilen yüzsüz fotoğrafa ne olsun.",
+              "trip": "Tatilde çekilen yüzsüz fotoğrafa ne olsun. Tatil albümüne taşınsın: yüzü olmasa da o tatilin albümüne girer.",
+              "wait": "Yüklendikten sonra bu kadar beklenir ki Immich yüz tanımayı bitirsin."
             }
           },
           "videos": {
-            "name": "Faces in videos",
-            "description": "Immich looks for faces on one frame of a video; when the person is not in that frame the video misses the person album. This scan sends a few frames of each video to Immich's own face model (nothing leaves the house), in the background, one video at a time, at low priority.",
+            "name": "Videolarda yüz",
+            "description": "Immich videoda yüzü tek bir karede arar; o karede kişi yoksa video kişi albümüne girmez. Bu tarama her videodan birkaç kare alıp Immich'in kendi yüz modeline sorar (dışarıya bir şey gitmez). Yeni videolar arka planda, sırayla ve düşük öncelikle taranır.",
             "data": {
-              "ml_url": "Immich machine-learning address",
-              "match": "Similarity to count as the person",
-              "maybe": "Similarity for the candidate album"
+              "ml_url": "Immich makine öğrenmesi adresi",
+              "match": "Kişi sayılması için benzerlik",
+              "maybe": "Aday albümü için benzerlik"
             },
             "data_description": {
-              "ml_url": "E.g. https://immich-ml.example.org. Empty: no video scan.",
-              "match": "0 to 1. Videos at or above go into the person's album.",
-              "maybe": "Videos at or above this but below the match go into <album>_aday for review. 0: no candidate album."
+              "ml_url": "Ör. https://immich-ml.gungors.duckdns.org. Boş bırakırsan video taraması kapalı.",
+              "match": "0 ile 1 arası. Bunun üstündeki videolar kişinin albümüne girer.",
+              "maybe": "Bunun üstünde ama eşiğin altında kalan videolar <albüm>_aday albümüne girer, sen bakarsın. 0: aday albümü yok."
             }
           },
           "partou": {
             "name": "Partou",
             "data": {
-              "username": "Partou e-mail",
-              "password": "Partou password",
-              "after": "Fetch daily after"
+              "username": "Partou e-postası",
+              "password": "Partou şifresi",
+              "after": "Her gün şu saatten sonra çek"
             },
             "data_description": {
-              "username": "The daycare's Partou photos are copied to Immich daily, into monthly albums. Leave empty to turn it off.",
-              "password": "The stored password is hidden; the eye icon shows it."
+              "username": "Kreşin Partou'da paylaştığı fotoğraflar her gün Immich'e, aylık albümlere aktarılır. Boş bırakırsan kapalı.",
+              "password": "Kayıtlı şifre gizli görünür, göz simgesiyle açılır."
             }
           }
         },
         "data": {
-          "sync_now": "Sync now after saving"
+          "sync_now": "Kaydettikten sonra şimdi senkronize et"
         },
         "data_description": {
-          "sync_now": "Tick and press Submit: saves and starts the sync right away. The box is empty next time."
+          "sync_now": "İşaretleyip Gönder'e basınca kaydeder ve senkronizasyonu hemen başlatır. Kutu bir sonraki açılışta boş gelir."
         }
       },
       "budget_thuis": {
         "title": "Budget Thuis",
-        "description": "This month's electricity, gas and returned electricity totals as sensors. Status: {budget_thuis}.{error}",
+        "description": "Bu ayın elektrik, gaz ve şebekeye geri verilen elektrik toplamı sensör olarak gelir. Durum: {budget_thuis}.{error}",
         "data": {
-          "username": "Budget Thuis e-mail",
-          "mail_password": "Mailbox app password",
-          "new_login": "Log in again",
-          "scan_interval": "How often to update"
+          "username": "Budget Thuis e-postası",
+          "mail_password": "E-posta uygulama şifresi",
+          "new_login": "Yeniden giriş yap",
+          "scan_interval": "Ne sıklıkla güncellensin"
         },
         "data_description": {
-          "username": "Budget Thuis has no password: saving mails a login link to this address. With the app password the form closes at once and gungors reads that mail and logs in in the background (status: the status attribute of sensor.budget_thuis_elektrik); without it you paste the link on the next page. Leave empty to turn it off.",
-          "mail_password": "When set, gungors reads the login mail itself (no link to paste) and logs in again on its own when the login expires. Gmail does not take the normal password: create one under Google Account > Security > App passwords. The stored password shows hidden (the eye shows it); leave it as is to keep it.",
-          "new_login": "Turn on when the connection is lost: a new login link is mailed.",
-          "scan_interval": "Hours, minutes, seconds. 01:00:00 = hourly (at least 5 minutes)."
+          "username": "Budget Thuis'te şifre yok: kaydedince bu adrese bir giriş linki gelir. Uygulama şifresini girdiysen form hemen kapanır, gungors maili arka planda okuyup girer (durum: sensor.budget_thuis_elektrik'in status özelliği); girmediysen linki sonraki sayfada yapıştırırsın. Boş bırakırsan kapalı.",
+          "mail_password": "Doluysa giriş mailini gungors kendisi okur, link yapıştırmana gerek kalmaz; bağlantı koparsa kendi kendine yeniden girer. Gmail için normal şifre olmaz: Google Hesabı > Güvenlik > Uygulama şifreleri'nden bir şifre oluştur. Kayıtlı şifre gizli olarak görünür (göz simgesiyle açılır); değiştirmezsen aynı kalır.",
+          "new_login": "Bağlantı koparsa aç: yeni bir giriş linki gönderilir.",
+          "scan_interval": "Saat, dakika, saniye. 01:00:00 = saatte bir (en az 5 dakika)."
         }
       },
       "budget_thuis_link": {
-        "title": "Budget Thuis: login link",
-        "description": "A mail was sent to {email}. Do NOT click the login link: right-click it, copy the link and paste it here. (If you clicked it and the browser stopped at budgetthuis://login_success?code=..., paste that.){error}",
+        "title": "Budget Thuis: giriş linki",
+        "description": "{email} adresine bir mail gönderildi. Maildeki giriş linkine TIKLAMA: sağ tıklayıp linki kopyala ve buraya yapıştır. (Tıkladıysan ve tarayıcı budgetthuis://login_success?code=... adresinde kaldıysa onu da yapıştırabilirsin.){error}",
         "data": {
-          "link": "Login link from the mail"
+          "link": "Maildeki giriş linki"
         }
       },
       "fields": {
         "title": "Ev konfigürasyonu",
-        "description": "The house-wide times and the fields of the fixed default classes.",
+        "description": "Evin saatleri ve sabit varsayılan sınıfların alanları.",
         "sections": {
           "house": {
-            "name": "House"
+            "name": "Ev"
           },
           "global": {
             "name": "Whole house"
@@ -175,36 +175,36 @@
       }
     },
     "error": {
-      "invalid": "Invalid value",
-      "budget_thuis": "Budget Thuis login failed"
+      "invalid": "Geçersiz değer",
+      "budget_thuis": "Budget Thuis girişi olmadı"
     }
   },
   "selector": {
     "light_state": {
       "options": {
-        "on": "On",
-        "off": "Off"
+        "on": "Açık",
+        "off": "Kapalı"
       }
     },
     "climate_state": {
       "options": {
-        "heat": "Heat",
-        "off": "Off"
+        "heat": "Isıt",
+        "off": "Kapalı"
       }
     },
     "faceless_action": {
       "options": {
-        "delete": "Delete (cannot be undone)",
-        "trash": "Move to the trash (recoverable for 30 days)",
-        "keep": "Leave it as it is, in no album",
-        "album": "Into the trip album"
+        "delete": "Silinsin (geri alınamaz)",
+        "trash": "Çöp kutusuna taşınsın (30 gün içinde geri alınabilir)",
+        "keep": "Olduğu gibi kalsın, albüme girmesin",
+        "album": "Tatil albümüne taşınsın"
       }
     }
   },
   "issues": {
     "yaml_ignored": {
-      "title": "gungors: presets/Immich in YAML are ignored",
-      "description": "They are set under Settings > Devices & services > gungors > Configure now. Remove {keys} from YAML."
+      "title": "gungors: YAML'daki preset/Immich yok sayılıyor",
+      "description": "Artık Ayarlar > Cihazlar ve Hizmetler > gungors > Yapılandır'da. YAML'dan {keys} bölümünü kaldır."
     }
   }
 }
