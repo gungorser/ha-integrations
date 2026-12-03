@@ -25,6 +25,9 @@ rule cannot place, a key the device does not have, or a slot taken twice is a
 config error and the entity is not created. The old numbered form (`{1: light,
 2: {climate: {program: ...}}}`) still reads.
 
+A `light` or `cover` gesture set to null (`hold: null`) leaves that slot free, so
+a `custom` function or feature can take it (the slot rule itself stays).
+
 `custom` (feature): `{<slot>: {action, target, data}}` on any slot no function took.
 
 Targets: a function's `target` (`area_id` and/or `entity_id`), else the
@@ -151,9 +154,10 @@ _ARGS = {
         {
             vol.Optional("button"): _BUTTON,
             vol.Optional("target"): _TARGET,
-            vol.Optional("single"): cv.string,
-            vol.Optional("double"): cv.string,
-            vol.Optional("hold"): cv.string,
+            # A preset name, or null: the function leaves that gesture free (`custom`).
+            vol.Optional("single"): vol.Any(None, cv.string),
+            vol.Optional("double"): vol.Any(None, cv.string),
+            vol.Optional("hold"): vol.Any(None, cv.string),
         }
     ),
     "climate": vol.Schema({vol.Optional("button"): _BUTTON, vol.Optional("target"): _TARGET}),
@@ -165,7 +169,16 @@ _ARGS = {
             vol.Optional("target"): _TARGET,
         }
     ),
-    "cover": vol.Schema({vol.Optional("button"): _BUTTON, vol.Optional("target"): _TARGET}),
+    "cover": vol.Schema(
+        {
+            vol.Optional("button"): _BUTTON,
+            vol.Optional("target"): _TARGET,
+            # null: the function leaves that gesture free (`custom`).
+            vol.Optional("single"): None,
+            vol.Optional("double"): None,
+            vol.Optional("hold"): None,
+        }
+    ),
     "custom": vol.Schema(
         {
             vol.Required("action"): cv.service,
@@ -199,7 +212,12 @@ def _entry(function: str, args: dict[str, Any], button: int | None = None) -> di
     """One function of a pushbutton; `button` None until the location rule places it."""
     args = dict(args)
     button = args.pop("button", button)
-    return {"function": function, "args": args, "button": button, "gestures": GESTURES_OF[function]}
+    # `<gesture>: null` frees that gesture's slot for another function (`custom`).
+    free = {g for g in GESTURES if g in args and args[g] is None}
+    for gesture in free:
+        del args[gesture]
+    gestures = tuple(g for g in GESTURES_OF[function] if g not in free)
+    return {"function": function, "args": args, "button": button, "gestures": gestures}
 
 
 def _list_entry(value: Any) -> dict[str, Any]:
