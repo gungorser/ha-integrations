@@ -22,13 +22,11 @@ fields:
 classes:
   global:
     ui: fixed
-    base: '{{ ([''cover_insulation''] if fields.insulation else []) + ([''frost_protection'']
-      if fields.frost_protection else []) + [''sync''] }}'
+    base: '{{ ([''cover_insulation''] if fields.insulation else []) + ([''frost_protection''] if fields.frost_protection else []) + [''sync''] }}'
     fields:
       insulation:
         name: Yalıtım
-        description: Perdeler mevsime göre ısı tasarrufu yapsın (kışın gündüz açık,
-          geceleri kapalı)
+        description: Perdeler mevsime göre ısı tasarrufu yapsın (kışın gündüz açık, geceleri kapalı)
         default: true
         selector: boolean
       frost_protection:
@@ -143,8 +141,7 @@ classes:
     defaults:
       cover:
         keepoptimal:
-          current_position: '{{ 100 if is_state(''sun.sun'', ''above_horizon'') ==
-            (fields.season == ''winter'') else 0 }}'
+          current_position: '{{ 100 if is_state(''sun.sun'', ''above_horizon'') == (fields.season == ''winter'') else 0 }}'
     events:
       on_entry:
         cover: keepoptimal
@@ -181,9 +178,7 @@ classes:
         cover: closed
   bedroom:
     ui: program
-    base: '{{ [''global''] + ([''nightlight''] if fields.nightlight else []) + ([''coverlight'']
-      if fields.coverlight else []) + ([''deepsleep_heat''] if fields.deepsleep_heat
-      else []) + ([''preheat''] if fields.preheat else []) }}'
+    base: '{{ [''global''] + ([''nightlight''] if fields.nightlight else []) + ([''coverlight''] if fields.coverlight else []) + ([''deepsleep_heat''] if fields.deepsleep_heat else []) + ([''preheat''] if fields.preheat else []) }}'
     fields:
       heat:
         name: Isıtma
@@ -210,14 +205,12 @@ classes:
         selector: boolean
       deepsleep_heat:
         name: Derin uyku ısıtma
-        description: Uykunun başında ve sonunda oda daha sıcak, derin uyku sırasında
-          normal sıcaklık
+        description: Uykunun başında ve sonunda oda daha sıcak, derin uyku sırasında normal sıcaklık
         default: false
         selector: boolean
       preheat:
         name: Ön ısıtma
-        description: Program başlarken oda hedef sıcaklıkta olsun diye ısıtma önceden
-          açılır
+        description: Program başlarken oda hedef sıcaklıkta olsun diye ısıtma önceden açılır
         default: true
         selector: boolean
     defaults:
@@ -265,8 +258,7 @@ classes:
               label: Dinlenme
       preheat:
         name: Ön ısıtma
-        description: Program başlarken oda hedef sıcaklıkta olsun diye ısıtma önceden
-          açılır
+        description: Program başlarken oda hedef sıcaklıkta olsun diye ısıtma önceden açılır
         default: true
         selector: boolean
       light:
@@ -316,6 +308,8 @@ classes:
     mixin: bedroom
     fields:
       deepsleep_hours:
+        visibility:
+          deepsleep_heat: true
         name: Başta ve sonda kaç saat
         description: Uykunun başından ve sonundan kaç saat daha sıcak tutulsun
         default: 1
@@ -325,6 +319,8 @@ classes:
             max: 4
             step: 0.5
       deepsleep_preset:
+        visibility:
+          deepsleep_heat: true
         name: Başta ve sonda ısı
         description: Uykunun başında ve sonunda kullanılacak ısıtma ayarı
         default: cozy
@@ -354,9 +350,10 @@ classes:
     - livingroom
     fields:
       preheat_rate:
+        visibility:
+          preheat: true
         name: Isıtma hızı (°C/saat)
-        description: Odanın ısınma hızı (°C/saat); ısıtma program başlamadan bu hesapla
-          açılır
+        description: Odanın ısınma hızı (°C/saat); ısıtma program başlamadan bu hesapla açılır
         default: 0.3
         selector:
           number:

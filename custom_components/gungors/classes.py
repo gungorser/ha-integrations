@@ -142,6 +142,8 @@ class Field:
     required: bool = False
     advanced: bool = False
     example: Any = None
+    # shown only while the other fields have these values: {field: value | [values]}
+    visibility: dict[str, Any] | None = None
 
     @property
     def asked(self) -> bool:
@@ -229,7 +231,7 @@ class Resolved:
 
 
 SELECTORS = set(HA_SELECTORS)
-FIELD_KEYS = {"name", "description", "required", "advanced", "example", "default", "selector"}
+FIELD_KEYS = {"name", "description", "required", "advanced", "example", "default", "selector", "visibility"}
 
 
 def _allowed(spec: Field, value: Any) -> bool:
@@ -272,10 +274,15 @@ def _fields(owner: str, data: Any) -> dict[str, Field]:
                 if kind not in SELECTORS:
                     raise vol.Invalid(f"{owner}: field {name}: unknown selector '{kind}'")
                 selector = {kind: selector[kind] if selector[kind] is not None else {}}
+            visibility = spec.get("visibility")
+            if visibility is not None and (
+                not isinstance(visibility, dict) or not all(isinstance(k, str) for k in visibility)
+            ):
+                raise vol.Invalid(f"{owner}: field {name}: visibility is a mapping of field: value (or list of values)")
             result[name] = Field(
                 spec.get("default"), selector, spec.get("name"), spec.get("description"),
                 bool(spec.get("required", False)), bool(spec.get("advanced", False)),
-                spec.get("example"),
+                spec.get("example"), dict(visibility) if visibility else None,
             )
         else:
             result[name] = Field(spec, None)  # a plain value fixes the field

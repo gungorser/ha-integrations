@@ -122,3 +122,12 @@ def test_time_expr():
     assert parse_time_expr("23:45", house) == (23, 45)
     with pytest.raises(vol.Invalid):
         parse_time_expr("nope + 1h", house)
+
+
+def test_visibility_field():
+    config = parse_config(TEXT)
+    fields = {k: v for cls in config.classes.values() for k, v in cls.fields.items()}
+    assert fields["deepsleep_hours"].visibility == {"deepsleep_heat": True}
+    assert config.classes["preheat"].fields["preheat_rate"].visibility == {"preheat": True}
+    with pytest.raises(vol.Invalid, match="visibility"):
+        parse_config({"classes": {"a": {"fields": {"x": {"default": 1, "visibility": ["y"]}}}}})
