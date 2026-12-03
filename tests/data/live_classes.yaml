@@ -7,9 +7,9 @@ classes:
   global:
     ui: fixed
     fields:
-      light: {default: warm, selector: {option: [warm, white]}}
-      heat: {default: cozy, selector: {preset: {domain: climate}}}
-      heat_off: {default: 'off', selector: {option: ['off', frost]}}
+      light: {default: warm, selector: {select: {options: [warm, white]}}}
+      heat: {default: cozy, selector: {select: {options: ['off', warm, cozy, rest, frost]}}}
+      heat_off: {default: 'off', selector: {select: {options: ['off', frost]}}}
       warm_temperature: {default: 23, selector: {number: {min: 5, max: 30, step: 0.5}}}
       cozy_temperature: {default: 21, selector: {number: {min: 5, max: 30, step: 0.5}}}
       rest_temperature: {default: 18, selector: {number: {min: 5, max: 30, step: 0.5}}}
@@ -37,7 +37,7 @@ classes:
     ui: program
     base: "{{ ['cover_insulation'] + (['nightlight'] if fields.nightlight else []) + (['coverlight'] if fields.coverlight else []) + (['edgeheat'] if fields.edgeheat else []) }}"
     fields:
-      heat: {default: rest, selector: {preset: {domain: climate}}}
+      heat: {default: rest, selector: {select: {options: ['off', warm, cozy, rest, frost]}}}
       nightlight: {default: false, selector: {boolean: {}}}
       coverlight: {default: false, selector: {boolean: {}}}
       edgeheat: {default: false, selector: {boolean: {}}}
@@ -55,7 +55,7 @@ classes:
     ui: program
     base: cover_insulation
     fields:
-      heat: {default: inherit, selector: {preset: {domain: climate}}}
+      heat: {default: inherit, selector: {select: {options: ['off', warm, cozy, rest, frost]}}}
       light: {default: inherit, selector: {select: {options: [warm, white]}}}
     events:
       on_entry: {light: "{{ fields.light }}", climate: "{{ fields.heat }}"}
@@ -75,7 +75,7 @@ classes:
     mixin: bedroom
     fields:
       edge_hours: {default: 1, selector: {number: {min: 0.5, max: 4, step: 0.5}}}
-      edge_heat: {default: cozy, selector: {preset: {domain: climate}}}
+      edge_heat: {default: cozy, selector: {select: {options: ['off', warm, cozy, rest, frost]}}}
     events:
       on_entry: {climate: "{{ fields.edge_heat }}"}
       on_after_start: {hours: "{{ fields.edge_hours }}", climate: "{{ fields.heat }}"}

@@ -119,7 +119,7 @@ classes:
   global:
     ui: fixed                         # one instance, target all, the bottom of every stack
     fields:
-      heat: {default: cozy, selector: {preset: {domain: climate}}}
+      heat: {default: cozy, selector: {select: {options: ['off', warm, cozy, rest, frost]}}}
       cozy_temperature: {default: 21, selector: {number: {min: 5, max: 30, step: 0.5}}}
     defaults:                         # presets: static values per domain
       light: {dim: {brightness_pct: 50}, warm: {color_temp_kelvin: 2200}}
@@ -131,7 +131,7 @@ classes:
     ui: program                       # offered in the program card
     base: "{{ ['global'] + (['nightlight'] if fields.nightlight else []) }}"
     fields:
-      heat: {default: inherit, selector: {preset: {domain: climate}}}
+      heat: {default: inherit, selector: {select: {options: ['off', warm, cozy, rest, frost]}}}
       nightlight: {default: false, selector: {boolean: {}}}
     defaults: {light: {night: {rgb_color: red}}}
     limits: {light: {brightness_pct: {max: dim}, rgb_color: [night]}}
@@ -159,9 +159,11 @@ classes:
   `on_evening` (sun.sun), `on_after_start`/`on_before_end` (with `hours`). A value is a preset,
   a list (the next one after the current) or a template. `full+warm` combines presets left to
   right (a later colour replaces an earlier one); every part must be defined (3.0.5).
-- A field's selector is any Home Assistant selector, `preset: {domain}` (the class's presets)
-  or `option: [a, b]` (short for a select of these). The fields of a class's mixins are offered
-  in the program card too (shown once their checkbox is on).
+- Fields use Home Assistant's own field schema (as in a script's `fields:`): `name`,
+  `description`, `required`, `advanced`, `example`, `default` and `selector`, any Home Assistant
+  selector as it is (`boolean: {}`, `time: {}`, `number`, `select: {options: [...]}`...). Other
+  keys and unknown selectors are refused. A plain value instead of a mapping fixes the field.
+  The fields of a class's mixins are offered in the program card too (shown once their checkbox is on).
 - The stack of an entity: the fixed instances, then the active programs by start. Its top
   gives the presets, limits and events. Each layer keeps its own memory of the state; when it
   ends its memory goes and the one below returns. An engine event (`on_entry`, the sun,

@@ -9,7 +9,7 @@ ones in Configure, program ones in the program menu / calendar)::
       global:
         ui: fixed                # one built-in instance, target all
         fields:
-          heat: {default: cozy, selector: {preset: {domain: climate}}}
+          heat: {default: cozy, selector: {select: {options: ['off', warm, cozy, rest, frost]}}}
         defaults:                # presets: static values per domain
           climate: {cozy: {temperature: 21}}
         events:
@@ -18,7 +18,7 @@ ones in Configure, program ones in the program menu / calendar)::
         ui: program              # offered in the program menu
         base: "{{ ['global'] + (['nightlight'] if fields.nightlight else []) }}"
         fields:
-          heat: {default: inherit, selector: {preset: {domain: climate}}}
+          heat: {default: inherit, selector: {select: {options: ['off', warm, cozy, rest, frost]}}}
           nightlight: {default: false, selector: {boolean: {}}}
         limits:
           light: {brightness_pct: {max: dim}, rgb_color: [night]}
@@ -59,6 +59,7 @@ from typing import Any
 import voluptuous as vol
 import yaml
 
+from homeassistant.helpers.selector import SELECTORS as HA_SELECTORS
 from homeassistant.util import color as color_util
 
 from .rules import _color, is_template
@@ -127,8 +128,17 @@ def convert(domain: str, key: str, value: Any) -> tuple[str, Any]:
 
 @dataclass
 class Field:
+    """A class field in Home Assistant's own field schema (as in a script's `fields:`):
+    name, description, required, advanced, example, default and a selector. A plain value
+    instead of a mapping fixes the field (selector None: it is not asked)."""
+
     default: Any = None
     selector: dict[str, Any] | None = None  # None: fixed by a plain value
+    name: str | None = None
+    description: str | None = None
+    required: bool = False
+    advanced: bool = False
+    example: Any = None
 
     @property
     def asked(self) -> bool:
@@ -213,22 +223,38 @@ class Resolved:
 # --- parsing -------------------------------------------------------------------
 
 
+SELECTORS = set(HA_SELECTORS)
+FIELD_KEYS = {"name", "description", "required", "advanced", "example", "default", "selector"}
+
+
 def _fields(owner: str, data: Any) -> dict[str, Field]:
     if data is None:
         return {}
     if not isinstance(data, dict):
-        raise vol.Invalid(f"{owner}: fields is a mapping of name: {{default, selector}}")
+        raise vol.Invalid(f"{owner}: fields is a mapping of name: {{default, selector, ...}}")
     result: dict[str, Field] = {}
     for name, spec in data.items():
         name = str(name)
         if isinstance(spec, dict) and ("selector" in spec or "default" in spec):
+            unknown = set(map(str, spec)) - FIELD_KEYS
+            if unknown:
+                raise vol.Invalid(
+                    f"{owner}: field {name}: unknown keys {', '.join(sorted(unknown))}"
+                    f" (Home Assistant's: {', '.join(sorted(FIELD_KEYS))})"
+                )
             selector = spec.get("selector")
-            if selector is not None and not isinstance(selector, dict):
-                raise vol.Invalid(f"{owner}: field {name}: selector is a mapping")
-            if selector is not None and isinstance(selector.get("option"), list):
-                # `option: [a, b]` is short for a select of these options
-                selector = {"select": {"options": list(selector["option"])}}
-            result[name] = Field(spec.get("default"), selector)
+            if selector is not None:
+                if not isinstance(selector, dict) or len(selector) != 1:
+                    raise vol.Invalid(f"{owner}: field {name}: selector is one Home Assistant selector")
+                kind = next(iter(selector))
+                if kind not in SELECTORS:
+                    raise vol.Invalid(f"{owner}: field {name}: unknown selector '{kind}'")
+                selector = {kind: selector[kind] if selector[kind] is not None else {}}
+            result[name] = Field(
+                spec.get("default"), selector, spec.get("name"), spec.get("description"),
+                bool(spec.get("required", False)), bool(spec.get("advanced", False)),
+                spec.get("example"),
+            )
         else:
             result[name] = Field(spec, None)  # a plain value fixes the field
     return result

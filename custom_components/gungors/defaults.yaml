@@ -10,8 +10,8 @@ classes:
   global:
     ui: fixed
     fields:
-      light:            {default: warm, selector: {preset: {domain: light}}}
-      heat:             {default: cozy, selector: {preset: {domain: climate}}}
+      light:            {default: warm, selector: {select: {options: [warm, white]}}}
+      heat:             {default: cozy, selector: {select: {options: ['off', warm, cozy, rest, frost]}}}
       warm_temperature: {default: 23, selector: {number: {min: 5, max: 30, step: 0.5}}}
       cozy_temperature: {default: 21, selector: {number: {min: 5, max: 30, step: 0.5}}}
       rest_temperature: {default: 18, selector: {number: {min: 5, max: 30, step: 0.5}}}
@@ -43,12 +43,12 @@ classes:
     ui: program
     base: "{{ ['cover_insulation'] + (['nightlight'] if fields.nightlight else []) + (['coverlight'] if fields.coverlight else []) + (['edgeheat'] if fields.edgeheat else []) }}"
     fields:
-      heat: {default: inherit, selector: {preset: {domain: climate}}}
+      heat: {default: inherit, selector: {select: {options: ['off', warm, cozy, rest, frost]}}}
       nightlight: {default: false, selector: {boolean: {}}}
       coverlight: {default: false, selector: {boolean: {}}}
       edgeheat: {default: false, selector: {boolean: {}}}
       edge_hours: {default: 1, selector: {number: {min: 0.5, max: 4, step: 0.5}}}
-      edge_heat: {default: inherit, selector: {preset: {domain: climate}}}
+      edge_heat: {default: inherit, selector: {select: {options: ['off', warm, cozy, rest, frost]}}}
     defaults:
       light: {night: {rgb_color: red}, full: {brightness_pct: 100, rgb_color: white}}
     limits:
@@ -63,7 +63,7 @@ classes:
     ui: program
     base: cover_insulation
     fields:
-      heat: {default: inherit, selector: {preset: {domain: climate}}}
+      heat: {default: inherit, selector: {select: {options: ['off', warm, cozy, rest, frost]}}}
       light: {default: inherit, selector: {select: {options: [warm, white]}}}
     events:
       on_entry: {light: "{{ fields.light }}", climate: "{{ fields.heat }}"}

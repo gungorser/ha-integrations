@@ -1,5 +1,5 @@
 """Sercan's own classes (ha-configs gungors.yaml, 2026-12-03): combined presets (`full+warm`),
-the `option:` selector shorthand, and mixin fields offered by the program card."""
+HA field schema (empty selectors kept), and mixin fields offered by the program card."""
 from pathlib import Path
 
 from homeassistant.core import HomeAssistant
@@ -27,6 +27,9 @@ async def test_live_classes(hass: HomeAssistant, caplog) -> None:
     forms = class_forms(manager)
     light = next(f for f in forms["fixed"]["global"] if f["name"] == "light")
     assert light["selector"] == {"select": {"options": ["warm", "white"]}}
+    boolean = next(f for f in forms["programs"]["bedroom"] if f["name"] == "nightlight")
+    assert boolean["selector"] == {"boolean": {}}
+    assert next(f for f in forms["house"] if f["name"] == "wakeup_time")["selector"] == {"time": {}}
     names = [f["name"] for f in forms["programs"]["bedroom"]]
     assert {"edgeheat", "edge_hours", "edge_heat"} <= set(names)
     # an edge field kept while edgeheat is off is no error
@@ -53,3 +56,19 @@ async def test_single_press_full_warm(hass: HomeAssistant, calls) -> None:
     await hass.async_block_till_done()
     data = calls.of("light", "turn_on", LAMP)[-1]
     assert data["brightness"] == 255 and data["color_temp_kelvin"] == 2200
+
+
+def test_field_schema_is_home_assistants() -> None:
+    import pytest  # noqa: PLC0415
+    import voluptuous as vol  # noqa: PLC0415
+    from custom_components.gungors.classes import parse_config  # noqa: PLC0415
+
+    config = parse_config({"classes": {"a": {"fields": {"x": {
+        "name": "X", "description": "d", "required": True, "default": 1, "selector": {"number": {}}}}}}})
+    field = config.classes["a"].fields["x"]
+    assert (field.name, field.description, field.required) == ("X", "d", True)
+    for bad in ({"default": 1, "selector": {"preset": {"domain": "climate"}}},
+                {"default": 1, "selector": {"option": ["a"]}},
+                {"default": 1, "visible": "x"}):
+        with pytest.raises(vol.Invalid):
+            parse_config({"classes": {"a": {"fields": {"x": bad}}}})
