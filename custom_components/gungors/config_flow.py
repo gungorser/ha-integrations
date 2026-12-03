@@ -421,7 +421,8 @@ class GungorsOptionsFlow(OptionsFlow):
 
         options = self._options()
         forms = class_forms(async_get_defaults(self.hass))
-        groups = {"": forms["house"], **forms["fixed"]}
+        shown = {i["name"] for items in forms["fixed"].values() for i in items}
+        groups = {"": [i for i in forms["house"] if i["name"] not in shown], **forms["fixed"]}
         if user_input is not None:
             fields: dict[str, dict[str, Any]] = {}
             for group, items in groups.items():

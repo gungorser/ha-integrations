@@ -1,28 +1,7 @@
-fields:
-  wakeup_time:
-    name: Uyanma saati
-    description: Evin uyanma saati; programlarda başlangıç/bitiş olarak kullanılır
-    default: 07:00
-    selector: time
-  kaan_sleep_time:
-    name: Kaan uyku saati
-    description: Kaan'ın akşam uyku saati
-    default: '19:30'
-    selector: time
-  parents_sleep_time:
-    name: Ebeveyn uyku saati
-    description: Ebeveynlerin uyku saati
-    default: '23:00'
-    selector: time
-  back_home_time:
-    name: Eve dönüş saati
-    description: Genelde eve dönülen saat
-    default: '17:30'
-    selector: time
 classes:
   global:
     ui: fixed
-    base: '{{ ([''cover_insulation''] if fields.insulation else []) + ([''frost_protection''] if fields.frost_protection else []) + [''sync''] }}'
+    base: '{{ ([''cover_insulation''] if fields.insulation else []) + ([''frost_protection''] if fields.frost_protection else []) + [''sync'', ''home_times''] }}'
     fields:
       insulation:
         name: Yalıtım
@@ -124,6 +103,29 @@ classes:
         light:
         - warm
         - white
+  home_times:
+    mixin: global
+    fields:
+      wakeup_time:
+        name: Uyanma saati
+        description: Evin uyanma saati; programlarda başlangıç/bitiş olarak kullanılır
+        default: 07:00
+        selector: time
+      kaan_sleep_time:
+        name: Kaan uyku saati
+        description: Kaan'ın akşam uyku saati
+        default: '19:30'
+        selector: time
+      parents_sleep_time:
+        name: Ebeveyn uyku saati
+        description: Ebeveynlerin uyku saati
+        default: '23:00'
+        selector: time
+      back_home_time:
+        name: Eve dönüş saati
+        description: Genelde eve dönülen saat
+        default: '17:30'
+        selector: time
   cover_insulation:
     mixin: global
     fields:
@@ -308,8 +310,6 @@ classes:
     mixin: bedroom
     fields:
       deepsleep_hours:
-        visibility:
-          deepsleep_heat: true
         name: Başta ve sonda kaç saat
         description: Uykunun başından ve sonundan kaç saat daha sıcak tutulsun
         default: 1
@@ -319,8 +319,6 @@ classes:
             max: 4
             step: 0.5
       deepsleep_preset:
-        visibility:
-          deepsleep_heat: true
         name: Başta ve sonda ısı
         description: Uykunun başında ve sonunda kullanılacak ısıtma ayarı
         default: cozy
@@ -350,8 +348,6 @@ classes:
     - livingroom
     fields:
       preheat_rate:
-        visibility:
-          preheat: true
         name: Isıtma hızı (°C/saat)
         description: Odanın ısınma hızı (°C/saat); ısıtma program başlamadan bu hesapla açılır
         default: 0.3

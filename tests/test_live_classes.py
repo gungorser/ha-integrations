@@ -105,7 +105,7 @@ def test_package_merge_keeps_the_classes() -> None:
     merged: dict = {}
     _recursive_merge(merged, {"gungors": {"defaults": json.loads(json.dumps(live))}})
     config = parse_config(merged["gungors"]["defaults"])
-    assert config.fields["wakeup_time"].selector == {"time": {}}
+    assert config.classes["home_times"].fields["wakeup_time"].selector == {"time": {}}
     assert config.classes["bedroom"].fields["nightlight"].selector == {"boolean": {}}
 
 
