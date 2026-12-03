@@ -17,11 +17,11 @@
         "description": "Ne ayarlamak istiyorsun?",
         "menu_options": {
           "fields": "Ev konfigürasyonu: saatler ve evin seçimleri",
-          "services": "Services: Immich ve Budget Thuis"
+          "services": "Servisler: Immich ve Budget Thuis"
         }
       },
       "services": {
-        "title": "Services",
+        "title": "Servisler",
         "description": "Hangi servisi ayarlamak istiyorsun?",
         "menu_options": {
           "immich": "Immich: fotoğraf albümleri",
