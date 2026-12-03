@@ -483,8 +483,13 @@ def _parse_class_program(data: dict[str, Any]) -> Program:
     sun = {k: parse_sun_time(k, data[k]) for k in ("start", "end") if data.get(k) is not None}
     return Program(
         target=_target_list(data.get("target")), klass=klass.strip(),
-        fields=tuple(sorted((str(k), _plain(v)) for k, v in fields.items())), **sun,
+        fields=tuple(sorted((LEGACY_FIELDS.get(str(k), str(k)), _plain(v)) for k, v in fields.items())),
+        **sun,
     )
+
+
+# Class fields renamed in gungors 3.3 (entries written before still read).
+LEGACY_FIELDS = {"edgeheat": "deepsleep_heat", "edge_hours": "deepsleep_hours", "edge_heat": "deepsleep_preset"}
 
 
 def _plain(value: Any) -> Any:

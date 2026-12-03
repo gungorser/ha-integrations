@@ -55,16 +55,21 @@ async def test_bedroom_entry_limits_and_exit(
     await hass.async_block_till_done()
     await add_entry(hass, "Yatak", bedroom(heat="cozy"), timedelta(minutes=1), timedelta(hours=8))
     await tick(hass, freezer, timedelta(minutes=1, seconds=2))
-    # on_entry: the light (off) only remembers night; heating cozy; covers closed.
+    # on_entry never touches the light: it stays off; heating cozy; covers closed.
     assert hass.states.get(LIGHT).state == "off"
-    assert hass.states.get(LIGHT).attributes["preset"] == "night"
     assert hass.states.get(LIGHT).attributes["layer"].startswith("program:")
+    assert not calls.of("light", "turn_on", LAMP)
     state = hass.states.get(TRV)
     assert (state.state, state.attributes["temperature"]) == ("heat", 21)
     assert hass.states.get(BLIND).attributes["current_position"] == 0
-    # Turned on: red, at most dim (50 %).
-    await hass.services.async_call("light", "turn_on", {"entity_id": LIGHT}, blocking=True)
+    # The sync button (on_sync) brings the light to the program's night, over what the user did.
+    from custom_components.gungors.program import async_get_manager  # noqa: PLC0415
+
+    manager = async_get_manager(hass)
+    uid = next(p["uid"] for p in manager.programs() if p["summary"] == "Yatak")
+    await manager.async_sync(uid)
     await hass.async_block_till_done()
+    assert hass.states.get(LIGHT).attributes["preset"] == "night"
     data = calls.of("light", "turn_on", LAMP)[-1]
     assert tuple(data["rgb_color"]) == RED and data["brightness"] <= 128
     await hass.services.async_call("light", "turn_on", {
@@ -72,13 +77,13 @@ async def test_bedroom_entry_limits_and_exit(
     await hass.async_block_till_done()
     data = calls.of("light", "turn_on", LAMP)[-1]
     assert tuple(data["rgb_color"]) == RED and data["brightness"] == 128
-    # The end: the lower layer's on_entry (warm) with its own memory.
+    # The end: the light is left as it is (no on_entry of the lower layer touches it).
+    count = len(calls.of("light", "turn_on", LAMP)) + len(calls.of("light", "turn_off", LAMP))
     await tick(hass, freezer, timedelta(hours=7, minutes=58))
     await tick(hass, freezer, timedelta(minutes=2))
     attrs = hass.states.get(LIGHT).attributes
     assert attrs["layer"] == "fixed:global"
-    data = calls.of("light", "turn_on", LAMP)[-1]
-    assert data["color_temp_kelvin"] == 2200 and "rgb_color" not in data
+    assert len(calls.of("light", "turn_on", LAMP)) + len(calls.of("light", "turn_off", LAMP)) == count
 
 
 async def test_emergency_lifts_the_limits(
@@ -99,11 +104,11 @@ async def test_emergency_lifts_the_limits(
     assert hass.states.get(LIGHT).attributes["preset"] == "full"
 
 
-async def test_edge_heat_timers(
+async def test_deepsleep_preset_timers(
     hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
 ) -> None:
     await setup_all(hass)
-    await add_entry(hass, "Bebek", bedroom(heat="rest", edgeheat=True, edge_heat="warm", edge_hours=1),
+    await add_entry(hass, "Bebek", bedroom(heat="rest", deepsleep_heat=True, deepsleep_preset="warm", deepsleep_hours=1),
                     timedelta(minutes=1), timedelta(hours=8))
     await tick(hass, freezer, timedelta(minutes=1, seconds=2))
     assert hass.states.get(TRV).attributes["temperature"] == 23  # edge: warm
@@ -132,7 +137,7 @@ async def test_ws_classes(hass: HomeAssistant, calls, hass_ws_client) -> None:
     assert set(result["programs"]) == {"bedroom", "livingroom"}
     heat = next(f for f in result["programs"]["bedroom"] if f["name"] == "heat")
     assert heat["default"] == "cozy"
-    assert heat["selector"]["select"]["options"] == ["warm", "cozy", "rest"]
+    assert [o["value"] for o in heat["selector"]["select"]["options"]] == ["warm", "cozy", "rest"]
     names = [f["name"] for f in result["fixed"]["global"]]
     assert names[:2] == ["insulation", "frost_protection"] and {"season", "frost_temperature"} <= set(names)
     assert "cover_insulation" not in result["fixed"]
@@ -187,9 +192,9 @@ async def test_rerun_does_not_turn_on_an_off_light(
     await hass.async_block_till_done()
     await add_entry(hass, "Yatak", bedroom(), timedelta(minutes=1), timedelta(hours=8))
     await tick(hass, freezer, timedelta(minutes=1, seconds=2))
-    assert hass.states.get(LIGHT).attributes["preset"] == "night"
-    before = len(calls.of("light", "turn_on", LAMP))
     entity = hass.data["light"].get_entity(LIGHT)
+    entity._prog_selected = "night"  # as if chosen with a button while it was off
+    before = len(calls.of("light", "turn_on", LAMP))
     entity._prog_started = False  # as after a reload: the first refresh reruns the selection
     await entity._prog_refresh()
     await hass.async_block_till_done()
@@ -213,3 +218,13 @@ async def test_preheat_mixin(hass: HomeAssistant, calls, freezer: FrozenDateTime
     assert thermostat.extra_state_attributes["preheat"]["active"] is True
     # without the field there is no plan
     await add_entry(hass, "Misafir", bedroom(heat="warm"), timedelta(hours=5), timedelta(hours=9))
+
+
+def test_legacy_field_names_and_short_selectors() -> None:
+    from custom_components.gungors.classes import parse_config  # noqa: PLC0415
+
+    program = parse_program("class: bedroom\ntarget: yatak\nfields:\n  edgeheat: true\n  edge_hours: 2\n")
+    assert dict(program.fields) == {"deepsleep_heat": True, "deepsleep_hours": 2}
+    # HA drops `{boolean: {}}` from package YAML: `selector: boolean` says the same
+    config = parse_config({"classes": {"a": {"fields": {"x": {"default": False, "selector": "boolean"}}}}})
+    assert config.classes["a"].fields["x"].selector == {"boolean": {}}
