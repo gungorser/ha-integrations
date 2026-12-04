@@ -174,3 +174,5 @@ sync_program:
       required: true
       selector:
         text:
+
+sync: {}

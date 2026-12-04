@@ -97,7 +97,17 @@ class GungorsClimate(GungorsEntity, ClimateEntity):
     # --- HA climate API -> requests ------------------------------------------
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
-        await self.gw_request(Request({"hvac_mode": HVACMode(hvac_mode)}))
+        mode = HVACMode(hvac_mode)
+        frost = getattr(self, "_prog_off_temperature", lambda: None)()
+        if frost is not None:
+            # `off` is an alias that heats (frost protection): off from the UI is that preset,
+            # heat from it (shown as off) is `on` at the remembered temperature.
+            preset = "off" if mode == HVACMode.OFF else "on" if self.gw_at_off() else None
+            data = self.gw_preset_data(preset) if preset else {}
+            if data:
+                await self.gw_request(Request(data, preset=preset))
+                return
+        await self.gw_request(Request({"hvac_mode": mode}))
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         temperature = as_float(kwargs.get(ATTR_TEMPERATURE))

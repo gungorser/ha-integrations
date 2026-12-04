@@ -180,6 +180,16 @@ classes:
   mixin of `global` is the explicit way: `on_sync` holds what a program's devices should be
   (light included); `gungors.sync_program` (`uid`, the program card's sync button) runs it on
   every device of the running class program, over what the user did meanwhile.
+- `gungors.sync` and the button `button.gungor_customizations_evi_senkronla` (the integration's
+  page, Settings > Devices & services > gungors) sync the whole house: every device runs `on_sync`
+  of the layer on its top (a program, else the fixed classes). `camera: 'on'` in `on_sync` is the
+  only use of the `camera` domain (events only, no presets): every camera is switched on, also
+  one switched off by hand; a camera without on/off (Eufy) through its device's
+  `..._camera_enabled` switch.
+- Climate `off` as an alias (frost protection) keeps the thermostat in `heat`; the attribute
+  `is_off` says it is at its `off` preset (every gungors entity has it: light off, cover closed).
+  Cards and dashboards show `is_off` as off. HA's `climate.set_hvac_mode heat` on such a climate
+  brings back the remembered temperature (not the frost one), `off` applies the frost preset.
 - A field may carry `visibility: {other_field: value | [values]}`: the program card shows it only
   while the other fields have those values (`deepsleep_hours` and `deepsleep_preset` follow
   `deepsleep_heat: true`, `preheat_rate` follows `preheat: true`). The field's saved value is kept

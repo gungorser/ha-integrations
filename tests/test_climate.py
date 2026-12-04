@@ -657,14 +657,23 @@ async def test_switch_on_from_off_waits_for_mode(hass: HomeAssistant, calls) -> 
     trv(hass, mode="off", temperature=5)
     await setup_trv(hass)
 
+    order: list[str] = []
+
+    @callback
+    def record(event) -> None:  # a callback: the shared recorder may run in a thread, out of order
+        data = event.data["service_data"]
+        if event.data["domain"] == "climate" and data.get("entity_id") == TRV:
+            order.append(event.data["service"])
+
+    hass.bus.async_listen("call_service", record)
+
     async def set_hvac_mode(call) -> None:
         trv(hass, mode=call.data["hvac_mode"], temperature=5)
 
     hass.services.async_register("climate", "set_hvac_mode", set_hvac_mode)
     calls.clear()
     await climate(hass, "set_temperature", temperature=20)
-    services = [s for d, s, data in calls.items if d == "climate" and data["entity_id"] == TRV]
-    assert services == ["set_hvac_mode", "set_temperature"]
+    assert order == ["set_hvac_mode", "set_temperature"]
     assert calls.of("climate", "set_temperature", TRV)[-1]["temperature"] == 20
 
 
