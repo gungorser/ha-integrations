@@ -213,9 +213,20 @@ async def test_preheat_mixin(hass: HomeAssistant, calls, freezer: FrozenDateTime
     plan = thermostat.extra_state_attributes["preheat"]
     assert plan["target"] == 21 and plan["active"] is False  # (21 - 15) / 6 = 1 h before the start
     assert hass.states.get(TRV).state == "off"
+    from custom_components.gungors.program import async_get_manager  # noqa: PLC0415
+
+    listed = next(p for p in async_get_manager(hass).programs() if p["summary"] == "Yatak")
+    assert listed["preheat"] == {"start": plan["start"], "active": False}  # the card's preheat box
     await tick(hass, freezer, timedelta(hours=1, minutes=1))
     assert hass.states.get(TRV).attributes["temperature"] == 21
     assert thermostat.extra_state_attributes["preheat"]["active"] is True
+    listed = next(p for p in async_get_manager(hass).programs() if p["summary"] == "Yatak")
+    assert listed["state"] == "preheating" and listed["preheat"]["active"] is True
+    opened = listed["preheat"]["start"]
+    # the program started: its preheat box stays for the card (the plan moves to the next day)
+    await tick(hass, freezer, timedelta(hours=1))
+    listed = next(p for p in async_get_manager(hass).programs() if p["summary"] == "Yatak")
+    assert listed["state"] == "running" and listed["preheat"] == {"start": opened, "active": True}
     # without the field there is no plan
     await add_entry(hass, "Misafir", bedroom(heat="warm"), timedelta(hours=5), timedelta(hours=9))
 
