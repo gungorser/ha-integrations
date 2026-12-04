@@ -740,7 +740,7 @@ class Program(Feature):
         if self._prog_domain != "climate":
             return None
         try:
-            values = self.gw_presets().get("off") or {}
+            values = self.gw_presets(clamp=False).get("off") or {}  # a program's limits don't make `off` frost
         except Exception:  # noqa: BLE001  (classes not ready)
             return None
         if values.get("hvac_mode") != "heat" or values.get("temperature") is None:
@@ -754,7 +754,7 @@ class Program(Feature):
         if domain == "light":
             return not self.is_on
         if domain == "climate":
-            if self.hvac_mode == HVACMode.OFF:
+            if self._gw_hvac_mode == HVACMode.OFF:
                 return True
             frost = self._prog_off_temperature()
             return (frost is not None and self.target_temperature is not None
@@ -765,19 +765,26 @@ class Program(Feature):
         return False
 
     def _prog_on_temperature(self) -> float | None:
-        """Climate `on`: the remembered temperature; never the frost one of an `off` alias
-        (then the layer's own heating preset: on_sync, else on_entry)."""
+        """Climate `on`: the remembered temperature; never a frost one: the `off` alias's, or
+        the lowest the thermostat takes (a room left at it when frost protection was switched
+        off; then the layer's own heating preset: on_sync, else on_entry)."""
         frost = self._prog_off_temperature()
+        low = getattr(self, "min_temp", None)
+        skip = [v for v in (frost, low if frost is None else None) if v is not None]
+
+        def usable(value: Any) -> bool:
+            return value is not None and all(abs(float(value) - v) >= 0.05 for v in skip)
+
         for value in (self._prog_memory.get("temperature"), self.target_temperature):
-            if value is not None and (frost is None or abs(float(value) - frost) >= 0.05):
+            if usable(value):
                 return float(value)
-        if frost is None:
+        if not skip:
             return None
         presets = self.gw_presets()
         for event in ("on_sync", "on_entry"):
             name = self.gw_event_choice(event)
             temperature = (presets.get(name) or {}).get("temperature") if name not in (None, "on", "off") else None
-            if temperature is not None and abs(float(temperature) - frost) >= 0.05:
+            if usable(temperature):
                 return float(temperature)
         return None
 
@@ -1558,10 +1565,10 @@ class Program(Feature):
     ) -> dict[str, Any] | None:
         if "hvac_mode" in rules and ("hvac_mode" in data or "temperature" in data):
             wanted = HVACMode(rules["hvac_mode"].eq)
-            if data.get("hvac_mode", self.hvac_mode) != wanted:
+            if data.get("hvac_mode", self._gw_hvac_mode) != wanted:
                 data["hvac_mode"] = wanted
         temperature = rules.get("temperature")
-        mode = data.get("hvac_mode", self.hvac_mode)
+        mode = data.get("hvac_mode", self._gw_hvac_mode)
         if mode == HVACMode.OFF:
             floor = _floor(temperature)
             if floor is not None and "hvac_mode" in data:
@@ -1583,10 +1590,10 @@ class Program(Feature):
     def _prog_correct_climate(self) -> dict[str, Any] | None:
         rules = self._prog_rules()
         data: dict[str, Any] = {}
-        if "hvac_mode" in rules and self.hvac_mode != rules["hvac_mode"].eq:
+        if "hvac_mode" in rules and self._gw_hvac_mode != rules["hvac_mode"].eq:
             data["hvac_mode"] = HVACMode(rules["hvac_mode"].eq)
         temperature = rules.get("temperature")
-        mode = data.get("hvac_mode", self.hvac_mode)
+        mode = data.get("hvac_mode", self._gw_hvac_mode)
         if mode == HVACMode.OFF and (floor := _floor(temperature)) is not None:
             return {"hvac_mode": HVACMode.HEAT, "temperature": floor}
         if mode == HVACMode.HEAT and temperature is not None:

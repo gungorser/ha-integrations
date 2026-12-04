@@ -186,10 +186,15 @@ classes:
   only use of the `camera` domain (events only, no presets): every camera is switched on, also
   one switched off by hand; a camera without on/off (Eufy) through its device's
   `..._camera_enabled` switch.
-- Climate `off` as an alias (frost protection) keeps the thermostat in `heat`; the attribute
-  `is_off` says it is at its `off` preset (every gungors entity has it: light off, cover closed).
-  Cards and dashboards show `is_off` as off. HA's `climate.set_hvac_mode heat` on such a climate
-  brings back the remembered temperature (not the frost one), `off` applies the frost preset.
+- Climate `off` as an alias (frost protection) keeps the physical thermostat heating at the frost
+  temperature, but the wrapper reports `hvac_mode: off` / `hvac_action: off` to Home Assistant
+  (thermostat screen, automations); `is_off` (every gungors entity has it) says the same for cards.
+  `climate.set_hvac_mode heat` from it brings back the remembered temperature (never the frost one,
+  nor the thermostat's lowest), `off` applies the frost preset. Without the `frost_protection`
+  mixin `off` is a real off; a room left at 5 °C by the alias then shows Heat until the next event
+  (program, button) or the sync button.
+- The climate wrapper has presets (`preset_modes`): the class presets with a temperature, except
+  the one `off` is an alias of (`warm`, `cozy`, `rest`, ...); `climate.set_preset_mode` applies one.
 - A field may carry `visibility: {other_field: value | [values]}`: the program card shows it only
   while the other fields have those values (`deepsleep_hours` and `deepsleep_preset` follow
   `deepsleep_heat: true`, `preheat_rate` follows `preheat: true`). The field's saved value is kept

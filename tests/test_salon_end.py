@@ -41,7 +41,8 @@ async def test_program_end_leaves_the_light(
 
 
 async def test_frost_shows_off_and_heat_returns(hass: HomeAssistant, calls) -> None:
-    """Climate off = frost: `is_off`, UI heat brings the remembered (not the frost) temperature."""
+    """Climate off = frost: Home Assistant sees `off` (the thermostat keeps 5 °C), `heat`
+    brings the remembered (not the frost) temperature, warm/cozy/rest are presets."""
     from .test_program import TRV, trv  # noqa: PLC0415
 
     await setup_all(hass)
@@ -52,18 +53,39 @@ async def test_frost_shows_off_and_heat_returns(hass: HomeAssistant, calls) -> N
     await entity.gw_event("on_entry", preset="off")
     await hass.async_block_till_done()
     state = hass.states.get(THERMOSTAT)
-    assert (state.state, state.attributes["temperature"]) == ("heat", 5)
-    assert state.attributes["is_off"] is True
+    assert (state.state, state.attributes["temperature"], state.attributes["hvac_action"]) == ("off", 5, "off")
+    assert state.attributes["is_off"] is True and state.attributes["preset"] == "off"
+    assert hass.states.get(TRV).state == "heat" and hass.states.get(TRV).attributes["temperature"] == 5
+    assert state.attributes["preset_modes"] == ["warm", "cozy", "rest"]
     await hass.services.async_call("climate", "set_hvac_mode",
                                    {"entity_id": THERMOSTAT, "hvac_mode": "heat"}, blocking=True)
     await hass.async_block_till_done()
     state = hass.states.get(THERMOSTAT)
-    assert state.attributes["temperature"] == 21 and state.attributes["is_off"] is False
+    assert state.state == "heat" and state.attributes["temperature"] == 21 and state.attributes["is_off"] is False
+    await hass.services.async_call("climate", "set_preset_mode",
+                                   {"entity_id": THERMOSTAT, "preset_mode": "warm"}, blocking=True)
+    await hass.async_block_till_done()
+    state = hass.states.get(THERMOSTAT)
+    assert (state.state, state.attributes["temperature"], state.attributes["preset_mode"]) == ("heat", 23, "warm")
     await hass.services.async_call("climate", "turn_off", {"entity_id": THERMOSTAT}, blocking=True)
     await hass.async_block_till_done()
     state = hass.states.get(THERMOSTAT)
-    assert (state.state, state.attributes["temperature"], state.attributes["is_off"]) == ("heat", 5, True)
+    assert (state.state, state.attributes["temperature"], state.attributes["is_off"]) == ("off", 5, True)
     assert hass.states.get(TRV).state == "heat"
+
+
+async def test_without_frost_protection_off_is_real_off(hass: HomeAssistant, calls) -> None:
+    from .test_program import TRV, trv  # noqa: PLC0415
+
+    await setup_all(hass)
+    await async_get_defaults(hass).async_set(LIVE, {"global": {"frost_protection": False}})
+    trv(hass, "heat", 5)  # a room left at 5 °C by an earlier frost alias is plain heat now
+    await hass.async_block_till_done()
+    entity = hass.data[DOMAIN][ENTITIES][THERMOSTAT]
+    assert hass.states.get(THERMOSTAT).attributes["is_off"] is False
+    await entity.gw_event("on_entry", preset="off")
+    await hass.async_block_till_done()
+    assert hass.states.get(THERMOSTAT).state == "off" and hass.states.get(TRV).state == "off"
 
 
 async def test_house_sync(hass: HomeAssistant, calls) -> None:
