@@ -298,3 +298,48 @@ async def test_sync_turns_the_heating_on_at_the_window_value(
     await hass.async_block_till_done()
     state = hass.states.get(TRV)
     assert (state.state, state.attributes["temperature"]) == ("heat", 18)  # in the middle of the night: rest
+
+
+async def test_preheat_from_a_heating_room_at_rest(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """Live 2026-12-04: the room was heating at 18° (global) when the window opened."""
+    await setup_all(hass)
+    thermostat = hass.data["climate"].get_entity(THERMOSTAT)
+    await hass.services.async_call("climate", "set_temperature", {
+        "entity_id": THERMOSTAT, "hvac_mode": "heat", "temperature": 18}, blocking=True)
+    await hass.async_block_till_done()
+    thermostat._gw_current_temp = 17
+    await add_entry(hass, "Bebek", bedroom(heat_preset="warm", preheat=True, preheat_rate=6),
+                    timedelta(hours=2), timedelta(hours=10))
+    await tick(hass, freezer, timedelta(hours=1, minutes=1))
+    assert thermostat.extra_state_attributes["preheat"]["active"] is True
+    assert hass.states.get(THERMOSTAT).attributes["temperature"] == 23
+    assert hass.states.get(TRV).attributes["temperature"] == 23
+
+
+@pytest.mark.parametrize("away", ["unavailable", "unknown"])
+async def test_preheat_window_opened_while_the_device_was_away(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory, away: str
+) -> None:
+    """Live 2026-12-04 after a restart: the window opened while the device was not there
+    yet; it is applied when the device comes back."""
+    from .test_program import trv  # noqa: PLC0415
+
+    await setup_all(hass)
+    thermostat = hass.data["climate"].get_entity(THERMOSTAT)
+    trv(hass, "heat", 18)
+    await hass.async_block_till_done()
+    thermostat._gw_current_temp = 17
+    await add_entry(hass, "Bebek", bedroom(heat_preset="warm", preheat=True, preheat_rate=6),
+                    timedelta(hours=2), timedelta(hours=10))
+    hass.states.async_set(TRV, away, {})
+    await hass.async_block_till_done()
+    if away == "unknown":  # a restart: the wrapper has no state of the device yet
+        thermostat._gw_hvac_mode = None
+    await tick(hass, freezer, timedelta(hours=1, minutes=1))
+    trv(hass, "heat", 18)
+    await hass.async_block_till_done()
+    await tick(hass, freezer, timedelta(minutes=6))
+    assert thermostat.extra_state_attributes["preheat"]["active"] is True
+    assert hass.states.get(TRV).attributes["temperature"] == 23
