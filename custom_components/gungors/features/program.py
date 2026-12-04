@@ -517,11 +517,12 @@ class Program(Feature):
         await self.gw_request(Request(data, tags={TAG} if engine else set(), preset=preset))
         return True
 
-    async def gw_sync(self, layer: str) -> bool:
-        """The sync mixin: run `on_sync` of the program `layer` now, overriding what the user
-        did (a light that is off is turned on for it). False when this device is not at that
-        program (another one is on top) or it defines nothing for this domain."""
-        if not self._prog_ready or self._prog_class_top != layer:
+    async def gw_sync(self, layer: str | None = None) -> bool:
+        """The sync mixin: run `on_sync` of the program `layer` (None: whatever layer is on
+        top, the whole-house sync) now, overriding what the user did (a light that is off is
+        turned on for it). False when this device is not at that program (another one is on
+        top) or it defines nothing for this domain."""
+        if not self._prog_ready or (layer is not None and self._prog_class_top != layer):
             return False
         preset = self.gw_event_choice("on_sync")
         if preset is None or preset not in self.gw_presets():
@@ -734,6 +735,52 @@ class Program(Feature):
             return self._prog_presets
         return self._prog_translate(clamp)
 
+    def _prog_off_temperature(self) -> float | None:
+        """The temperature of climate `off` when it is an alias that heats (frost), else None."""
+        if self._prog_domain != "climate":
+            return None
+        try:
+            values = self.gw_presets().get("off") or {}
+        except Exception:  # noqa: BLE001  (classes not ready)
+            return None
+        if values.get("hvac_mode") != "heat" or values.get("temperature") is None:
+            return None
+        return float(values["temperature"])
+
+    def gw_at_off(self) -> bool:
+        """The device is at its `off` preset, also when `off` is an alias (climate off =
+        frost: heating at the frost temperature). The UI shows it as off (`is_off`)."""
+        domain = self._prog_domain
+        if domain == "light":
+            return not self.is_on
+        if domain == "climate":
+            if self.hvac_mode == HVACMode.OFF:
+                return True
+            frost = self._prog_off_temperature()
+            return (frost is not None and self.target_temperature is not None
+                    and abs(float(self.target_temperature) - frost) < 0.05)
+        if domain == "cover":
+            position = self.current_cover_position
+            return position is not None and position <= 0
+        return False
+
+    def _prog_on_temperature(self) -> float | None:
+        """Climate `on`: the remembered temperature; never the frost one of an `off` alias
+        (then the layer's own heating preset: on_sync, else on_entry)."""
+        frost = self._prog_off_temperature()
+        for value in (self._prog_memory.get("temperature"), self.target_temperature):
+            if value is not None and (frost is None or abs(float(value) - frost) >= 0.05):
+                return float(value)
+        if frost is None:
+            return None
+        presets = self.gw_presets()
+        for event in ("on_sync", "on_entry"):
+            name = self.gw_event_choice(event)
+            temperature = (presets.get(name) or {}).get("temperature") if name not in (None, "on", "off") else None
+            if temperature is not None and abs(float(temperature) - frost) >= 0.05:
+                return float(temperature)
+        return None
+
     def gw_preset_data(self, name: str, clamp: bool = True) -> dict[str, Any]:
         """The request that applies a preset now (a pushbutton, a rerun)."""
         presets = self.gw_presets(clamp)
@@ -762,7 +809,7 @@ class Program(Feature):
             if values.get("hvac_mode") == "heat":
                 temperature = values.get("temperature")
                 if temperature is None:  # `on`: the remembered temperature
-                    temperature = self._prog_memory.get("temperature") or self.target_temperature
+                    temperature = self._prog_on_temperature()
                 data: dict[str, Any] = {"hvac_mode": HVACMode.HEAT}
                 if temperature is not None:
                     data["temperature"] = float(temperature)
@@ -1194,7 +1241,7 @@ class Program(Feature):
         if self._prog_domain == "light" and self.is_on:
             return self._prog_light_state()
         if (self._prog_domain == "climate" and self.hvac_mode == HVACMode.HEAT
-                and self.target_temperature is not None):
+                and self.target_temperature is not None and not self.gw_at_off()):
             return {"temperature": float(self.target_temperature)}
         return {}
 
@@ -1653,6 +1700,7 @@ class Program(Feature):
         attrs["preset"] = self._prog_selected
         attrs["layer"] = self._prog_top
         attrs["presets"] = presets_shown(self._prog_domain, self._prog_presets)
+        attrs["is_off"] = self.gw_at_off()
         if self._prog_suspended is not None:
             attrs["program_suspended"] = self._prog_suspended["until"].isoformat()
         if self._prog_preheat_conf() is not None:

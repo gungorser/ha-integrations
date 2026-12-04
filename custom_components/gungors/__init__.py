@@ -52,6 +52,12 @@ PLATFORMS = [
     Platform.LIGHT,
 ]
 
+# The config entry's own entities: the Budget Thuis sensors and the whole-house sync button.
+ENTRY_PLATFORMS = [Platform.BUTTON, Platform.SENSOR]
+
+# The config entry's own entities: the Budget Thuis sensors and the whole-house sync button.
+ENTRY_PLATFORMS = [Platform.BUTTON, Platform.SENSOR]
+
 CONFIG_SCHEMA = vol.Schema(
     {
         vol.Optional(DOMAIN): vol.Schema(
@@ -141,6 +147,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             handle,
             vol.Schema({vol.Required(ATTR_ENTITY_ID): cv.entity_ids, **schema}),
         )
+
+    async def sync_house(_call: ServiceCall) -> None:
+        from .program import async_get_manager  # noqa: PLC0415
+
+        await async_get_manager(hass).async_sync_all()
+
+    hass.services.async_register(DOMAIN, "sync", sync_house)
+
     return True
 
 
@@ -184,7 +198,7 @@ def _warn_yaml(hass: HomeAssistant, yaml_conf: dict[str, Any]) -> None:
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Presets and Immich from the entry's options (Configure)."""
     await _async_apply_entry(hass, entry)
-    await hass.config_entries.async_forward_entry_setups(entry, [Platform.SENSOR])
+    await hass.config_entries.async_forward_entry_setups(entry, ENTRY_PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_entry_updated))
     return True
 
@@ -219,7 +233,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await async_get_defaults(hass).async_set(None)
     await _async_setup_immich(hass, None)
     await _async_setup_budget_thuis(hass, None)
-    return await hass.config_entries.async_unload_platforms(entry, [Platform.SENSOR])
+    return await hass.config_entries.async_unload_platforms(entry, ENTRY_PLATFORMS)
 
 
 async def _async_setup_budget_thuis(hass: HomeAssistant, conf: dict[str, Any] | None) -> None:

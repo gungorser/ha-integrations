@@ -92,6 +92,7 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 DATA_MANAGER = "program"
+CAMERA_ON_OFF = 1  # CameraEntityFeature.ON_OFF (importing camera needs turbojpeg)
 STORAGE_KEY = f"{DOMAIN}.program"
 STORAGE_VERSION = 1
 # Entry format: 2 = rules carry the set/let flag; 3 = Home Assistant's attribute names;
@@ -822,6 +823,50 @@ class ProgramManager:
             if entity is not None and await entity.gw_sync(layer):
                 done += 1
         _LOGGER.info("sync '%s': %d devices", instance.summary, done)
+
+    async def async_sync_all(self) -> int:
+        """The whole-house sync (the integration's sync button, `gungors.sync`): every device
+        runs `on_sync` of the layer on its top (a program, else the fixed classes)."""
+        done = 0
+        for entity in list(self.entities.values()):
+            if await entity.gw_sync():
+                done += 1
+        done += await self._async_sync_cameras()
+        _LOGGER.info("sync house: %d devices", done)
+        return done
+
+    async def _async_sync_cameras(self) -> int:
+        """`camera: 'on'|'off'` in the fixed classes' on_sync: every camera to that state, also
+        one switched off by hand. A camera without on/off (Eufy) is switched by the
+        `..._camera_enabled` switch of its device."""
+        from .defaults import async_get_defaults  # noqa: PLC0415
+
+        defaults = async_get_defaults(self.hass)
+        fixed = defaults.fixed() if defaults.ready else []
+        wanted = fixed[-1].event("on_sync", "camera") if fixed else None
+        if wanted not in ("on", "off"):
+            return 0
+        registry = er.async_get(self.hass)
+        done = 0
+        for state in self.hass.states.async_all("camera"):
+            entity_id = state.entity_id
+            if int(state.attributes.get("supported_features") or 0) & CAMERA_ON_OFF:
+                await self.hass.services.async_call(
+                    "camera", f"turn_{wanted}", {"entity_id": entity_id}, blocking=True)
+                done += 1
+                continue
+            entry = registry.async_get(entity_id)
+            if entry is None or entry.device_id is None:
+                continue
+            for switch in er.async_entries_for_device(registry, entry.device_id):
+                if (switch.domain == "switch" and switch.entity_id.endswith("_camera_enabled")
+                        and not switch.disabled):
+                    current = self.hass.states.get(switch.entity_id)
+                    if current is None or current.state != wanted:
+                        await self.hass.services.async_call(
+                            "switch", f"turn_{wanted}", {"entity_id": switch.entity_id}, blocking=True)
+                    done += 1
+        return done
 
     async def async_resume(self, uid: str) -> None:
         """Apply the paused running occurrence of entry `uid` again."""

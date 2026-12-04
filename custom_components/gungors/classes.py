@@ -67,6 +67,9 @@ from .rules import _color, is_template
 _LOGGER = logging.getLogger(__name__)
 
 DOMAINS = ("light", "climate", "cover")
+# Domains that only an event names, with only the built-in on/off (no presets, limits or
+# fields): `camera: 'on'` in on_sync turns the house's cameras on (program.py).
+EVENT_DOMAINS = ("camera",)
 UI = ("fixed", "program")
 BUILTIN_PRESETS = ("on", "off")
 EVENTS = (
@@ -363,8 +366,10 @@ def _class(name: str, data: Any) -> Klass:
             raise vol.Invalid(f"class {name}: {event}: a mapping of domain: preset (or null)")
         for key in value:
             extra = ("hours",) if event in TIMED_EVENTS else ("hours", "rate") if event == PREHEAT_EVENT else ()
-            if key not in DOMAINS and key not in extra:
+            if key not in DOMAINS and key not in EVENT_DOMAINS and key not in extra:
                 raise vol.Invalid(f"class {name}: {event}: unknown key '{key}'")
+            if key in EVENT_DOMAINS and value[key] not in (None, True, False, "on", "off"):
+                raise vol.Invalid(f"class {name}: {event}: {key} is 'on' or 'off'")
         if event in TIMED_EVENTS and "hours" not in value:
             raise vol.Invalid(f"class {name}: {event}: needs hours")
         if event == PREHEAT_EVENT and "rate" not in value:
@@ -559,7 +564,7 @@ class Resolver:
                         merged.pop(domain, None)
                     else:
                         merged[domain] = item
-                if not any(k in DOMAINS for k in merged) and not (event == PREHEAT_EVENT and "rate" in merged):
+                if not any(k in DOMAINS or k in EVENT_DOMAINS for k in merged) and not (event == PREHEAT_EVENT and "rate" in merged):
                     events.pop(event, None)
         for event, domains in events.items():
             for domain, item in list(domains.items()):
