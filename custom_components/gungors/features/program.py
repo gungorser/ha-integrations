@@ -1033,9 +1033,11 @@ class Program(Feature):
             preset = spec.get("climate") or resolved.event("on_entry", "climate")
             preset = preset[0] if isinstance(preset, list) and preset else preset
             # a program that has not started: the first window (deepsleep: the edge preset)
-            values = manager.values(
-                resolved, "climate", str(preset), {**NO_PROGRAM, "elapsed_hours": 0.0}
-            ) if preset else None
+            context = {**NO_PROGRAM, "elapsed_hours": 0.0}
+            # an alias (`on`) means the program's preset: the layer on top during the window
+            # (global) gives it its own value
+            preset = manager.name(resolved, "climate", str(preset), context) if preset else None
+            values = manager.values(resolved, "climate", preset, context) if preset else None
             target = (values or {}).get("temperature")
             if target is not None and spec.get("rate"):
                 chosen = (program, spec, str(preset), float(target))
@@ -1069,7 +1071,7 @@ class Program(Feature):
                                      self.entity_id, program["summary"], target, program["start"])
                         self.hass.async_create_task(self._prog_cp_apply(preset))
                     else:
-                        _LOGGER.debug("%s: preheat preset %s is not known here", self.entity_id, preset)
+                        _LOGGER.warning("%s: preheat preset %s is not known here", self.entity_id, preset)
         if self._prog_cp_open is not None and self._prog_cp_open["key"] != key:
             closed, self._prog_cp_open = self._prog_cp_open, None
             started = dt_util.parse_datetime(closed["at"])

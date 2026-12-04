@@ -220,6 +220,34 @@ class DefaultsManager:
                         values[key] = resolved.fields[key]
         return values
 
+    def name(
+        self, resolved: Resolved, domain: str, preset: str, program: dict[str, Any] | None = None,
+    ) -> str | None:
+        """The preset an alias stands for in this class (`on` -> `warm`), following aliases
+        and templates; a preset or a combination is itself. None when it can't be worked out.
+        Another layer may give the same alias another meaning, so a name chosen in one class
+        and applied while another is on top must be resolved first."""
+        name = str(preset).strip()
+        for _ in range(MAX_HOPS):
+            if "+" in name:
+                return name
+            alias = resolved.aliases.get(domain, {}).get(name)
+            if alias is None:
+                return name
+            if is_template(alias):
+                try:
+                    alias = str(self.resolver.render(
+                        alias, {"fields": resolved.fields, "program": program or NO_PROGRAM}
+                    )).strip()
+                except (TemplateError, TypeError, ValueError) as err:
+                    _LOGGER.warning("%s preset %s can't be worked out: %s", domain, name, err)
+                    return None
+            if alias == name:
+                return name
+            name = alias
+        _LOGGER.warning("%s preset %s: its aliases loop", domain, preset)
+        return None
+
     def values(
         self, resolved: Resolved, domain: str, preset: str,
         program: dict[str, Any] | None = None, _hops: int = 0,

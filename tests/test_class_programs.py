@@ -220,6 +220,30 @@ async def test_preheat_mixin(hass: HomeAssistant, calls, freezer: FrozenDateTime
     await add_entry(hass, "Misafir", bedroom(heat="warm"), timedelta(hours=5), timedelta(hours=9))
 
 
+async def test_preheat_applies_the_programs_own_on(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """The preheat preset is the alias `on`: it is worked out in the program's class
+    (warm, 23°), not in the layer below that is on top while the window is open (global:
+    cozy, 21°)."""
+    await setup_all(hass)
+    thermostat = hass.data["climate"].get_entity(THERMOSTAT)
+    thermostat._gw_current_temp = 17
+    await add_entry(hass, "Salon", bedroom(heat_preset="warm", preheat=True, preheat_rate=6),
+                    timedelta(hours=2), timedelta(hours=10))
+    plan = thermostat.extra_state_attributes["preheat"]
+    assert plan["target"] == 23 and plan["active"] is False  # (23 - 17) / 6 = 1 h before the start
+    await tick(hass, freezer, timedelta(hours=1, minutes=1))
+    assert thermostat.extra_state_attributes["preheat"]["active"] is True
+    state = hass.states.get(TRV)
+    assert (state.state, state.attributes["temperature"]) == ("heat", 23)
+    # a later refresh in the window (a temperature report) keeps the program's value
+    thermostat._gw_current_temp = 18
+    thermostat.gw_temperature_changed()
+    await tick(hass, freezer, timedelta(minutes=10))
+    assert hass.states.get(TRV).attributes["temperature"] == 23
+
+
 def test_legacy_field_names_and_short_selectors() -> None:
     from custom_components.gungors.classes import parse_config  # noqa: PLC0415
 
