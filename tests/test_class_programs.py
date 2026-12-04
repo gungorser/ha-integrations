@@ -371,3 +371,34 @@ async def test_sync_in_the_preheat_window_applies_the_programs_heating(
     await hass.async_block_till_done()
     assert hass.states.get(TRV).attributes["temperature"] == 23
     assert thermostat.extra_state_attributes["preheat"]["active"] is True
+
+
+async def test_sync_in_the_preheat_window_leaves_the_programs_light_and_cover(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """Preheat is the program's part for heating only: a program's own sync in the window
+    does not run its light (night lamp) or cover events, and the heating gets the window's value."""
+    from custom_components.gungors.program import async_get_manager  # noqa: PLC0415
+
+    await setup_all(hass)
+    lamp(hass, False)
+    await hass.async_block_till_done()
+    thermostat = hass.data["climate"].get_entity(THERMOSTAT)
+    thermostat._gw_current_temp = 17
+    await add_entry(hass, "Bebek", bedroom(heat_preset="warm", preheat=True, preheat_rate=6, nightlight=True),
+                    timedelta(hours=2), timedelta(hours=10))
+    await tick(hass, freezer, timedelta(hours=1, minutes=1))
+    assert thermostat.extra_state_attributes["preheat"]["active"] is True
+    assert hass.states.get(LIGHT).attributes["layer"] == "fixed:global"
+    before = (len(calls.of("light", "turn_on", LAMP)), len(calls.of("cover", "set_cover_position", BLIND)))
+    manager = async_get_manager(hass)
+    from custom_components.gungors.program import instance_key  # noqa: PLC0415
+
+    layer = f"program:{instance_key('Bebek')}"  # as async_sync names the program's layer
+    for entity_id in (LIGHT, COVER):
+        assert await hass.data[DOMAIN][ENTITIES][entity_id].gw_sync(layer) is False
+    assert await hass.data[DOMAIN][ENTITIES][THERMOSTAT].gw_sync(layer) is True
+    await hass.async_block_till_done()
+    assert hass.states.get(LIGHT).state == "off"
+    assert (len(calls.of("light", "turn_on", LAMP)), len(calls.of("cover", "set_cover_position", BLIND))) == before
+    assert hass.states.get(TRV).attributes["temperature"] == 23
