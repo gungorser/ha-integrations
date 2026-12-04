@@ -109,7 +109,7 @@ SUN_MARGIN = datetime.timedelta(days=1)
 # A timeless program runs this long unless a duration is given.
 DEFAULT_RUN = datetime.timedelta(hours=24)
 # Thermostats hear of programs this far ahead, to preheat for them (features/program.py).
-PREHEAT_HORIZON = datetime.timedelta(hours=3)
+PREHEAT_HORIZON = datetime.timedelta(hours=36)  # plans for the card; a window opens at most `max`/`hours` (3 h) ahead
 
 @dataclass(frozen=True)
 class Instance:
@@ -279,6 +279,8 @@ class ProgramManager:
         self.timeless: dict[str, dict[str, str]] = {}
         # What each thermostat preheats for: entity id -> its gw_preheat_info().
         self.preheat: dict[str, dict[str, Any]] = {}
+        # Preheats that opened: occurrence key -> when (the card draws them after the start too).
+        self.preheated: dict[str, str] = {}
 
     # --- setup ---------------------------------------------------------------
 
@@ -295,6 +297,7 @@ class ProgramManager:
                 self.pinned = set(data.get("pinned", []))
                 self.timeless = dict(data.get("timeless", {}))
                 self.no_resume = {k: list(v) for k, v in data.get("no_resume", {}).items()}
+                self.preheated = dict(data.get("preheated", {}))
             self._loaded = True
             if data and data.get("format", 1) < FORMAT:
                 old = data.get("format", 1)
@@ -421,6 +424,7 @@ class ProgramManager:
             "pinned": sorted(self.pinned),
             "timeless": self.timeless,
             "no_resume": dict(sorted(self.no_resume.items())),
+            "preheated": dict(sorted(self.preheated.items())),
             "format": FORMAT,
         }
         await self._store.async_save(data)
@@ -778,18 +782,39 @@ class ProgramManager:
     def preheat_changed(self, entity_id: str, info: dict[str, Any] | None) -> None:
         """A thermostat's preheat plan changed; a window opening or closing is told."""
         before = self.preheating()
+        shown = self._preheat_shown()
         if info is None:
             self.preheat.pop(entity_id, None)
         else:
             self.preheat[entity_id] = info
-        if self.preheating() != before:
+            if info.get("active") and (info["key"] not in self.preheated
+                                       or info["start"] < self.preheated[info["key"]]):
+                self.preheated[info["key"]] = info["start"]
+                horizon = (dt_util.now() - datetime.timedelta(days=2)).isoformat()
+                self.preheated = {k: v for k, v in self.preheated.items()
+                                  if k.split("|", 1)[1] >= horizon}
+                self.hass.async_create_task(self._async_save())
+        if self.preheating() != before or self._preheat_shown() != shown:
             self._changed()
+
+    def _preheat_shown(self) -> dict[str, tuple[str, str, bool]]:
+        """What the program card draws of the plans: key -> (start to 10 minutes, active)."""
+        shown: dict[str, tuple[str, str, bool]] = {}
+        for info in self.preheat.values():
+            start = dt_util.parse_datetime(info["start"])
+            rounded = start.replace(minute=start.minute // 10 * 10, second=0, microsecond=0).isoformat() if start else ""
+            old = shown.get(info["key"])
+            candidate = (info["key"], rounded, bool(info.get("active")))
+            if old is None or candidate[1] < old[1]:
+                shown[info["key"]] = candidate
+        return shown
 
     def _preheat_of(self, key: str) -> dict[str, Any] | None:
         """The earliest preheat (planned or started) for an occurrence, of any thermostat."""
         infos = [i for i in self.preheat.values() if i.get("key") == key]
         if not infos:
-            return None
+            done = self.preheated.get(key)  # opened before: the occurrence runs or ran with it
+            return {"start": done, "active": True} if done else None
         return {
             "start": min(i["start"] for i in infos),
             "active": any(i.get("active") for i in infos),
