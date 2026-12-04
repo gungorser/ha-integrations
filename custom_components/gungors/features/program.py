@@ -319,6 +319,7 @@ class Program(Feature):
     _prog_cp_plan: dict[str, Any] | None = None
     _prog_cp_open: dict[str, Any] | None = None
     _prog_cp_unsub: Any = None
+    _prog_cp_pending: str | None = None  # a window preset the device was not there for yet
     _prog_preheat_last: dict[str, Any] | None = None
     _prog_follow: dict[str, Any] | None = None
     _prog_plan: dict[str, Any] | None = None
@@ -1074,6 +1075,7 @@ class Program(Feature):
                         _LOGGER.warning("%s: preheat preset %s is not known here", self.entity_id, preset)
         if self._prog_cp_open is not None and self._prog_cp_open["key"] != key:
             closed, self._prog_cp_open = self._prog_cp_open, None
+            self._prog_cp_pending = None
             started = dt_util.parse_datetime(closed["at"])
             if started is not None and now < started:  # paused or deleted: the heating returns
                 self._prog_selected = closed["before"]
@@ -1109,7 +1111,26 @@ class Program(Feature):
         data = self.gw_preset_data(preset)
         if data:
             self._prog_selected = preset
+            if not self.available or self.hvac_mode is None:
+                # Not there yet (a restart): its first state would overwrite the window's
+                # preset, so it is applied once the device has told its state.
+                _LOGGER.debug("%s: preheat preset %s waits for the device", self.entity_id, preset)
+                self._prog_cp_pending = preset
+                return
+            self._prog_cp_pending = None
             await self.gw_request(Request(data, tags={TAG}, preset=preset))
+
+    @callback
+    def _prog_cp_retry(self) -> None:
+        """The device is there now: the window's preset it missed is applied."""
+        preset = self._prog_cp_pending
+        if preset is None or not self.available or self.hvac_mode is None:
+            return
+        self._prog_cp_pending = None
+        if self._prog_cp_open is not None and self._prog_cp_open["preset"] == preset:
+            _LOGGER.info("%s: preheat preset %s applied now that the device is there",
+                         self.entity_id, preset)
+            self.hass.async_create_task(self._prog_cp_apply(preset))
 
     # --- chain ---------------------------------------------------------------
 
@@ -1291,6 +1312,8 @@ class Program(Feature):
             self._prog_memory = now
         if self._prog_rules():
             self.hass.async_create_task(self._prog_enforce())
+        if self._prog_cp_pending is not None:
+            self._prog_cp_retry()
 
     async def _prog_enforce(self, force: bool = False) -> None:
         if not self._prog_rules() or not self.available:
