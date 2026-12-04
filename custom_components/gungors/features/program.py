@@ -888,8 +888,17 @@ class Program(Feature):
             elif current in (None, "off"):
                 self._prog_selected = "on"
         elif domain == "climate" and "hvac_mode" in data:
+            frost = self._prog_off_temperature()
+            temperature = data.get("temperature", self.target_temperature)
+            at_frost = (data["hvac_mode"] == HVACMode.HEAT and frost is not None
+                        and temperature is not None and abs(float(temperature) - frost) < 0.05)
             if data["hvac_mode"] == HVACMode.OFF:
                 self._prog_selected = "off"
+            elif at_frost:
+                # heating at the frost temperature is the `off` alias (a device telling its
+                # state after a restart), not a turn-on
+                if current in (None, "off"):
+                    self._prog_selected = "off"
             elif current in (None, "off"):
                 self._prog_selected = "on"
         elif domain == "cover" and (data.get("position") is not None or data.get("stop")):
