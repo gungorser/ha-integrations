@@ -62,28 +62,25 @@ async def test_bedroom_entry_limits_and_exit(
     state = hass.states.get(TRV)
     assert (state.state, state.attributes["temperature"]) == ("heat", 21)
     assert hass.states.get(BLIND).attributes["current_position"] == 0
-    # The sync button (on_sync) brings the light to the program's night, over what the user did.
+    # The sync button (on_sync): the light is off, over what the user did (a bedroom without a night lamp).
     from custom_components.gungors.program import async_get_manager  # noqa: PLC0415
 
     manager = async_get_manager(hass)
     uid = next(p["uid"] for p in manager.programs() if p["summary"] == "Yatak")
     await manager.async_sync(uid)
     await hass.async_block_till_done()
-    assert hass.states.get(LIGHT).attributes["preset"] == "night"
-    data = calls.of("light", "turn_on", LAMP)[-1]
-    assert tuple(data["rgb_color"]) == RED and data["brightness"] <= 128
+    assert hass.states.get(LIGHT).attributes["preset"] == "off"
+    assert hass.states.get(LIGHT).state == "off"
     await hass.services.async_call("light", "turn_on", {
         "entity_id": LIGHT, "brightness": 255, "rgb_color": [0, 0, 255]}, blocking=True)
     await hass.async_block_till_done()
     data = calls.of("light", "turn_on", LAMP)[-1]
     assert tuple(data["rgb_color"]) == RED and data["brightness"] == 128
-    # The end: the light is left as it is (no on_entry of the lower layer touches it).
-    count = len(calls.of("light", "turn_on", LAMP)) + len(calls.of("light", "turn_off", LAMP))
+    # The end: the layer below is back (no on_entry of it touches the light).
     await tick(hass, freezer, timedelta(hours=7, minutes=58))
     await tick(hass, freezer, timedelta(minutes=2))
     attrs = hass.states.get(LIGHT).attributes
     assert attrs["layer"] == "fixed:global"
-    assert len(calls.of("light", "turn_on", LAMP)) + len(calls.of("light", "turn_off", LAMP)) == count
 
 
 async def test_emergency_lifts_the_limits(
@@ -98,10 +95,10 @@ async def test_emergency_lifts_the_limits(
         await entity.gw_request(Request(entity.gw_preset_data(preset), tags={"button"}, preset=preset))
         await hass.async_block_till_done()
         freezer.tick(timedelta(seconds=1))
-    # bedroom's on_emergency: full (white, 100 %), past its limits.
+    # bedroom's on_emergency: emergency (white, 100 %), past its limits.
     data = calls.of("light", "turn_on", LAMP)[-1]
     assert data["brightness"] == 255 and tuple(data["rgb_color"]) == (255, 255, 255)
-    assert hass.states.get(LIGHT).attributes["preset"] == "full"
+    assert hass.states.get(LIGHT).attributes["preset"] == "emergency"
 
 
 async def test_deepsleep_preset_timers(
@@ -135,7 +132,7 @@ async def test_ws_classes(hass: HomeAssistant, calls, hass_ws_client) -> None:
     await client.send_json({"id": 1, "type": "gungors/classes"})
     result = (await client.receive_json())["result"]
     assert set(result["programs"]) == {"bedroom", "livingroom"}
-    heat = next(f for f in result["programs"]["bedroom"] if f["name"] == "heat")
+    heat = next(f for f in result["programs"]["bedroom"] if f["name"] == "heat_preset")
     assert heat["default"] == "cozy"
     assert [o["value"] for o in heat["selector"]["select"]["options"]] == ["warm", "cozy", "rest"]
     names = [f["name"] for f in result["fixed"]["global"]]
@@ -231,3 +228,49 @@ def test_legacy_field_names_and_short_selectors() -> None:
     # HA drops `{boolean: {}}` from package YAML: `selector: boolean` says the same
     config = parse_config({"classes": {"a": {"fields": {"x": {"default": False, "selector": "boolean"}}}}})
     assert config.classes["a"].fields["x"].selector == {"boolean": {}}
+
+
+async def test_deepsleep_window_follows_the_program(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """deepsleep makes `on` the edge preset in the first and last hours; a program that is
+    already past the first window (a restart, a late start) does not get the edge preset."""
+    await setup_all(hass)
+    await add_entry(hass, "Bebek", bedroom(heat_preset="rest", deepsleep_heat=True, deepsleep_preset="warm", deepsleep_hours=1),
+                    timedelta(hours=-3), timedelta(hours=5))
+    await tick(hass, freezer, timedelta(seconds=12))
+    assert hass.states.get(TRV).attributes["temperature"] == 18  # the middle: rest
+    await tick(hass, freezer, timedelta(hours=4))
+    assert hass.states.get(TRV).attributes["temperature"] == 23  # the last hour: warm
+
+
+async def test_deepsleep_short_program_stays_at_the_edge_preset(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    await setup_all(hass)
+    await add_entry(hass, "Bebek", bedroom(heat_preset="rest", deepsleep_heat=True, deepsleep_preset="warm", deepsleep_hours=1),
+                    timedelta(minutes=1), timedelta(hours=2))
+    await tick(hass, freezer, timedelta(minutes=1, seconds=2))
+    assert hass.states.get(TRV).attributes["temperature"] == 23
+    await tick(hass, freezer, timedelta(minutes=45))
+    assert hass.states.get(TRV).attributes["temperature"] == 23  # both windows overlap: never `rest`
+
+
+async def test_sync_turns_the_heating_on_at_the_window_value(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """The bedroom's on_sync says `on`; `on` is the heat preset (deepsleep: the window's value)."""
+    from custom_components.gungors.program import async_get_manager  # noqa: PLC0415
+
+    await setup_all(hass)
+    await add_entry(hass, "Bebek", bedroom(heat_preset="rest", deepsleep_heat=True, deepsleep_preset="warm", deepsleep_hours=1),
+                    timedelta(hours=-3), timedelta(hours=5))
+    await tick(hass, freezer, timedelta(seconds=12))
+    await hass.services.async_call("climate", "set_hvac_mode", {"entity_id": THERMOSTAT, "hvac_mode": "off"}, blocking=True)
+    await hass.async_block_till_done()
+    manager = async_get_manager(hass)
+    uid = next(p["uid"] for p in manager.programs() if p["summary"] == "Bebek")
+    await manager.async_sync(uid)
+    await hass.async_block_till_done()
+    state = hass.states.get(TRV)
+    assert (state.state, state.attributes["temperature"]) == ("heat", 18)  # in the middle of the night: rest

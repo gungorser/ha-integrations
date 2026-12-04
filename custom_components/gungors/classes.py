@@ -33,10 +33,19 @@ Rules:
   any other base before it. Each class appears once (the first place wins).
 - Fields: `default: inherit` takes the value of the same field in a base; a
   plain value in a subclass fixes the field (it is not asked). Templates see
-  `fields` (all field values, house-wide ones too).
-- Presets (`defaults`) are never overridden: a later class giving the same
-  preset name is ignored, with a warning. `on` and `off` are built in for every
-  domain and never defined.
+  `fields` (all field values, house-wide ones too). A default may be a template: it sees
+  `global` (the global class's field values) and `fields` (the ones before it), so a program
+  class's field starts at the house value (`default: "{{ global.heat_preset }}"`).
+- A preset name in an event may combine presets: `full+color` (left to right; the right one
+  wins on one axis). Aliases are worked out when used, so a template may read `program`
+  (`elapsed_hours`, `remaining_hours` of the program on top).
+- `defaults` has two parts per domain, `constants` and `variables`. A name is a preset (a
+  mapping of attributes) or an alias (a preset name, or a template that gives one:
+  `'on': "{{ fields.heat_preset }}"`). A constant is never overridden: a later class giving
+  the same constant name is ignored, with a warning. A variable is overridden by the most
+  derived class (a mixin counts as more derived than the class it refines). When a constant
+  and a variable of one domain have the same name, the variable wins. `on` and `off` are
+  built in for every domain; a class may only give them as aliases.
 - Limits: per axis, the most derived class wins; `min`/`max` and colour lists
   may name presets (`max: dim`).
 - Events: merged per domain, the most derived class wins; `null` disables an
@@ -83,6 +92,17 @@ PREHEAT_EVENT = "on_preheat"
 # Events the user's gestures raise (the button feature); the others come from the engine.
 GESTURES = ("on_single", "on_double", "on_hold", "on_emergency")
 INHERIT = "inherit"
+# Fields renamed in 3.10: values the user saved under the old name still count.
+RENAMES = {"heat_preset": "heat", "color_preset": "light"}
+_MISSING = object()
+
+
+class _House(dict):
+    """The global class's field values as `global` in a default template; before the chain
+    reaches global (a class seen alone) every name is empty, which gives `inherit`."""
+
+    def __missing__(self, key: str) -> str:
+        return ""
 CLASS_KEYS = {"ui", "mixin", "base", "fields", "defaults", "limits", "events"}
 
 # Home Assistant attribute names -> (internal axis, converter to the internal value).
@@ -160,10 +180,10 @@ class Klass:
     mixin: tuple[str, ...] | None = None  # the classes it refines (the program classes that offer it)
     base: Any = None  # str, list or template text
     fields: dict[str, Field] = field(default_factory=dict)
-    defaults: dict[str, dict[str, dict[str, Any]]] = field(default_factory=dict)  # domain > preset > HA key > value
+    constants: dict[str, dict[str, Any]] = field(default_factory=dict)  # domain > name > attrs | alias
+    variables: dict[str, dict[str, Any]] = field(default_factory=dict)  # domain > name > attrs | alias
     limits: dict[str, dict[str, Any]] = field(default_factory=dict)  # domain > HA key > limit
     events: dict[str, Any] = field(default_factory=dict)  # event > None | {domain: value | None, hours}
-    aliases: dict[str, dict[str, str]] = field(default_factory=dict)  # domain > built-in name > preset
 
 
 @dataclass
@@ -220,10 +240,13 @@ class Resolved:
     limits: dict[str, dict[str, Limit]]  # domain > axis > limit
     events: dict[str, dict[str, Any]]  # event > domain > value (+ "hours")
     warnings: list[str] = field(default_factory=list)
-    aliases: dict[str, dict[str, str]] = field(default_factory=dict)  # domain > built-in name > preset
+    aliases: dict[str, dict[str, str]] = field(default_factory=dict)  # domain > name > preset name | template
+    combos: dict[str, list[str]] = field(default_factory=dict)  # domain > `a+b` names the events use
 
     def preset_names(self, domain: str) -> list[str]:
-        return [*BUILTIN_PRESETS, *self.presets.get(domain, {})]
+        names = [*BUILTIN_PRESETS, *self.presets.get(domain, {}), *self.aliases.get(domain, {}),
+                 *self.combos.get(domain, [])]
+        return list(dict.fromkeys(names))
 
     def event(self, name: str, domain: str) -> Any:
         """The event's value for a domain, None when not defined."""
@@ -292,6 +315,44 @@ def _fields(owner: str, data: Any) -> dict[str, Field]:
     return result
 
 
+def _table(name: str, data: Any) -> dict[str, dict[str, Any]]:
+    """`domain: {name: attributes | alias}` of constants or variables."""
+    result: dict[str, dict[str, Any]] = {}
+    for domain, presets in (data or {}).items():
+        if domain not in DOMAINS:
+            raise vol.Invalid(f"class {name}: defaults: unknown domain '{domain}'")
+        if not isinstance(presets, dict):
+            raise vol.Invalid(f"class {name}: defaults {domain}: a mapping of preset: values")
+        for preset, values in presets.items():
+            preset = _name(preset)
+            if "+" in preset:
+                raise vol.Invalid(f"class {name}: {domain} {preset}: a name has no +")
+            if isinstance(values, str):
+                # an alias: a preset name, or a template that gives one (worked out when used);
+                # `off: frost` is what the built-in name means for this domain
+                result.setdefault(domain, {})[preset] = values
+                continue
+            if preset in BUILTIN_PRESETS:
+                raise vol.Invalid(
+                    f"class {name}: {domain} {preset} is built in, not defined (it can be"
+                    f" an alias of a preset: `{preset}: <preset>`)"
+                )
+            if not isinstance(values, dict) or not values:
+                raise vol.Invalid(f"class {name}: {domain} {preset}: a mapping of attribute: value")
+            parsed: dict[str, Any] = {}
+            for key, value in values.items():
+                try:
+                    axis, _ = convert(domain, key, value)
+                except vol.Invalid as err:
+                    raise vol.Invalid(f"class {name}: {domain} {preset}: {err.msg}") from err
+                if SAME_AXIS.get(axis) and any(SAME_AXIS.get(a) == SAME_AXIS[axis] for a, _ in
+                                               [convert(domain, k, v) for k, v in parsed.items()]):
+                    raise vol.Invalid(f"class {name}: {domain} {preset}: one colour attribute")
+                parsed[_name(key)] = value
+            result.setdefault(domain, {})[preset] = parsed
+    return result
+
+
 def _class(name: str, data: Any) -> Klass:
     if not isinstance(data, dict):
         raise vol.Invalid(f"class {name}: a mapping")
@@ -315,38 +376,20 @@ def _class(name: str, data: Any) -> Klass:
     base = data.get("base")
     if base is not None and not isinstance(base, (str, list)):
         raise vol.Invalid(f"class {name}: base is a class, a list or a template")
-    defaults: dict[str, dict[str, dict[str, Any]]] = {}
-    aliases: dict[str, dict[str, str]] = {}
-    for domain, presets in (data.get("defaults") or {}).items():
-        if domain not in DOMAINS:
-            raise vol.Invalid(f"class {name}: defaults: unknown domain '{domain}'")
-        if not isinstance(presets, dict):
-            raise vol.Invalid(f"class {name}: defaults {domain}: a mapping of preset: values")
-        for preset, values in presets.items():
-            preset = _name(preset)
-            if preset in BUILTIN_PRESETS and isinstance(values, str):
-                # `off: frost`: what the built-in name means for this domain (decided low,
-                # e.g. by a mixin; the classes above just say `off`)
-                aliases.setdefault(domain, {})[preset] = values
-                continue
-            if preset in BUILTIN_PRESETS:
-                raise vol.Invalid(
-                    f"class {name}: {domain} {preset} is built in, not defined (it can be"
-                    f" an alias of a preset: `{preset}: <preset>`)"
-                )
-            if not isinstance(values, dict) or not values:
-                raise vol.Invalid(f"class {name}: {domain} {preset}: a mapping of attribute: value")
-            parsed: dict[str, Any] = {}
-            for key, value in values.items():
-                try:
-                    axis, _ = convert(domain, key, value)
-                except vol.Invalid as err:
-                    raise vol.Invalid(f"class {name}: {domain} {preset}: {err.msg}") from err
-                if SAME_AXIS.get(axis) and any(SAME_AXIS.get(a) == SAME_AXIS[axis] for a, _ in
-                                               [convert(domain, k, v) for k, v in parsed.items()]):
-                    raise vol.Invalid(f"class {name}: {domain} {preset}: one colour attribute")
-                parsed[_name(key)] = value
-            defaults.setdefault(domain, {})[preset] = parsed
+    raw = data.get("defaults") or {}
+    if not isinstance(raw, dict):
+        raise vol.Invalid(f"class {name}: defaults is a mapping of constants and variables")
+    if {"constants", "variables"} & set(map(str, raw)):
+        extra = set(map(str, raw)) - {"constants", "variables"}
+        if extra:
+            raise vol.Invalid(f"class {name}: defaults: unknown keys {', '.join(sorted(extra))} (constants, variables)")
+        constants = _table(name, raw.get("constants"))
+        variables = _table(name, raw.get("variables"))
+    else:  # the older form, domain > preset: all constants, an alias of a built-in name a variable
+        constants, variables = {}, {}
+        for domain, items in _table(name, raw).items():
+            for preset, value in items.items():
+                (variables if isinstance(value, str) else constants).setdefault(domain, {})[preset] = value
     limits: dict[str, dict[str, Any]] = {}
     for domain, axes in (data.get("limits") or {}).items():
         if domain not in DOMAINS or not isinstance(axes, dict):
@@ -378,7 +421,7 @@ def _class(name: str, data: Any) -> Klass:
                              _name(v) if isinstance(v, bool) else v) for k, v in value.items()}
     return Klass(
         name, ui, mixin, base,
-        _fields(f"class {name}", data.get("fields")), defaults, limits, events, aliases,
+        _fields(f"class {name}", data.get("fields")), constants, variables, limits, events,
     )
 
 
@@ -437,7 +480,7 @@ class Resolver:
             return []
         # fields of classes not in the chain (yet) have their defaults, so a base template of a
         # class further down (global's, seen from a program class) renders without warnings
-        known = {k: (None if f.default == INHERIT else f.default)
+        known = {k: (None if f.default == INHERIT or is_template(f.default) else f.default)
                  for c in self.config.classes.values() for k, f in c.fields.items() if f.asked}
         base = _render(self.render, base, {"fields": {**known, **values}})
         if isinstance(base, str):
@@ -490,24 +533,39 @@ class Resolver:
         values: dict[str, Any] = {name: f.default for name, f in self.config.fields.items()}
         values.update(fixed.get("", {}))  # house-wide values the user set
         asked: list[str] = []
+        house: dict[str, Any] = _House()  # the global class's values, for the defaults of the classes above it
         for name in chain:
             cls = self.config.classes[name]
             user = self._user_values(cls, fixed)
             for key, spec in cls.fields.items():
                 if spec.asked:
-                    if spec.default != INHERIT or key not in values:
-                        values[key] = spec.default if spec.default != INHERIT else None
-                    if key in user and _allowed(spec, user[key]):
-                        values[key] = user[key]
+                    default = spec.default
+                    if is_template(default):
+                        try:
+                            default = self.render(default, {"fields": dict(values), "global": house})
+                            if default in (None, ""):
+                                default = INHERIT
+                        except Exception as err:  # noqa: BLE001  (a template error: no default)
+                            _LOGGER.warning("gungors defaults: field %s default: %s", key, err)
+                            default = INHERIT
+                    if default != INHERIT or key not in values:
+                        values[key] = default if default != INHERIT else None
+                    saved = user.get(key, user.get(RENAMES[key], _MISSING) if key in RENAMES else _MISSING)
+                    if saved is not _MISSING and _allowed(spec, saved):
+                        values[key] = saved
                     if cls.ui != "fixed" and not self._is_fixed_mixin(cls) and key not in asked:
                         asked.append(key)
                 else:
                     values[key] = spec.default
                     if key in asked:
                         asked.remove(key)
+            if name == "global":
+                house = _House(values)
         for key in asked:
             if key in given:
                 values[key] = given[key]
+            elif key in RENAMES and RENAMES[key] in given:
+                values[key] = given[RENAMES[key]]
         return values, asked
 
     def resolve(self, instance: Instance, fixed: dict[str, dict[str, Any]] | None = None) -> Resolved:
@@ -528,24 +586,37 @@ class Resolver:
         warnings: list[str] = []
         variables = {"fields": values}
         presets: dict[str, dict[str, dict[str, Any]]] = {}
+        aliases: dict[str, dict[str, str]] = {}
         owner: dict[tuple[str, str], str] = {}
+        # constants: the first definition stays; variables: the most derived class wins, and a
+        # variable beats a constant of the same name (same domain)
+        merged_vars: dict[tuple[str, str], Any] = {}
         for name in chain:
-            for domain, items in self.config.classes[name].defaults.items():
-                for preset, attrs in items.items():
+            cls = self.config.classes[name]
+            for domain, items in cls.constants.items():
+                for preset, value in items.items():
                     if (domain, preset) in owner:
                         warnings.append(
-                            f"{name}: {domain} preset '{preset}' is already defined by"
-                            f" '{owner[domain, preset]}'; presets are not overridden"
+                            f"{name}: {domain} constant '{preset}' is already defined by"
+                            f" '{owner[domain, preset]}'; constants are not overridden"
                         )
                         continue
                     owner[domain, preset] = name
-                    # (HA key, value): templates are rendered when the preset is used
-                    presets.setdefault(domain, {})[preset] = dict(attrs)
+                    merged_vars.setdefault((domain, preset), value)
+            for domain, items in cls.variables.items():
+                for preset, value in items.items():
+                    merged_vars[domain, preset] = value
+        # (HA key, value): templates are rendered when the preset is used
+        for (domain, preset), value in merged_vars.items():
+            if isinstance(value, str):
+                aliases.setdefault(domain, {})[preset] = value
+            else:
+                presets.setdefault(domain, {})[preset] = dict(value)
         limits: dict[str, dict[str, Limit]] = {}
         for name in chain:
             for domain, axes in self.config.classes[name].limits.items():
                 for key, spec in axes.items():
-                    axis, limit = self._limit(name, domain, key, spec, presets.get(domain, {}), variables)
+                    axis, limit = self._limit(name, domain, key, spec, presets.get(domain, {}), variables, aliases.get(domain, {}))
                     same = SAME_AXIS.get(axis)
                     target = limits.setdefault(domain, {})
                     if same:
@@ -566,6 +637,13 @@ class Resolver:
                         merged[domain] = item
                 if not any(k in DOMAINS or k in EVENT_DOMAINS for k in merged) and not (event == PREHEAT_EVENT and "rate" in merged):
                     events.pop(event, None)
+        combos: dict[str, list[str]] = {}
+
+        def known(domain: str, preset: Any) -> bool:
+            names = (*BUILTIN_PRESETS, *presets.get(domain, {}), *aliases.get(domain, {}))
+            parts = [p.strip() for p in str(preset).split("+")]
+            return bool(parts) and all(p in names for p in parts)
+
         for event, domains in events.items():
             for domain, item in list(domains.items()):
                 if domain in ("hours", "rate"):
@@ -573,42 +651,18 @@ class Resolver:
                     continue
                 item = _render(self.render, item, variables)
                 for preset in item if isinstance(item, list) else [item]:
-                    if isinstance(preset, str) and "+" in preset:
-                        self._combine(domain, preset, presets)
-                    if preset not in (*BUILTIN_PRESETS, *presets.get(domain, {})):
+                    if isinstance(preset, str) and "+" in preset and preset not in combos.setdefault(domain, []):
+                        combos[domain].append(preset)
+                    if not known(domain, preset):
                         warnings.append(f"{instance.name}: {event} {domain}: unknown preset '{preset}'")
                 domains[domain] = item
-        aliases: dict[str, dict[str, str]] = {}
-        for name in chain:
-            for domain, items in self.config.classes[name].aliases.items():
-                for builtin, target in items.items():
-                    if target not in presets.get(domain, {}):
-                        warnings.append(f"{name}: {domain} {builtin}: unknown preset '{target}'")
-                    else:
-                        aliases.setdefault(domain, {}).setdefault(builtin, target)
+        for domain, items in aliases.items():
+            for name, target in items.items():
+                if not is_template(target) and not known(domain, target):
+                    warnings.append(f"{instance.name}: {domain} {name}: unknown preset '{target}'")
         for text in warnings:
             _LOGGER.warning("gungors defaults: %s", text)
-        return Resolved(instance, chain, values, asked, presets, limits, events, warnings, aliases)
-
-    @staticmethod
-    def _combine(domain: str, name: str, presets: dict[str, dict[str, dict[str, Any]]]) -> None:
-        """`full+warm`: the presets' attributes, left to right; a later colour (rgb, kelvin,
-        ...) replaces an earlier one. Added to `presets` when every part is defined."""
-        defined = presets.get(domain, {})
-        parts = [p.strip() for p in name.split("+")]
-        if name in defined or not all(p in defined for p in parts):
-            return
-        merged: dict[str, Any] = {}
-        for part in parts:
-            for key, value in defined[part].items():
-                axis = _AXES.get(domain, {}).get(key)
-                same = SAME_AXIS.get(axis) if axis else None
-                if same:
-                    for other in [k for k in merged
-                                  if SAME_AXIS.get(_AXES.get(domain, {}).get(k)) == same]:
-                        merged.pop(other)
-                merged[key] = value
-        defined[name] = merged
+        return Resolved(instance, chain, values, asked, presets, limits, events, warnings, aliases, combos)
 
     def values(self, domain: str, attrs: dict[str, Any], variables: dict[str, Any]) -> dict[str, Any]:
         """A preset's attributes rendered and converted: {axis: value}."""
@@ -621,11 +675,18 @@ class Resolver:
     def _limit(
         self, owner: str, domain: str, key: str, spec: Any,
         presets: dict[str, dict[str, Any]], variables: dict[str, Any],
+        aliases: dict[str, str] | None = None,
     ) -> tuple[str, Limit]:
         axis = _AXES[domain][key]
+        aliases = aliases or {}
 
         def value_of(item: Any) -> Any:
             item = _render(self.render, item, variables)
+            for _ in range(6):  # a name may be an alias of another
+                if isinstance(item, str) and item in aliases and item not in presets:
+                    item = _render(self.render, aliases[item], variables)
+                else:
+                    break
             if isinstance(item, str) and item in presets:
                 found = self.values(domain, presets[item], variables)
                 for candidate, value in found.items():

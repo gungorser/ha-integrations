@@ -271,18 +271,18 @@ async def test_fields_form(hass: HomeAssistant) -> None:
         result["data_schema"], custom_serializer=cv.custom_serializer)]
     assert names == ["global", "home_times", "cover_insulation", "frost_protection"]  # a section per mixin
     result = await hass.config_entries.options.async_configure(result["flow_id"], {
-        "global": {"heat": "rest", "cozy_temperature": 20},
+        "global": {"heat_preset": "rest", "cozy_temperature": 20},
         "cover_insulation": {"season": "winter"},
         "home_times": {"wakeup_time": "06:30:00"},
         "frost_protection": {},
     })
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    assert entry.options["fields"]["global"]["heat"] == "rest"
+    assert entry.options["fields"]["global"]["heat_preset"] == "rest"
     manager = async_get_defaults(hass)
     assert manager.house_fields()["wakeup_time"] == "06:30:00"
     top = manager.fixed()[-1]
-    assert top.event("on_entry", "climate") == "rest"
+    assert manager.values(top, "climate", "on") == {"hvac_mode": "heat", "temperature": 18}  # `on` is the heat_preset
     assert manager.values(top, "climate", "cozy") == {"hvac_mode": "heat", "temperature": 20}
 
 

@@ -1,110 +1,179 @@
 # The built-in default classes (used when the YAML config has no `gungors: defaults:`).
-# on / off are built in for every domain (light on: the remembered state; climate on:
-# heating at the remembered temperature; cover on: open, off: closed), never defined.
+# Per domain, `constants` are inherited and never overridden; `variables` are inherited and a
+# more specific class (a mixin counts as more specific than the class it refines) overrides
+# them; a variable of the same name beats a constant. A name is a preset (attributes) or an
+# alias (a preset name, or a template that gives one). on / off are built in for every domain
+# (light on: the remembered state; climate on: heating; cover on: open, off: closed) and may
+# only be given as aliases. Events combine presets with `+` (`full+color`, right side wins).
 classes:
   global:
     ui: fixed
-    base: "{{ (['cover_insulation'] if fields.insulation else []) + (['frost_protection'] if fields.frost_protection else []) + ['sync', 'home_times'] }}"
+    base: "{{ (['cover_insulation'] if fields.insulation else []) + (['frost_protection'] if fields.frost_protection else []) + ['home_times'] }}"
     fields:
       insulation: {name: "Yalıtım", description: "Perdeler mevsime göre ısı tasarrufu yapsın (kışın gündüz açık, geceleri kapalı)", default: true, selector: boolean}
       frost_protection: {name: "Ayaz koruması", description: "Isıtma kapalıyken oda donmasın; kapalıysa ısıtma gerçekten kapanır", default: false, selector: boolean}
-      light:            {name: "Işık", description: "Tuşa basınca ve programda yanacak ışık rengi", default: warm, selector: {select: {options: [{value: warm, label: Sıcak beyaz}, {value: white, label: Beyaz}]}}}
-      heat:             {name: "Isıtma", description: "Isıtma açılınca hangi sıcaklıkta çalışsın", default: cozy, selector: {select: {options: [{value: warm, label: Sıcak}, {value: cozy, label: Rahat}, {value: rest, label: Dinlenme}]}}}
+      color_preset: {name: "Işık rengi", description: "Işık açılınca yanacak renk", default: warm, selector: {select: {options: [{value: warm, label: Sıcak beyaz}, {value: white, label: Beyaz}]}}}
+      heat_preset: {name: "Isıtma", description: "Isıtma açılınca hangi sıcaklıkta çalışsın", default: cozy, selector: {select: {options: [{value: warm, label: Sıcak}, {value: cozy, label: Rahat}, {value: rest, label: Dinlenme}]}}}
       warm_temperature: {name: "Sıcak sıcaklığı", description: "Sıcak ısıtma ayarının sıcaklığı (°C)", default: 23, selector: {number: {min: 5, max: 30, step: 0.5}}}
       cozy_temperature: {name: "Rahat sıcaklığı", description: "Rahat ısıtma ayarının sıcaklığı (°C)", default: 21, selector: {number: {min: 5, max: 30, step: 0.5}}}
       rest_temperature: {name: "Dinlenme sıcaklığı", description: "Dinlenme ısıtma ayarının sıcaklığı (°C)", default: 18, selector: {number: {min: 5, max: 30, step: 0.5}}}
     defaults:
-      light: {dim: {brightness_pct: 50}, warm: {color_temp_kelvin: 2200}, white: {rgb_color: white}}
-      climate:
-        warm: {temperature: "{{ fields.warm_temperature }}"}
-        cozy: {temperature: "{{ fields.cozy_temperature }}"}
-        rest: {temperature: "{{ fields.rest_temperature }}"}
-      cover: {open: {current_position: 100}, closed: {current_position: 0}}
+      constants:
+        light:
+          dim: {brightness_pct: 50}
+          full: {brightness_pct: 100}
+          warm: {color_temp_kelvin: 2200}
+          white: {rgb_color: white}
+          color: "{{ fields.color_preset }}"   # warm | white; a class that needs another one overrides it with a variable
+        climate:
+          warm: {temperature: "{{ fields.warm_temperature }}"}
+          cozy: {temperature: "{{ fields.cozy_temperature }}"}
+          rest: {temperature: "{{ fields.rest_temperature }}"}
+          'on': "{{ fields.heat_preset }}"     # warm | cozy | rest; a class that needs another one overrides it with a variable
+          # 'off' is not defined: a real off (the frost_protection mixin overrides it with a variable)
+        cover:
+          open: {current_position: 100}   # a constant here; coverlight shadows it with a variable of the same name
+          closed: {current_position: 0}
     events:
-      on_entry: {climate: "{{ fields.heat }}"}
-      on_single: {light: ['on','off'], climate: ['on','off'], cover: open}
-      on_double: {light: [dim, 'on'], cover: closed}
-      on_hold: {light: [warm, white]}
+      on_entry:
+        climate: 'off'
+        cover: closed
+      on_single:
+        light: ['full+color', 'off']
+        climate: ['on', 'off']
+        cover: open
+      on_double:
+        light: [dim, full]
+        cover: closed
+      on_hold:
+        light: [warm, white]
+      on_sync:                        # the sync button: what a device should be, over what the user did
+        light: 'off'
+        climate: 'off'
+        cover: closed
+        camera: 'on'
   home_times:
     # Only input fields (no events): the house's times, usable as start/end of a program
     # (`wakeup_time + 1h`). Set in Configure under the global class.
     mixin: global
     fields:
-      wakeup_time:        {name: "Uyanma saati", description: "Evin uyanma saati; programlarda başlangıç/bitiş olarak kullanılır", default: "07:00", selector: time}
-      kaan_sleep_time:    {name: "Kaan uyku saati", description: "Kaan'ın akşam uyku saati", default: "19:30", selector: time}
+      wakeup_time: {name: "Uyanma saati", description: "Evin uyanma saati; programlarda başlangıç/bitiş olarak kullanılır", default: "07:00", selector: time}
+      kaan_sleep_time: {name: "Kaan uyku saati", description: "Kaan'ın akşam uyku saati", default: "19:30", selector: time}
       parents_sleep_time: {name: "Ebeveyn uyku saati", description: "Ebeveynlerin uyku saati", default: "23:00", selector: time}
-      back_home_time:     {name: "Eve dönüş saati", description: "Genelde eve dönülen saat", default: "17:30", selector: time}
+      back_home_time: {name: "Eve dönüş saati", description: "Genelde eve dönülen saat", default: "17:30", selector: time}
   cover_insulation:
     mixin: global
     fields:
       season: {name: "Mevsim", description: "Perde yalıtımı hangi mevsim mantığıyla çalışsın", default: winter, selector: {select: {options: [{value: winter, label: Kış}, {value: summer, label: Yaz}]}}}
     defaults:
-      cover:
-        keepoptimal:
+      constants:
+        cover:
           # winter: open by day, closed at night; summer: the other way round
-          current_position: "{{ 100 if is_state('sun.sun', 'above_horizon') == (fields.season == 'winter') else 0 }}"
-    events: {on_entry: {cover: keepoptimal}, on_sync: {cover: keepoptimal}, on_morning: {cover: keepoptimal}, on_evening: {cover: keepoptimal}}
+          keepoptimal: {current_position: "{{ 100 if is_state('sun.sun', 'above_horizon') == (fields.season == 'winter') else 0 }}"}
+    events:
+      on_entry:
+        cover: keepoptimal
+      on_sync:
+        cover: keepoptimal
+      on_morning:
+        cover: keepoptimal
+      on_evening:
+        cover: keepoptimal
   frost_protection:
     mixin: global
     fields:
       frost_temperature: {name: "Ayaz koruması sıcaklığı", description: "Ayaz koruması açıkken ısıtma kapatılınca korunan sıcaklık (°C)", default: 5, selector: {number: {min: 3, max: 10, step: 0.5, unit_of_measurement: "°C"}}}
     defaults:
-      climate:
-        frost: {temperature: "{{ fields.frost_temperature }}"}
-        'off': frost   # with this mixin climate `off` means frost protection; the classes above just say `off`
-  sync:
-    mixin: global
-    events:
-      # the sync button: bring the program's devices to its defaults, over what the user did
-      on_sync: {light: 'off', climate: 'off', cover: closed}
+      constants:
+        climate:
+          frost: {temperature: "{{ fields.frost_temperature }}"}
+      variables:
+        climate:
+          'off': frost   # with this mixin climate `off` means frost protection; the classes just say `off`
   bedroom:
     ui: program
     base: "{{ ['global'] + (['nightlight'] if fields.nightlight else []) + (['coverlight'] if fields.coverlight else []) + (['deepsleep_heat'] if fields.deepsleep_heat else []) + (['preheat'] if fields.preheat else []) }}"
     fields:
-      heat: {name: "Isıtma", description: "Isıtma açılınca hangi sıcaklıkta çalışsın", default: inherit, selector: {select: {options: [{value: warm, label: Sıcak}, {value: cozy, label: Rahat}, {value: rest, label: Dinlenme}]}}}
+      heat_preset: {name: "Isıtma", description: "Isıtma açılınca hangi sıcaklıkta çalışsın", default: "{{ global.heat_preset }}", selector: {select: {options: [{value: warm, label: Sıcak}, {value: cozy, label: Rahat}, {value: rest, label: Dinlenme}]}}}
       nightlight: {name: "Gece lambası", description: "Uyku boyunca soluk gece lambası yansın", default: false, selector: boolean}
       coverlight: {name: "Perde aralık kalsın", description: "Perde tamamen kapanmasın, ışık süzülsün", default: false, selector: boolean}
       deepsleep_heat: {name: "Derin uyku ısıtma", description: "Uykunun başında ve sonunda oda daha sıcak, derin uyku sırasında normal sıcaklık", default: false, selector: boolean}
       preheat: {name: "Ön ısıtma", description: "Program başlarken oda hedef sıcaklıkta olsun diye ısıtma önceden açılır", default: true, selector: boolean}
-      deepsleep_hours: {visibility: {deepsleep_heat: true}, name: "Başta ve sonda kaç saat", description: "Uykunun başından ve sonundan kaç saat daha sıcak tutulsun", default: 1, selector: {number: {min: 0.5, max: 4, step: 0.5}}}
-      deepsleep_preset: {visibility: {deepsleep_heat: true}, name: "Başta ve sonda ısı", description: "Uykunun başında ve sonunda kullanılacak ısıtma ayarı", default: inherit, selector: {select: {options: [{value: warm, label: Sıcak}, {value: cozy, label: Rahat}, {value: rest, label: Dinlenme}]}}}
     defaults:
-      light: {night: {rgb_color: red}, full: {brightness_pct: 100, rgb_color: white}}
+      constants:
+        light:
+          night: {rgb_color: red}
+          emergency: {brightness_pct: 100, rgb_color: white}
+      variables:
+        light:
+          color: night                    # overrides the global color constant: a bedroom light is red
     limits:
-      light: {brightness_pct: {max: dim}, rgb_color: [night]}
+      light:
+        brightness_pct: {max: dim}
+        rgb_color: [night]
     events:
-      on_entry: {cover: closed, climate: "{{ fields.heat }}"}
-      on_sync: {light: night, cover: closed, climate: "{{ fields.heat }}"}
+      on_entry:
+        cover: closed
+        climate: 'on'
+      on_sync:
+        cover: closed                 # a bedroom syncs to closed; with insulation, keepoptimal still wins
+        climate: 'on'
       on_morning: null
       on_evening: null
       on_hold: null
-      on_emergency: {light: full}
+      on_emergency:
+        light: emergency
   livingroom:
     ui: program
     base: "{{ ['global'] + (['preheat'] if fields.preheat else []) }}"
     fields:
-      heat: {name: "Isıtma", description: "Isıtma açılınca hangi sıcaklıkta çalışsın", default: inherit, selector: {select: {options: [{value: warm, label: Sıcak}, {value: cozy, label: Rahat}, {value: rest, label: Dinlenme}]}}}
+      heat_preset: {name: "Isıtma", description: "Isıtma açılınca hangi sıcaklıkta çalışsın", default: "{{ global.heat_preset }}", selector: {select: {options: [{value: warm, label: Sıcak}, {value: cozy, label: Rahat}, {value: rest, label: Dinlenme}]}}}
       preheat: {name: "Ön ısıtma", description: "Program başlarken oda hedef sıcaklıkta olsun diye ısıtma önceden açılır", default: true, selector: boolean}
-      light: {name: "Işık", description: "Tuşa basınca ve programda yanacak ışık rengi", default: inherit, selector: {select: {options: [{value: warm, label: Sıcak beyaz}, {value: white, label: Beyaz}]}}}
+      color_preset: {name: "Işık rengi", description: "Işık açılınca yanacak renk", default: "{{ global.color_preset }}", selector: {select: {options: [{value: warm, label: Sıcak beyaz}, {value: white, label: Beyaz}]}}}
     events:
-      on_entry: {climate: "{{ fields.heat }}"}
-      on_sync: {light: "{{ fields.light }}", climate: "{{ fields.heat }}"}
+      on_entry:
+        climate: 'on'
+      on_sync:
+        climate: 'on'
   nightlight:
     mixin: bedroom
-    defaults: {light: {nightlamp: {brightness_pct: 10}}}
-    events: {on_sync: {light: nightlamp}, on_morning: {light: 'off'}}
+    defaults:
+      constants:
+        light:
+          nightlamp: {brightness_pct: 10}
+    events:
+      on_sync:
+        light: nightlamp
+      on_entry:
+        light: nightlamp
+      on_morning:
+        light: 'off'          # a mixin overrides its class: bedroom's `on_morning: null` stays for the cover, only the light goes off
   coverlight:
     mixin: bedroom
-    defaults: {cover: {sleepcover: {current_position: 15}}}
-    limits: {cover: {current_position: {max: sleepcover}}}
-    events: {on_entry: {cover: sleepcover}, on_sync: {cover: sleepcover}}
+    fields:
+      open_position: {name: "Perde aralık konumu", description: "Perde 'açık' denince ne kadar açılacak (%)", default: 15, selector: {number: {min: 0, max: 100, step: 5}}}
+    defaults:
+      variables:
+        cover:
+          open: {current_position: "{{ fields.open_position }}"}
+    limits:
+      cover:
+        current_position: {max: open}
+    events:
+      on_entry:
+        cover: open
+      on_sync:
+        cover: open
   deepsleep_heat:
     mixin: bedroom
-    events:
-      on_entry: {climate: "{{ fields.deepsleep_preset }}"}
-      on_sync: {climate: "{{ fields.deepsleep_preset }}"}
-      on_after_start: {hours: "{{ fields.deepsleep_hours }}", climate: "{{ fields.heat }}"}
-      on_before_end: {hours: "{{ fields.deepsleep_hours }}", climate: "{{ fields.deepsleep_preset }}"}
+    fields:
+      deepsleep_hours: {visibility: {deepsleep_heat: true}, name: "Başta ve sonda kaç saat", description: "Uykunun başından ve sonundan kaç saat daha sıcak tutulsun", default: 1, selector: {number: {min: 0.5, max: 4, step: 0.5}}}
+      deepsleep_preset: {visibility: {deepsleep_heat: true}, name: "Başta ve sonda ısı", description: "Uykunun başında ve sonunda kullanılacak ısıtma ayarı", default: cozy, selector: {select: {options: [{value: warm, label: Sıcak}, {value: cozy, label: Rahat}, {value: rest, label: Dinlenme}]}}}
+    defaults:
+      variables:
+        climate:
+          # `on` is the edge preset in the first/last deepsleep_hours of the program, else the normal heat; entry and sync just say `on`
+          'on': "{{ fields.deepsleep_preset if program.elapsed_hours < fields.deepsleep_hours or program.remaining_hours < fields.deepsleep_hours else fields.heat_preset }}"
   preheat:
     mixin: [bedroom, livingroom]
     fields:
@@ -115,4 +184,6 @@ classes:
         default: 0.3
         selector: {number: {min: 0.1, max: 3, step: 0.1, unit_of_measurement: "°C/h", mode: box}}
     events:
-      on_preheat: {rate: "{{ fields.preheat_rate }}", hours: 3}
+      on_preheat:
+        rate: "{{ fields.preheat_rate }}"
+        hours: 3
