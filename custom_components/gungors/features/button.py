@@ -744,7 +744,7 @@ class Buttons(_ButtonBase):
         if not climates:
             return
         on = not any(self.hass.states.get(e).state != HVACMode.OFF for e in climates)
-        name = "heat" if on else "off"
+        name = "on" if on else "off"
         warn = False
         for entity_id in climates:
             data = self._btn_preset_data(entity_id, name) or {

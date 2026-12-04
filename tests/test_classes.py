@@ -26,54 +26,92 @@ def test_offered():
 
 
 async def test_bedroom_chain_by_fields(resolver):
-    plain = resolver.resolve(Instance("Yatak", "bedroom", ("yatak",), {"heat": "cozy"}))
-    assert plain.chain == ["global", "cover_insulation", "sync", "home_times", "bedroom", "preheat"]  # preheat is on by default
-    baby = resolver.resolve(Instance("Bebek", "bedroom", ("bebek",), {"coverlight": True, "heat": "warm"}))
-    assert baby.chain == ["global", "cover_insulation", "sync", "home_times", "bedroom", "coverlight", "preheat"]
-    assert baby.asked == ["heat", "nightlight", "coverlight", "deepsleep_heat", "preheat", "deepsleep_hours", "deepsleep_preset", "preheat_rate"]
+    plain = resolver.resolve(Instance("Yatak", "bedroom", ("yatak",), {"heat_preset": "cozy"}))
+    assert plain.chain == ["global", "cover_insulation", "home_times", "bedroom", "preheat"]  # preheat is on by default
+    baby = resolver.resolve(Instance("Bebek", "bedroom", ("bebek",), {"coverlight": True, "heat_preset": "warm"}))
+    assert baby.chain == ["global", "cover_insulation", "home_times", "bedroom", "coverlight", "preheat"]
+    assert baby.asked == ["heat_preset", "nightlight", "coverlight", "deepsleep_heat", "preheat", "open_position", "preheat_rate"]
 
 
-async def test_fields_inherit_and_fixed(resolver):
+async def test_fields_default_from_global(resolver):
     r = resolver.resolve(Instance("Yatak", "bedroom", (), {}))
-    assert r.fields["heat"] == "cozy"  # inherited from global
-    assert r.fields["deepsleep_preset"] is None  # no base field: nothing to inherit
-    r = resolver.resolve(Instance("Yatak", "bedroom", (), {}), {"global": {"heat": "rest", "cozy_temperature": 20}})
-    assert r.fields["heat"] == "rest"
-    assert r.event("on_entry", "climate") == "rest"
+    assert r.fields["heat_preset"] == "cozy"  # the default is global's value
+    r = resolver.resolve(Instance("Yatak", "bedroom", (), {}), {"global": {"heat_preset": "rest", "cozy_temperature": 20}})
+    assert r.fields["heat_preset"] == "rest"  # follows global until the program sets its own
+    own = resolver.resolve(Instance("Yatak", "bedroom", (), {"heat_preset": "warm"}), {"global": {"heat_preset": "rest"}})
+    assert own.fields["heat_preset"] == "warm"
     assert resolver.values("climate", r.presets["climate"]["cozy"], {"fields": r.fields}) == {"temperature": 20}
+    # the user's saved values of the old field names still count
+    old = resolver.resolve(Instance("Y", "livingroom", (), {}), {"global": {"heat": "warm", "light": "white"}})
+    assert old.fields["heat_preset"] == "warm" and old.fields["color_preset"] == "white"
+    given = resolver.resolve(Instance("Y", "livingroom", (), {"heat": "rest"}))
+    assert given.fields["heat_preset"] == "rest"
+
+
+async def test_variables_override_constants(resolver):
+    r = resolver.resolve(Instance("Yatak", "bedroom", (), {}))
+    assert r.aliases["light"]["color"] == "night"  # the bedroom's variable beats global's constant of the same name
+    assert r.aliases["climate"]["on"] == "{{ fields.heat_preset }}"
+    assert "off" not in r.aliases["climate"]  # no frost protection: a real off
+    assert r.presets["cover"]["open"] == {"current_position": 100}
+    baby = resolver.resolve(Instance("Bebek", "bedroom", (), {"coverlight": True}))
+    assert baby.presets["cover"]["open"] == {"current_position": "{{ fields.open_position }}"}
+    assert resolver.values("cover", baby.presets["cover"]["open"], {"fields": baby.fields}) == {"position": 15}
+    frost = resolver.resolve(Instance("Salon", "livingroom", (), {}), {"global": {"frost_protection": True}})
+    assert frost.aliases["climate"]["off"] == "frost"
+    assert not frost.warnings
 
 
 async def test_events_merge_and_disable(resolver):
-    r = resolver.resolve(Instance("Yatak", "bedroom", (), {"heat": "cozy"}))
-    assert r.events["on_entry"] == {"climate": "cozy", "cover": "closed"}  # never the light
-    assert r.events["on_sync"] == {"light": "night", "climate": "cozy", "cover": "closed"}
+    r = resolver.resolve(Instance("Yatak", "bedroom", (), {"heat_preset": "cozy"}))
+    assert r.events["on_entry"] == {"climate": "on", "cover": "closed"}  # never the light
+    assert r.events["on_sync"] == {"light": "off", "climate": "on", "cover": "closed", "camera": "on"}
     assert "on_morning" not in r.events and "on_hold" not in r.events
+    assert r.event("on_single", "light") == ["full+color", "off"]  # the bedroom's red comes from `color`
     assert r.event("on_single", "cover") == "open"
     assert r.event("on_double", "cover") == "closed"
-    assert r.event("on_emergency", "light") == "full"
+    assert r.event("on_emergency", "light") == "emergency"
+    assert r.combos["light"] == ["full+color"]
+    assert "full+color" in r.preset_names("light")
+    assert not r.warnings
     lamp = resolver.resolve(Instance("Yatak", "bedroom", (), {"nightlight": True}))
     assert lamp.event("on_sync", "light") == "nightlamp"
-    assert lamp.events["on_morning"] == {"light": "off"}
+    assert lamp.event("on_entry", "light") == "nightlamp"
+    assert lamp.events["on_morning"] == {"light": "off"}  # a mixin overrides its class: only the light, the cover stays
 
 
-async def test_deepsleep_heat_timers(resolver):
-    r = resolver.resolve(Instance("Yatak", "bedroom", (), {"deepsleep_heat": True, "heat": "rest", "deepsleep_preset": "warm", "deepsleep_hours": 1.5}))
-    assert r.event("on_entry", "climate") == "warm"
-    assert r.events["on_after_start"] == {"hours": 1.5, "climate": "rest"}
-    assert r.events["on_before_end"] == {"hours": 1.5, "climate": "warm"}
+async def test_insulation_beats_global_but_not_the_bedroom(resolver):
+    salon = resolver.resolve(Instance("Salon", "livingroom", (), {}))
+    assert salon.event("on_sync", "cover") == "keepoptimal"  # the mixin overrides global's closed
+    assert salon.event("on_entry", "cover") == "keepoptimal"
+    bed = resolver.resolve(Instance("Yatak", "bedroom", (), {}))
+    assert bed.event("on_sync", "cover") == "closed"  # the bedroom overrides the insulation
+    baby = resolver.resolve(Instance("Bebek", "bedroom", (), {"coverlight": True}))
+    assert baby.event("on_sync", "cover") == "open"  # the bedroom's mixin overrides the bedroom
+    plain = resolver.resolve(Instance("Salon", "livingroom", (), {}), {"global": {"insulation": False}})
+    assert plain.event("on_sync", "cover") == "closed"
+
+
+async def test_deepsleep_on_is_a_variable(resolver):
+    r = resolver.resolve(Instance("Yatak", "bedroom", (), {"deepsleep_heat": True, "heat_preset": "rest", "deepsleep_preset": "warm", "deepsleep_hours": 1.5}))
+    assert "deepsleep_heat" in r.chain
+    assert r.event("on_entry", "climate") == "on"  # entry and sync say `on`
+    assert not any(e in r.events for e in ("on_after_start", "on_before_end"))
+    on = r.aliases["climate"]["on"]
+    assert "program.elapsed_hours" in on
 
 
 async def test_limits_by_preset(resolver):
     r = resolver.resolve(Instance("Bebek", "bedroom", (), {"coverlight": True}))
     assert r.limits["light"]["brightness"].max == 50
     assert r.limits["light"]["color"].options == ((255, 0, 0),)
-    assert r.limits["cover"]["position"].max == 15
+    assert r.limits["cover"]["position"].max == 15  # `max: open`: open is coverlight's variable
     assert r.limits["cover"]["position"].holds(15) and not r.limits["cover"]["position"].holds(40)
 
 
-async def test_presets_not_overridden(resolver):
+async def test_constants_not_overridden(resolver):
     config = parse_config(TEXT)
-    config.classes["bedroom"].defaults["light"]["dim"] = {"brightness_pct": 20}
+    config.classes["bedroom"].constants["light"]["dim"] = {"brightness_pct": 20}
     r = Resolver(config, resolver.render).resolve(Instance("Y", "bedroom", (), {}))
     assert r.presets["light"]["dim"] == {"brightness_pct": 50}
     assert any("already defined" in w for w in r.warnings)
@@ -81,8 +119,8 @@ async def test_presets_not_overridden(resolver):
 
 async def test_preset_template_renders(hass, resolver):
     hass.states.async_set("sun.sun", "above_horizon")
-    r = resolver.resolve(Instance("Salon", "livingroom", ("salon",), {"light": "white"}))
-    assert r.event("on_sync", "light") == "white"
+    r = resolver.resolve(Instance("Salon", "livingroom", ("salon",), {"color_preset": "white"}))
+    assert r.event("on_sync", "light") == "off"
     assert r.preset_names("cover") == ["on", "off", "open", "closed", "keepoptimal"]
     assert resolver.values("cover", r.presets["cover"]["keepoptimal"], {"fields": r.fields}) == {"position": 100}
     summer = resolver.resolve(Instance("Salon", "livingroom", (), {}), {"cover_insulation": {"season": "summer"}})
@@ -92,6 +130,10 @@ async def test_preset_template_renders(hass, resolver):
 def test_invalid():
     with pytest.raises(vol.Invalid, match="built in"):
         parse_config({"classes": {"a": {"defaults": {"light": {"on": {"brightness_pct": 3}}}}}})
+    with pytest.raises(vol.Invalid, match="no +"):
+        parse_config({"classes": {"a": {"defaults": {"constants": {"light": {"a+b": {"brightness_pct": 3}}}}}}})
+    with pytest.raises(vol.Invalid, match="unknown keys"):
+        parse_config({"classes": {"a": {"defaults": {"constants": {}, "other": {}}}}})
     with pytest.raises(vol.Invalid, match="unknown base"):
         parse_config({"classes": {"a": {"base": "b"}}})
     with pytest.raises(vol.Invalid, match="unknown event"):

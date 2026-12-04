@@ -76,6 +76,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
+from .classes import RENAMES
 from .classes import Instance as ClassInstance
 from .rules import (
     DOMAINS,
@@ -962,7 +963,9 @@ class ProgramManager:
         from .defaults import mixin_fields  # noqa: PLC0415
 
         optional = mixin_fields(manager.config, program.klass or "")
-        unknown = [k for k, _ in program.fields if k not in resolved.asked and k not in optional]
+        # fields renamed in 3.10 (heat -> heat_preset, ...) stay readable in saved programs
+        old = {RENAMES[k] for k in [*resolved.asked, *optional] if k in RENAMES}
+        unknown = [k for k, _ in program.fields if k not in resolved.asked and k not in optional and k not in old]
         if unknown:
             raise HomeAssistantError(
                 f"'{summary}': unknown fields {', '.join(unknown)}"

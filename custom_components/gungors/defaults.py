@@ -39,13 +39,17 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.helpers.template import Template
 
-from .classes import Config, Instance, Resolved, Resolver, matches, parse_config
+from .classes import SAME_AXIS, Config, Instance, Resolved, Resolver, matches, parse_config
 from .const import DOMAIN
+from .rules import is_template
 
 _LOGGER = logging.getLogger(__name__)
 
 DATA_DEFAULTS = "defaults"
 SUN = "sun.sun"
+# What a template reads as `program` without one (a fixed layer): far from both edges.
+NO_PROGRAM = {"elapsed_hours": 1.0e9, "remaining_hours": 1.0e9}
+MAX_HOPS = 8
 # Templates on states (a cover by the sun and the season) are checked this often.
 CHECK_EVERY = datetime.timedelta(minutes=1)
 BUILTIN_TEXT = (Path(__file__).parent / "defaults.yaml").read_text(encoding="utf-8")
@@ -216,12 +220,23 @@ class DefaultsManager:
                         values[key] = resolved.fields[key]
         return values
 
-    def values(self, resolved: Resolved, domain: str, preset: str) -> dict[str, Any] | None:
+    def values(
+        self, resolved: Resolved, domain: str, preset: str,
+        program: dict[str, Any] | None = None, _hops: int = 0,
+    ) -> dict[str, Any] | None:
         """A preset's values now, internal names; None when it can't be worked out.
 
         Built-in: light on {on: True}, off {on: False}; climate on {hvac_mode: heat},
-        off {hvac_mode: off}; cover on {position: 100}, off {position: 0}.
+        off {hvac_mode: off}; cover on {position: 100}, off {position: 0}. A name may be an
+        alias (a preset name or a template that gives one, read with `fields` and `program`:
+        `elapsed_hours`, `remaining_hours`) or a combination `a+b` (left to right).
         """
+        preset = str(preset).strip()
+        if _hops > MAX_HOPS:
+            _LOGGER.warning("%s preset %s: its aliases loop", domain, preset)
+            return None
+        if "+" in preset:
+            return self._combined(resolved, domain, preset, program, _hops)
         if domain == "light":
             base: dict[str, Any] = {"on": preset != "off"}
         elif domain == "climate":
@@ -230,7 +245,16 @@ class DefaultsManager:
             base = {}
         alias = resolved.aliases.get(domain, {}).get(preset)
         if alias is not None:
-            return self.values(resolved, domain, alias)  # e.g. climate off = frost
+            if is_template(alias):
+                try:
+                    alias = str(self.resolver.render(
+                        alias, {"fields": resolved.fields, "program": program or NO_PROGRAM}
+                    )).strip()
+                except (TemplateError, TypeError, ValueError) as err:
+                    _LOGGER.warning("%s preset %s can't be worked out: %s", domain, preset, err)
+                    return None
+            if alias != preset:
+                return self.values(resolved, domain, alias, program, _hops + 1)  # e.g. climate off = frost
         if preset in ("on", "off"):
             if domain == "cover":
                 base = {"position": 100.0 if preset == "on" else 0.0}
@@ -239,11 +263,32 @@ class DefaultsManager:
         if attrs is None:
             return None
         try:
-            values = self.resolver.values(domain, attrs, {"fields": resolved.fields})
+            values = self.resolver.values(domain, attrs, {"fields": resolved.fields, "program": program or NO_PROGRAM})
         except (vol.Invalid, TemplateError, TypeError, ValueError) as err:
             _LOGGER.warning("%s preset %s can't be worked out: %s", domain, preset, err)
             return None
         return {**base, **values}
+
+    def _combined(
+        self, resolved: Resolved, domain: str, name: str, program: dict[str, Any] | None, hops: int
+    ) -> dict[str, Any] | None:
+        """`full+color`: each part worked out first, then merged left to right; a later colour
+        (rgb, kelvin) replaces an earlier one. A part that is `off` makes the whole `off`."""
+        parts = [p.strip() for p in name.split("+")]
+        found = [self.values(resolved, domain, part, program, hops + 1) for part in parts]
+        if any(v is None for v in found):
+            return None
+        if "off" in parts:
+            return self.values(resolved, domain, "off", program, hops + 1)
+        merged: dict[str, Any] = {}
+        for values in found:
+            for key, value in (values or {}).items():
+                same = SAME_AXIS.get(key)
+                if same:
+                    for other in [k for k in merged if SAME_AXIS.get(k) == same]:
+                        merged.pop(other)
+                merged[key] = value
+        return merged
 
     def applies(self, target: tuple[str, ...], entity_id: str) -> bool:
         areas = ar.async_get(self.hass)

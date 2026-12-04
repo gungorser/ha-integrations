@@ -113,41 +113,62 @@ classes; the user makes instances: fixed ones in Configure > Ev konfigürasyonu,
 program card (calendar entries, below).
 
 ```yaml
-fields:                               # old house-wide fields (no class); the times are the `home_times` mixin now
-  wakeup_time: {default: "07:00", selector: {time: {}}}
 classes:
   global:
     ui: fixed                         # one instance, target all, the bottom of every stack
     fields:
-      heat: {default: cozy, selector: {select: {options: ['off', warm, cozy, rest, frost]}}}
+      heat_preset: {default: cozy, selector: {select: {options: [warm, cozy, rest]}}}
+      color_preset: {default: warm, selector: {select: {options: [warm, white]}}}
       cozy_temperature: {default: 21, selector: {number: {min: 5, max: 30, step: 0.5}}}
-    defaults:                         # presets: static values per domain
-      light: {dim: {brightness_pct: 50}, warm: {color_temp_kelvin: 2200}}
-      climate: {cozy: {temperature: "{{ fields.cozy_temperature }}"}}
+    defaults:
+      constants:                      # inherited, never overridden
+        light: {dim: {brightness_pct: 50}, full: {brightness_pct: 100}, warm: {color_temp_kelvin: 2200},
+                color: "{{ fields.color_preset }}"}   # an alias: a name, or a template that gives one
+        climate: {cozy: {temperature: "{{ fields.cozy_temperature }}"}, 'on': "{{ fields.heat_preset }}"}
     events:
-      on_entry: {climate: "{{ fields.heat }}"}
-      on_single: {light: ['on', 'off']}   # a list toggles / cycles
+      on_entry: {climate: 'off'}
+      on_single: {light: ['full+color', 'off']}   # a list toggles / cycles; `+` combines presets
   bedroom:
     ui: program                       # offered in the program card
     base: "{{ ['global'] + (['nightlight'] if fields.nightlight else []) }}"
     fields:
-      heat: {default: inherit, selector: {select: {options: ['off', warm, cozy, rest, frost]}}}
-      nightlight: {default: false, selector: {boolean: {}}}
-    defaults: {light: {night: {rgb_color: red}}}
+      heat_preset: {default: "{{ global.heat_preset }}", selector: {select: {options: [warm, cozy, rest]}}}
+      nightlight: {default: false, selector: boolean}
+    defaults:
+      constants: {light: {night: {rgb_color: red}}}
+      variables: {light: {color: night}}   # inherited too, but a more specific class overrides it
     limits: {light: {brightness_pct: {max: dim}, rgb_color: [night]}}
-    events: {on_entry: {light: night}, on_morning: null}
+    events: {on_entry: {climate: 'on'}, on_morning: null}
   nightlight:
     mixin: bedroom                    # never offered; added by a class's base
     events: {on_entry: {light: nightlamp}}
 ```
 
-- `on` and `off` are built in for every domain and never defined: light `on` turns on with the
-  remembered state, climate `on` heats at the remembered temperature, cover `on` opens, `off`
-  closes. Presets are never overridden (a later class giving a name already defined is ignored,
-  with a warning).
+- `defaults` has two parts per domain. **Constants** are inherited and never overridden (a later
+  class giving a name already defined is ignored, with a warning). **Variables** are inherited
+  and a more specific class overrides them: the most derived class wins, and a mixin counts as
+  more specific than the class it refines (3.10). When a constant and a variable of one domain
+  have the same name, the variable wins. The older form (`defaults: {light: {...}}`, no
+  `constants`/`variables`) still reads: all constants, an alias of a built-in name a variable.
+- A name is a preset (a mapping of attributes) or an alias: a preset name, or a template that
+  gives one (`color: "{{ fields.color_preset }}"`, `'on': "{{ fields.heat_preset }}"`). Aliases are
+  worked out when used, so a template may read `fields` and `program` (`elapsed_hours`,
+  `remaining_hours` of the program on top; far away without one or without an end): deepsleep
+  makes `on` the edge preset in the first and last `deepsleep_hours` and the normal heat in
+  between, and the engine re-applies it when the window changes.
+- `on` and `off` are built in for every domain: light `on` turns on with the remembered state,
+  climate `on` heats, cover `on` opens, `off` closes. A class may give them only as aliases
+  (climate `on` = `heat_preset`, climate `off` = frost with the `frost_protection` mixin); a
+  built-in name is never defined with attributes.
+- An event may combine presets with `+` (`full+color`): each part is worked out first (aliases
+  followed), then merged left to right, a later colour replacing an earlier one; a part `off`
+  makes the whole `off`. An unknown part is a warning for that event only.
 - `base`: a class, a list or a template on the class's fields. A mixin comes after the class
   that adds it (it refines it), other bases before. Fields: `default: inherit` takes the base's
-  value; a plain value in a subclass fixes the field (it is not asked).
+  value; a default template sees `global` (the global class's field values) and `fields`, so a
+  program class's field starts at the house value (`"{{ global.heat_preset }}"`); a plain value
+  in a subclass fixes the field (it is not asked). Values saved under the names before 3.10
+  (`heat`, `light`) count for `heat_preset` and `color_preset`.
 - `limits`: per axis `min`/`max` or a colour list, values may name presets (`max: dim`). Any
   Home Assistant name: brightness/brightness_pct are one axis, rgb/hs/xy/color_temp_kelvin
   another. A light without colours takes a near-white colour as its nearest colour
@@ -157,8 +178,7 @@ classes:
   `on_single`/`on_double`/`on_hold` (pushbuttons), `on_emergency` (five button presses on,
   off, on, off, on within 3 s each: the limits are lifted for a minute), `on_morning`/
   `on_evening` (sun.sun), `on_after_start`/`on_before_end` (with `hours`). A value is a preset,
-  a list (the next one after the current) or a template. `full+warm` combines presets left to
-  right (a later colour replaces an earlier one); every part must be defined (3.0.5).
+  a list (the next one after the current) or a template.
 - Fields use Home Assistant's own field schema (as in a script's `fields:`): `name`,
   `description`, `required`, `advanced`, `example`, `default` and `selector`, any Home Assistant
   selector as it is (`boolean: {}`, `time: {}`, `number`, `select: {options: [...]}`...). Other
@@ -170,15 +190,16 @@ classes:
   temperature) / rate before the start the preset is applied; pausing or deleting the program
   before its start returns the heating. The room temperature is the thermostat's `temperature`
   feature. `mixin:` takes a class or a list (every program class that offers it).
-- `off` of a domain can be an alias (`defaults: climate: {'off': frost}`): the classes above just
+- `off` of a domain can be an alias (`variables: climate: {'off': frost}`): the classes above just
   say `off`, what it means is decided low. The `frost_protection` mixin of `global` (its field
-  switches it on, with the `frost` preset and `frost_temperature`) makes climate `off` frost
+  switches it on, with the `frost` constant and `frost_temperature`) makes climate `off` frost
   protection; without it `off` is a real off. `cover_insulation` (the `insulation` field, with
   `season`) is a mixin of `global` too: a fixed class can add mixins from its own fields in
   `base`, and the fields of its mixins are set in Configure with its own.
-- Light is never part of `on_entry` (a program ending does not switch the light). The `sync`
-  mixin of `global` is the explicit way: `on_sync` holds what a program's devices should be
-  (light included); `gungors.sync_program` (`uid`, the program card's sync button) runs it on
+- Light is never part of `on_entry` (a program ending does not switch the light). `on_sync` is
+  the explicit way: it holds what a program's devices should be (light included); each class
+  gives its own difference (global: light off, climate off, covers closed, cameras on; bedroom:
+  climate on, covers closed; `cover_insulation`: keepoptimal); `gungors.sync_program` (`uid`, the program card's sync button) runs it on
   every device of the running class program, over what the user did meanwhile.
 - `gungors.sync` and the button `button.gungor_customizations_evi_senkronla` (the integration's
   page, Settings > Devices & services > gungors) sync the whole house: every device runs `on_sync`

@@ -91,12 +91,12 @@ async def test_without_frost_protection_off_is_real_off(hass: HomeAssistant, cal
 async def test_house_sync(hass: HomeAssistant, calls) -> None:
     """`gungors.sync` and the integration's button: every device to its top layer's on_sync."""
     await setup_all(hass)
-    await async_get_defaults(hass).async_set(LIVE, {})
+    await async_get_defaults(hass).async_set(LIVE, {"global": {"insulation": False}})
     await hass.async_block_till_done()
     assert hass.states.get(LIGHT).state == "on"
     await hass.services.async_call(DOMAIN, "sync", {}, blocking=True)
     await hass.async_block_till_done()
-    # global's sync mixin: light off, climate off, cover closed
+    # global's on_sync (no insulation mixin to say keepoptimal): light off, climate off, cover closed
     assert hass.states.get(LIGHT).state == "off"
     assert hass.states.get(LIGHT).attributes["is_off"] is True
     assert hass.states.get(COVER).attributes["current_position"] == 0
@@ -109,12 +109,7 @@ async def test_house_sync_turns_cameras_on(hass: HomeAssistant, calls) -> None:
     from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: PLC0415
 
     await setup_all(hass)
-    import yaml  # noqa: PLC0415
-
-    data = yaml.safe_load(LIVE)
-    data["classes"]["sync"]["events"]["on_sync"]["camera"] = "on"
-    live = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
-    await async_get_defaults(hass).async_set(live, {})
+    await async_get_defaults(hass).async_set(LIVE, {})
     entry = MockConfigEntry(domain="eufy_security")
     entry.add_to_hass(hass)
     device = dr.async_get(hass).async_get_or_create(config_entry_id=entry.entry_id, identifiers={("eufy", "d1")})

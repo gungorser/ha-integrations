@@ -72,7 +72,7 @@ from homeassistant.util import color as color_util, dt as dt_util
 from ..const import DOMAIN
 from ..core import SOURCE_REMOTE, Feature, Request, register
 from ..classes import PREHEAT_EVENT, Instance as ClassInstance, Limit, Resolved
-from ..defaults import async_get_defaults, presets_shown
+from ..defaults import NO_PROGRAM, async_get_defaults, presets_shown
 from ..rules import (
     DOMAINS,
     NAMES,
@@ -660,14 +660,34 @@ class Program(Feature):
         _LOGGER.error("%s can't show %s (its colour modes: %s)", self.entity_id, what,
                       sorted(self.supported_color_modes or ()))
 
+    def _prog_context(self) -> dict[str, Any]:
+        """What a template reads as `program`: hours since the start and until the end of the
+        program on top (far away when it has no end, or there is none)."""
+        top = self._prog_class_top or ""
+        program = None
+        if top.startswith("program:"):
+            program = next(
+                (p for p in self._prog_active if (p.get("layer") or f"program:{p['uid']}") == top), None
+            )
+        if program is None:
+            return NO_PROGRAM
+        now = dt_util.utcnow()
+        start = dt_util.parse_datetime(program["start"]) if program.get("start") else None
+        end = dt_util.parse_datetime(program["end"]) if program.get("end") else None
+        return {
+            "elapsed_hours": (now - start).total_seconds() / 3600 if start else NO_PROGRAM["elapsed_hours"],
+            "remaining_hours": (end - now).total_seconds() / 3600 if end else NO_PROGRAM["remaining_hours"],
+        }
+
     def _prog_translate(self, clamp: bool = True) -> dict[str, dict[str, Any]]:
         manager = async_get_defaults(self.hass)
         layer = self._prog_layer()
         domain = self._prog_domain
         base: dict[str, dict[str, Any]] = {}
         if layer is not None:
+            context = self._prog_context()
             for name in layer.preset_names(domain):
-                values = manager.values(layer, domain, name)
+                values = manager.values(layer, domain, name, context)
                 if values is not None:
                     base[name] = values
         rules = self._prog_limits() if clamp else {}
@@ -1012,7 +1032,10 @@ class Program(Feature):
             spec = resolved.events.get(PREHEAT_EVENT) or {}
             preset = spec.get("climate") or resolved.event("on_entry", "climate")
             preset = preset[0] if isinstance(preset, list) and preset else preset
-            values = manager.values(resolved, "climate", str(preset)) if preset else None
+            # a program that has not started: the first window (deepsleep: the edge preset)
+            values = manager.values(
+                resolved, "climate", str(preset), {**NO_PROGRAM, "elapsed_hours": 0.0}
+            ) if preset else None
             target = (values or {}).get("temperature")
             if target is not None and spec.get("rate"):
                 chosen = (program, spec, str(preset), float(target))
