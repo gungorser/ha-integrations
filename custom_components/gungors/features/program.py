@@ -523,7 +523,20 @@ class Program(Feature):
         top, the whole-house sync) now, overriding what the user did (a light that is off is
         turned on for it). False when this device is not at that program (another one is on
         top) or it defines nothing for this domain."""
-        if not self._prog_ready or (layer is not None and self._prog_class_top != layer):
+        if not self._prog_ready:
+            return False
+        window = self._prog_cp_open if self._prog_domain == "climate" else None
+        if window is not None and layer in (None, window.get("layer")):
+            # Preheat is part of its program (for heating): a sync in the window applies the
+            # program's heating, not the layer below that is on top until the program starts.
+            data = self.gw_preset_data(window["preset"])
+            if not data:
+                return False
+            _LOGGER.debug("%s: on_sync in the preheat window -> %s %s", self.entity_id, window["preset"], data)
+            self._prog_selected = window["preset"]
+            await self.gw_request(Request(data, tags={TAG}, preset=window["preset"]))
+            return True
+        if layer is not None and self._prog_class_top != layer:
             return False
         preset = self.gw_event_choice("on_sync")
         if preset is None or preset not in self.gw_presets():
@@ -888,8 +901,17 @@ class Program(Feature):
             elif current in (None, "off"):
                 self._prog_selected = "on"
         elif domain == "climate" and "hvac_mode" in data:
+            frost = self._prog_off_temperature()
+            temperature = data.get("temperature", self.target_temperature)
+            at_frost = (data["hvac_mode"] == HVACMode.HEAT and frost is not None
+                        and temperature is not None and abs(float(temperature) - frost) < 0.05)
             if data["hvac_mode"] == HVACMode.OFF:
                 self._prog_selected = "off"
+            elif at_frost:
+                # heating at the frost temperature is the `off` alias (a device telling its
+                # state after a restart), not a turn-on
+                if current in (None, "off"):
+                    self._prog_selected = "off"
             elif current in (None, "off"):
                 self._prog_selected = "on"
         elif domain == "cover" and (data.get("position") is not None or data.get("stop")):
@@ -1065,6 +1087,7 @@ class Program(Feature):
                     if preset in self.gw_presets():
                         self._prog_cp_open = opened = {
                             "key": key, "at": program["start"], "preset": preset,
+                            "layer": program.get("layer") or f"program:{program['uid']}",
                             "opened": dt_util.as_local(now).isoformat(), "before": self._prog_selected,
                         }
                         plan.update(start=opened["opened"], active=True)

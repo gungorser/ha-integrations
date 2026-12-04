@@ -133,3 +133,32 @@ async def test_camera_only_on_off(hass: HomeAssistant) -> None:
 
     with pytest.raises(vol.Invalid, match="camera is 'on' or 'off'"):
         parse_config({"classes": {"x": {"ui": "fixed", "events": {"on_sync": {"camera": "dim"}}}}})
+
+
+async def test_frost_off_survives_the_device_coming_back(hass: HomeAssistant, calls) -> None:
+    """Live 2026-12-04: after a restart the thermostat told `heat 5` (frost, the `off`
+    alias); that is not a turn-on: the selection stays `off`, a rerun keeps 5 °C
+    (it had become `on`, and with 3.10.0 `on` heated every room at 18 °C)."""
+    from .test_program import TRV, trv  # noqa: PLC0415
+
+    await setup_all(hass)
+    await async_get_defaults(hass).async_set(LIVE, {"global": {"frost_protection": True, "heat_preset": "rest"}})
+    trv(hass, "heat", 21)
+    await hass.async_block_till_done()
+    entity = hass.data[DOMAIN][ENTITIES][THERMOSTAT]
+    await entity.gw_event("on_entry", preset="off")
+    await hass.async_block_till_done()
+    assert hass.states.get(THERMOSTAT).attributes["preset"] == "off"
+    entity._link_sent_at = 0  # long after our own command: the device speaks for itself
+    hass.states.async_set(TRV, "unknown", {})
+    await hass.async_block_till_done()
+    entity._gw_hvac_mode = entity._gw_target_temp = None  # a restart: nothing known of the device yet
+    trv(hass, "heat", 5)
+    await hass.async_block_till_done()
+    assert hass.states.get(THERMOSTAT).attributes["preset"] == "off"
+    entity._prog_started = False  # a restart's first refresh reruns the selection
+    await entity._prog_refresh()
+    await hass.async_block_till_done()
+    state = hass.states.get(THERMOSTAT)
+    assert (state.state, state.attributes["temperature"], state.attributes["preset"]) == ("off", 5, "off")
+    assert hass.states.get(TRV).attributes["temperature"] == 5
