@@ -343,3 +343,31 @@ async def test_preheat_window_opened_while_the_device_was_away(
     await tick(hass, freezer, timedelta(minutes=6))
     assert thermostat.extra_state_attributes["preheat"]["active"] is True
     assert hass.states.get(TRV).attributes["temperature"] == 23
+
+
+async def test_sync_in_the_preheat_window_applies_the_programs_heating(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """Live 2026-12-04: a sync while a window was open ran on_sync of the layer on top
+    (global: `off`) and the preheat stopped. Preheat is part of its program for heating."""
+    from custom_components.gungors.program import async_get_manager  # noqa: PLC0415
+
+    await setup_all(hass)
+    thermostat = hass.data["climate"].get_entity(THERMOSTAT)
+    thermostat._gw_current_temp = 17
+    await add_entry(hass, "Bebek", bedroom(heat_preset="warm", preheat=True, preheat_rate=6),
+                    timedelta(hours=2), timedelta(hours=10))
+    await tick(hass, freezer, timedelta(hours=1, minutes=1))
+    assert hass.states.get(TRV).attributes["temperature"] == 23
+    manager = async_get_manager(hass)
+    uid = next(p["uid"] for p in manager.programs() if p["summary"] == "Bebek")
+    await manager.async_sync_all()  # the whole-house sync button
+    await hass.async_block_till_done()
+    state = hass.states.get(TRV)
+    assert (state.state, state.attributes["temperature"]) == ("heat", 23)
+    await hass.services.async_call("climate", "set_hvac_mode", {"entity_id": THERMOSTAT, "hvac_mode": "off"}, blocking=True)
+    await hass.async_block_till_done()
+    await manager.async_sync_all()
+    await hass.async_block_till_done()
+    assert hass.states.get(TRV).attributes["temperature"] == 23
+    assert thermostat.extra_state_attributes["preheat"]["active"] is True
