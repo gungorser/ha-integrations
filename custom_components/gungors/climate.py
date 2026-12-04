@@ -82,7 +82,46 @@ class GungorsClimate(GungorsEntity, ClimateEntity):
         ClimateEntityFeature.TARGET_TEMPERATURE
         | ClimateEntityFeature.TURN_ON
         | ClimateEntityFeature.TURN_OFF
+        | ClimateEntityFeature.PRESET_MODE
     )
+
+    # --- presets (the heating presets of the default classes: warm, cozy, rest ...) ----
+
+    def _gw_named_presets(self) -> list[str]:
+        """The class presets with a temperature, for the thermostat screen (not on/off, and
+        not the alias target of `off`: that is the Off mode)."""
+        presets = getattr(self, "gw_presets", None)
+        if presets is None:
+            return []
+        try:
+            values = presets()
+        except Exception:  # noqa: BLE001  (classes not ready)
+            return []
+        off = values.get("off") or {}
+        return [
+            name for name, v in values.items()
+            if name not in ("on", "off") and v.get("temperature") is not None
+            and not (off.get("temperature") is not None and v.get("temperature") == off.get("temperature")
+                     and off.get("hvac_mode") == "heat" and name == self._gw_off_alias())
+        ]
+
+    def _gw_off_alias(self) -> str | None:
+        resolved = getattr(self, "_prog_layer", lambda: None)()
+        return (resolved.aliases.get("climate", {}).get("off") if resolved is not None else None)
+
+    @property
+    def preset_modes(self) -> list[str] | None:
+        return self._gw_named_presets() or None
+
+    @property
+    def preset_mode(self) -> str | None:
+        selected = getattr(self, "_prog_selected", None)
+        return selected if selected in self._gw_named_presets() else None
+
+    async def async_set_preset_mode(self, preset_mode: str) -> None:
+        data = self.gw_preset_data(preset_mode)
+        if data:
+            await self.gw_request(Request(data, preset=preset_mode))
 
     def __init__(self, name, unique_id, features, options) -> None:
         super().__init__(name, unique_id, features, options)
@@ -152,11 +191,17 @@ class GungorsClimate(GungorsEntity, ClimateEntity):
 
     @property
     def hvac_mode(self) -> HVACMode | None:
+        """What Home Assistant shows. At the `off` preset when `off` is an alias (frost
+        protection: the thermostat keeps heating at the frost temperature) this is `off`,
+        and `heat` brings back the remembered temperature (async_set_hvac_mode)."""
+        at_off = getattr(self, "gw_at_off", None)
+        if self._gw_hvac_mode == HVACMode.HEAT and at_off is not None and at_off():
+            return HVACMode.OFF
         return self._gw_hvac_mode
 
     @property
     def hvac_action(self) -> HVACAction:
-        if self._gw_hvac_mode == HVACMode.OFF:
+        if self.hvac_mode == HVACMode.OFF:
             return HVACAction.OFF
         return HVACAction.HEATING if self.gw_heating else HVACAction.IDLE
 
