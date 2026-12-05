@@ -599,3 +599,9 @@ Bump `version` in `custom_components/gungors/manifest.json`, commit, publish a G
 (`vX.Y.Z`), update it in HACS and restart Home Assistant.
 
 Claude: no agent; the main session works here following [CLAUDE.md](CLAUDE.md) (rules, release checklist).
+
+## Icon set
+
+The integration serves `/gungors_static/gungors-icons.js` and loads it in every frontend, which registers the
+`gungors` icon set. `icon: gungors:logo` (e.g. a dashboard in `lovelace:`) shows the Gungors logo (house + G) as a
+one-colour icon in the theme colour.

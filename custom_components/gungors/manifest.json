@@ -2,7 +2,9 @@
   "domain": "gungors",
   "name": "Gungor Customizations",
   "after_dependencies": [
-    "mqtt"
+    "mqtt",
+    "frontend",
+    "http"
   ],
   "codeowners": [
     "@gungorser"
@@ -18,5 +20,5 @@
     "ical>=10.0.0"
   ],
   "single_config_entry": true,
-  "version": "3.11.0"
+  "version": "3.12.0"
 }

@@ -92,6 +92,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
     data = hass.data.setdefault(DOMAIN, {})
     data[DATA_HASS_CONFIG] = config
+    await _async_register_icons(hass)
     yaml_conf = config.get(DOMAIN) or {}
     if hass.config_entries.async_entries(DOMAIN):
         _warn_yaml(hass, yaml_conf)
@@ -193,6 +194,19 @@ def _warn_yaml(hass: HomeAssistant, yaml_conf: dict[str, Any]) -> None:
         translation_key="yaml_ignored",
         translation_placeholders={"keys": ", ".join(f"gungors: {k}:" for k in keys)},
     )
+
+
+async def _async_register_icons(hass: HomeAssistant) -> None:
+    """Serve the gungors icon set (icon: gungors:logo) and load it in every frontend."""
+    if "http" not in hass.config.components or "frontend" not in hass.config.components:
+        return
+    from homeassistant.components.frontend import add_extra_js_url  # noqa: PLC0415
+    from homeassistant.components.http import StaticPathConfig  # noqa: PLC0415
+
+    url = "/gungors_static/gungors-icons.js"
+    path = hass.config.path("custom_components", DOMAIN, "frontend", "gungors-icons.js")
+    await hass.http.async_register_static_paths([StaticPathConfig(url, path, False)])
+    add_extra_js_url(hass, url)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
