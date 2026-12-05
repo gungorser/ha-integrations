@@ -87,6 +87,7 @@ _LOGGER = logging.getLogger(__name__)
 
 KEY = "program"
 TAG = "program"
+BASELINE_MODES = ("global", "calendar")
 ATTR_PROGRAM = "program"
 # Tag of the request the popup's "Yine de uygula" (gungors.program_allow) replays.
 CONFIRM_TAG = "program_confirm"
@@ -289,7 +290,10 @@ def _own_conf(value: Any) -> dict[str, Any]:
 class Program(Feature):
     feature_name = KEY
     schema = _own_conf
-    services = {"program_allow": ({}, "gw_program_allow")}
+    services = {
+        "program_allow": ({}, "gw_program_allow"),
+        "apply_baseline": ({vol.Required("mode"): vol.In(BASELINE_MODES)}, "gw_apply_baseline"),
+    }
 
     _prog_active: list[dict[str, Any]] = []
     _prog_given: list[dict[str, Any]] = []
@@ -548,6 +552,88 @@ class Program(Feature):
         self._prog_selected = preset
         await self.gw_request(Request(data, tags={TAG}, preset=preset))
         return True
+
+    # --- baseline (the Gereksiz menu) ----------------------------------------
+
+    def _prog_baseline(self, mode: str) -> tuple[str, dict[str, Any]]:
+        """The preset `on_sync` gives this device in `mode` and its values: `global` reads the
+        fixed classes alone, `calendar` the layer on top (the open programs). Nothing defined
+        for the domain: `off`."""
+        manager = async_get_defaults(self.hass)
+        domain = self._prog_domain
+        if mode == "global":
+            fixed = manager.fixed()
+            layer, context, clamp = (fixed[-1] if fixed else None), NO_PROGRAM, False
+        else:
+            layer, context, clamp = self._prog_layer(), self._prog_context(), True
+        name = layer.event("on_sync", domain) if layer is not None else None
+        if isinstance(name, list):
+            name = name[0] if name else None
+        name = str(name) if name is not None else "off"
+        values = None
+        if layer is not None:
+            values = (self.gw_presets().get(name) if clamp else None) or manager.values(
+                layer, domain, name, context)
+            if values is None and name != "off":
+                name, values = "off", manager.values(layer, domain, "off", context)
+        if values is None:
+            values = {"on": False} if domain == "light" else {"hvac_mode": "off"} if domain == "climate" else {"position": 0}
+        return name, values
+
+    def gw_baseline(self, mode: str) -> dict[str, Any]:
+        """Where this device should be in `mode` and whether it is somewhere else (exact
+        comparison, no tolerance)."""
+        domain = self._prog_domain
+        name, values = self._prog_baseline(mode)
+        deviates = False
+        if domain == "light":
+            if values.get("on") is False:
+                expected: dict[str, Any] = {"state": "off"}
+                deviates = bool(self.is_on)
+            else:
+                own = self._prog_light_values(values)
+                expected = {"state": "on", **{k: list(v) if isinstance(v, tuple) else v for k, v in own.items()}}
+                deviates = not self.is_on
+                if self.is_on:
+                    for key, current in (
+                        ("brightness", self.brightness),
+                        ("rgb_color", self.rgb_color),
+                        ("color_temp_kelvin", self.color_temp_kelvin),
+                    ):
+                        wanted = own.get(key)
+                        if wanted is None or current is None:
+                            continue
+                        if (tuple(wanted) if key == "rgb_color" else wanted) != (
+                            tuple(current) if key == "rgb_color" else current
+                        ):
+                            deviates = True
+        elif domain == "climate":
+            heat = name != "off" and values.get("hvac_mode") == "heat"
+            if not heat:
+                expected = {"state": "off"}
+                deviates = not self.gw_at_off()
+            else:
+                temperature = values.get("temperature")
+                expected = {"state": "heat", **({"temperature": float(temperature)} if temperature is not None else {})}
+                deviates = self.gw_at_off() or (
+                    temperature is not None and self.target_temperature is not None
+                    and float(self.target_temperature) != float(temperature))
+        else:
+            position = int(round(float(values.get("position", 0))))
+            expected = {"state": "position", "position": position}
+            current = self.current_cover_position
+            deviates = current is not None and int(current) != position
+        return {"entity_id": self.entity_id, "mode": mode, "preset": name,
+                "expected": expected, "deviates": bool(deviates)}
+
+    async def gw_apply_baseline(self, mode: str) -> None:
+        """Bring this device to its baseline now (the Gereksiz menu's button)."""
+        if mode == "calendar" and await self.gw_sync():
+            return
+        name, values = self._prog_baseline(mode)
+        data = self.gw_preset_data(name, clamp=False, presets={name: values})
+        if data:
+            await self.gw_request(Request(data, tags={TAG}))
 
     async def _prog_emergency(self, preset: str) -> bool:
         """on_emergency: the limits are lifted for SUSPEND s and the preset applies."""
@@ -822,9 +908,13 @@ class Program(Feature):
                 return float(temperature)
         return None
 
-    def gw_preset_data(self, name: str, clamp: bool = True) -> dict[str, Any]:
-        """The request that applies a preset now (a pushbutton, a rerun)."""
-        presets = self.gw_presets(clamp)
+    def gw_preset_data(
+        self, name: str, clamp: bool = True, presets: dict[str, dict[str, Any]] | None = None
+    ) -> dict[str, Any]:
+        """The request that applies a preset now (a pushbutton, a rerun); `presets`: the
+        values to read the name from (a baseline), else this entity's presets."""
+        if presets is None:
+            presets = self.gw_presets(clamp)
         values = presets.get(name)
         if values is None:
             return {}

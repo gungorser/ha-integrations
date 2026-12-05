@@ -207,6 +207,16 @@ classes:
   only use of the `camera` domain (events only, no presets): every camera is switched on, also
   one switched off by hand; a camera without on/off (Eufy) through its device's
   `..._camera_enabled` switch.
+- Baseline (the Gereksiz menu, 3.11): websocket `gungors/baseline` (`mode: global|calendar`, optional
+  `entity_ids`) says for each gungors device where it should be and whether it deviates, no
+  state kept. `global` reads `on_sync` of the fixed classes alone, `calendar` the layer on top
+  (the open programs together, as the sync button does); nothing defined for the domain means
+  `off` (cover: closed); a device in no open program is judged by the fixed classes. The
+  comparison is exact (no tolerance): light off / on and its brightness, colour, colour
+  temperature; climate off (frost alias counts) / heating and the target temperature; cover
+  position. Each answer: `entity_id`, `mode`, `preset`, `expected` (`state` off|on|heat|position,
+  values), `deviates`. Entities that are not gungors devices are not answered (their baseline is
+  off). Service `gungors.apply_baseline` (`entity_id`, `mode`) brings a device to it.
 - Climate `off` as an alias (frost protection) keeps the physical thermostat heating at the frost
   temperature, but the wrapper reports `hvac_mode: off` / `hvac_action: off` to Home Assistant
   (thermostat screen, automations); `is_off` (every gungors entity has it) says the same for cards.

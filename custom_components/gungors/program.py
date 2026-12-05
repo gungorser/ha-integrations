@@ -850,6 +850,19 @@ class ProgramManager:
                 done += 1
         _LOGGER.info("sync '%s': %d devices", instance.summary, done)
 
+    def baseline(self, mode: str, entity_ids: list[str] | None = None) -> list[dict[str, Any]]:
+        """Each gungors device with where it should be in `mode` (`global`: the fixed classes,
+        `calendar`: the open programs on top) and whether it deviates (the Gereksiz menu).
+        Entities that are not gungors devices (a TV, a fan, a plug) are not here: their
+        baseline is off."""
+        wanted = set(entity_ids) if entity_ids is not None else None
+        return [
+            entity.gw_baseline(mode)
+            for entity_id, entity in sorted(self.entities.items())
+            if wanted is None or entity_id in wanted
+            if entity._prog_ready
+        ]
+
     async def async_sync_all(self) -> int:
         """The whole-house sync (the integration's sync button, `gungors.sync`): every device
         runs `on_sync` of the layer on its top (a program, else the fixed classes)."""
