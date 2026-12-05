@@ -295,6 +295,7 @@ class ProgramCalendar(CalendarEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
+            "on_hold": self._manager.on_hold,
             "paused": self._manager.paused_now(),
             "preheating": sorted({k.split("|", 1)[0] for k in self._manager.preheating()}),
             "pinned": sorted(self._manager.pinned),

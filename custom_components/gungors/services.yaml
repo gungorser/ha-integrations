@@ -177,6 +177,10 @@ sync_program:
 
 sync: {}
 
+hold_programs: {}
+
+resume_programs: {}
+
 apply_baseline:
   target:
     entity:

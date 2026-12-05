@@ -398,6 +398,12 @@ cover:
   entries in `no_resume` are not resumed when the run ends (stop or duration; a pause of
   the run still resumes them): their occurrence stays paused until its own end, as if
   the user had paused it ("ended early for that day").
+- Hold (Home/Away): `gungors.hold_programs` / `gungors.resume_programs` and the switch
+  `switch.gungor_customizations_tatil_modu` (on = away) put the whole calendar on hold: no
+  program runs, starts or is preheated for (timeless runs included) and the devices follow the
+  fixed classes alone; there is no separate holiday behaviour. The hold is stored (kept over a
+  restart), the calendar's `on_hold` attribute shows it, and entries keep their own pauses.
+  Lifting it applies the running programs again as at a start.
 - Preheat: a thermostat with `- program: {preheat: {rate: 1.5}}` (°C per hour; `max`
   how early at most, 3 h when not given) is at a program's temperature `min` by the
   program's start. (target - room temperature) / rate before the
