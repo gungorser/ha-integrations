@@ -403,7 +403,16 @@ cover:
   program runs, starts or is preheated for (timeless runs included) and the devices follow the
   fixed classes alone; there is no separate holiday behaviour. The hold is stored (kept over a
   restart), the calendar's `on_hold` attribute shows it, and entries keep their own pauses.
-  Lifting it applies the running programs again as at a start.
+  Lifting it applies the running programs again as at a start. The switch (Home/Away) puts the
+  calendar on hold first, then syncs the house (`on_sync` of the fixed classes); turning it off
+  lifts the hold, then syncs again.
+- Timeless programs have a switch each, `switch.gungor_customizations_<name>` (created and
+  removed with the program): on while the program has a run (attribute `program_state`:
+  running, paused, scheduled), turning it on starts the run (`gungors.start_program`), off ends it.
+  A timeless program may be a class program (`class:`, `target:`, `fields:`, `timeless: <uid>`).
+- One program per room: a class program running on a device that a timeless run also holds
+  is paused when the run starts (and resumes when it ends); a timed class program that starts
+  after a run ends the run (its switch goes off). Not while the calendar is on hold.
 - Preheat: a thermostat with `- program: {preheat: {rate: 1.5}}` (°C per hour; `max`
   how early at most, 3 h when not given) is at a program's temperature `min` by the
   program's start. (target - room temperature) / rate before the

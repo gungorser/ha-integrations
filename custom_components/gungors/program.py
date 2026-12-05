@@ -622,6 +622,40 @@ class ProgramManager:
 
         await self.async_change(remove)
 
+    def _override_runs(self, running: list[Instance]) -> set[str]:
+        """One program per room: a timed class program that started after a timeless run
+        and shares a device with it ends the run (its entry leaves the calendar). Not while
+        the calendar is on hold. The uids of the ended runs."""
+        if self.on_hold:
+            return set()
+        timed = [
+            i for i in running
+            if i.program is not None and i.program.klass and i.program.timeless is None
+            and self._key(i) not in self.paused
+        ]
+        ended: set[str] = set()
+        for run in running:
+            if run.program is None or run.program.timeless is None:
+                continue
+            devices = self.resolve(run.program)
+            for other in timed:
+                assert other.program is not None
+                if other.start > run.start and devices & self.resolve(other.program):
+                    ended.add(run.uid)
+                    _LOGGER.info("Run '%s' ended by '%s' (same room)", run.summary, other.summary)
+                    break
+        if ended:
+            self.calendar.events = [e for e in self.calendar.events if e.uid not in ended]
+        return ended
+
+    def _same_room(self, a: Instance, b: Instance) -> bool:
+        """Two class programs on a common device (one program per room)."""
+        assert a.program is not None and b.program is not None
+        return bool(
+            a.program.klass and b.program.klass
+            and self.resolve(a.program) & self.resolve(b.program)
+        )
+
     def _drop_ended_runs(self, now: datetime.datetime) -> bool:
         """Remove the entries of runs that ended (by their duration). True if any."""
         ended = {
@@ -834,6 +868,13 @@ class ProgramManager:
         await self._async_save()
         self._changed()
         await self.async_refresh()
+
+    async def async_set_away(self, away: bool) -> None:
+        """Home/Away: away puts the calendar on hold first, then syncs the house (every device
+        to `on_sync` of the fixed classes); home lifts the hold, then syncs again (the
+        programs running now)."""
+        await self.async_set_hold(away)
+        await self.async_sync_all()
 
     async def async_pause(self, uid: str) -> None:
         """Pause the running occurrence of entry `uid` until resumed or its end."""
@@ -1073,6 +1114,10 @@ class ProgramManager:
             and i.program.timeless is None
         ] if not self.on_hold else []
         dropped = self._drop_ended_runs(now)
+        overridden = self._override_runs(running)
+        if overridden:
+            dropped = True
+            running = [i for i in running if i.uid not in overridden]
         if self._update_run_pauses(running, coming) or dropped:
             await self._async_save()
             self._changed()
@@ -1204,7 +1249,7 @@ class ProgramManager:
                     continue
                 if other.program.timeless is not None and other.start > run.start:
                     continue  # a newer run wins
-                if self._instances_conflict(run, other):
+                if self._instances_conflict(run, other) or self._same_room(run, other):
                     self.paused.add(key)
                     self.paused_by[key] = run_key
                     changed_any = True
