@@ -443,3 +443,58 @@ async def test_hold_stops_programs_and_away_switch_follows_it(
     await hass.async_block_till_done()
     assert manager.on_hold is False
     assert hass.states.get(TRV).attributes["temperature"] == 23
+
+
+async def test_timeless_switch_and_one_program_per_room(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """A timeless program has a stateful switch; a timed class program starting later in the
+    same room ends the run (the switch goes off); a run started over a running timed one
+    pauses it; Away holds the calendar then syncs."""
+    import json  # noqa: PLC0415
+
+    from custom_components.gungors.program import async_get_manager  # noqa: PLC0415
+
+    await setup_all(hass)
+    manager = async_get_manager(hass)
+    await hass.services.async_call(
+        "gungors", "save_timeless_program",
+        {"entity_id": "calendar.program", "summary": "Kaan uyku",
+         "description": json.dumps(bedroom(heat_preset="cozy"))}, blocking=True)
+    await hass.async_block_till_done()
+    switch = "switch.gungor_customizations_kaan_uyku"
+    assert hass.states.get(switch).state == "off"
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "on"
+    assert hass.states.get(switch).attributes["program_state"] == "running"
+    await hass.services.async_call("switch", "turn_off", {"entity_id": switch}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "off"
+    # a timed program starting later in the room ends the run
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    await hass.async_block_till_done()
+    await add_entry(hass, "Bebek", bedroom(heat_preset="warm"), timedelta(minutes=10), timedelta(hours=5))
+    assert hass.states.get(switch).state == "on"
+    await tick(hass, freezer, timedelta(minutes=11))
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "off"
+    assert not manager.is_running(next(iter(manager.timeless)))
+    # a run started over the running timed program pauses it
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "on"
+    assert manager.paused_now() != []
+    # Away: hold, then sync
+    await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.gungor_customizations_tatil_modu"}, blocking=True)
+    await hass.async_block_till_done()
+    assert manager.on_hold is True
+    await hass.services.async_call("switch", "turn_off", {"entity_id": "switch.gungor_customizations_tatil_modu"}, blocking=True)
+    await hass.async_block_till_done()
+    assert manager.on_hold is False
+    # deleting the program removes its switch
+    uid = next(iter(manager.timeless))
+    await hass.services.async_call("gungors", "delete_timeless_program",
+                                   {"entity_id": "calendar.program", "uid": uid}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch) is None

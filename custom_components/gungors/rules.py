@@ -469,11 +469,15 @@ def _target_list(target: Any) -> tuple[str, ...]:
 def _parse_class_program(data: dict[str, Any]) -> Program:
     """`class: bedroom`, `target`, `fields`, optional `start`/`end` (the class and its
     fields are checked against the default classes by the program manager)."""
-    unknown = set(map(str, data)) - {"class", "target", "fields", "start", "end"}
+    unknown = set(map(str, data)) - {"class", "target", "fields", "start", "end", "timeless"}
     if unknown:
         raise vol.Invalid(
-            f"unknown keys: {', '.join(sorted(unknown))} (known: class, target, fields, start, end)"
+            f"unknown keys: {', '.join(sorted(unknown))} "
+            "(known: class, target, fields, start, end, timeless)"
         )
+    timeless = data.get("timeless")
+    if timeless is not None and (not isinstance(timeless, str) or not timeless.strip()):
+        raise vol.Invalid("timeless: the uid of a timeless program")
     klass = data.get("class")
     if not isinstance(klass, str) or not klass.strip():
         raise vol.Invalid("class: the name of a program class")
@@ -483,6 +487,7 @@ def _parse_class_program(data: dict[str, Any]) -> Program:
     sun = {k: parse_sun_time(k, data[k]) for k in ("start", "end") if data.get(k) is not None}
     return Program(
         target=_target_list(data.get("target")), klass=klass.strip(),
+        timeless=timeless.strip() if timeless else None,
         fields=tuple(sorted((LEGACY_FIELDS.get(str(k), str(k)), _plain(v)) for k, v in fields.items())),
         **sun,
     )
