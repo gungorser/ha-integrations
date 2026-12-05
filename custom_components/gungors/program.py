@@ -569,6 +569,19 @@ class ProgramManager:
         start, end = self._run_window(start, duration)
         item = self.timeless[uid]
         program = self._parse_timeless(item["summary"], item["description"])
+        if not self.on_hold and program.klass:
+            now = dt_util.now()
+            devices = self.resolve(program)
+            for other in self.instances(now, now + datetime.timedelta(microseconds=1)):
+                if (
+                    other.program is not None and other.program.klass
+                    and other.program.timeless is None and self._key(other) not in self.paused
+                    and start <= now and devices & self.resolve(other.program)
+                ):
+                    raise HomeAssistantError(
+                        f"'{item['summary']}' cannot start: the timed program '{other.summary}' "
+                        "runs in the same room and wins"
+                    )
         event = Event(
             summary=item["summary"],
             dtstart=start.replace(tzinfo=None),
