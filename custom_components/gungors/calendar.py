@@ -21,6 +21,7 @@ Timeless programs (no time of their own) are kept by the manager:
 `gungors.start_program` / `stop_program` (`uid` or the name, optional `duration`,
 `start` and `no_resume`) run them. `gungors.pin_program` pins an entry or a timeless program. The
 websocket command `gungors/programs` lists them all with their state;
+websocket command `gungors/baseline` says which devices deviate from a baseline;
 `gungors/conflicts` lists what a run would pause (`uid`, optional `start`, `duration`).
 """
 from __future__ import annotations
@@ -117,6 +118,7 @@ async def async_setup_platform(
         websocket_api.async_register_command(hass, ws_programs)
         websocket_api.async_register_command(hass, ws_conflicts)
         websocket_api.async_register_command(hass, ws_classes)
+        websocket_api.async_register_command(hass, ws_baseline)
         hass.data[DOMAIN][DATA_WS] = True
 
 
@@ -129,6 +131,22 @@ def ws_classes(
     from .defaults import class_forms  # noqa: PLC0415
 
     connection.send_result(msg["id"], class_forms(async_get_defaults(hass)))
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "gungors/baseline",
+    vol.Required("mode"): vol.In(("global", "calendar")),
+    vol.Optional("entity_ids"): [cv.entity_id],
+})
+@callback
+def ws_baseline(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """Where each gungors device should be in the baseline `global` or `calendar` and
+    whether it deviates (the Gereksiz menu's card)."""
+    connection.send_result(
+        msg["id"], {"devices": async_get_manager(hass).baseline(msg["mode"], msg.get("entity_ids"))}
+    )
 
 
 @websocket_api.websocket_command({vol.Required("type"): "gungors/programs"})

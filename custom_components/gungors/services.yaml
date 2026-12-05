@@ -176,3 +176,14 @@ sync_program:
         text:
 
 sync: {}
+
+apply_baseline:
+  target:
+    entity:
+      integration: gungors
+  fields:
+    mode:
+      required: true
+      selector:
+        select:
+          options: [global, calendar]
