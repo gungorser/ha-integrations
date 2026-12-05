@@ -53,10 +53,10 @@ PLATFORMS = [
 ]
 
 # The config entry's own entities: the Budget Thuis sensors and the whole-house sync button.
-ENTRY_PLATFORMS = [Platform.BUTTON, Platform.SENSOR]
+ENTRY_PLATFORMS = [Platform.BUTTON, Platform.SENSOR, Platform.SWITCH]
 
 # The config entry's own entities: the Budget Thuis sensors and the whole-house sync button.
-ENTRY_PLATFORMS = [Platform.BUTTON, Platform.SENSOR]
+ENTRY_PLATFORMS = [Platform.BUTTON, Platform.SENSOR, Platform.SWITCH]
 
 CONFIG_SCHEMA = vol.Schema(
     {
@@ -155,6 +155,19 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         await async_get_manager(hass).async_sync_all()
 
     hass.services.async_register(DOMAIN, "sync", sync_house)
+
+    async def hold_programs(_call: ServiceCall) -> None:
+        from .program import async_get_manager  # noqa: PLC0415
+
+        await async_get_manager(hass).async_set_hold(True)
+
+    async def resume_programs(_call: ServiceCall) -> None:
+        from .program import async_get_manager  # noqa: PLC0415
+
+        await async_get_manager(hass).async_set_hold(False)
+
+    hass.services.async_register(DOMAIN, "hold_programs", hold_programs)
+    hass.services.async_register(DOMAIN, "resume_programs", resume_programs)
 
     return True
 

@@ -413,3 +413,33 @@ async def test_sync_in_the_preheat_window_leaves_the_programs_light_and_cover(
     assert hass.states.get(LIGHT).state == "off"
     assert (len(calls.of("light", "turn_on", LAMP)), len(calls.of("cover", "set_cover_position", BLIND))) == before
     assert hass.states.get(TRV).attributes["temperature"] == 23
+
+
+async def test_hold_stops_programs_and_away_switch_follows_it(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """Home/Away: away = the whole calendar on hold (a running program lifts, the device
+    follows the fixed classes), stored; home = the program applies again."""
+    from custom_components.gungors.program import async_get_manager  # noqa: PLC0415
+
+    await setup_all(hass)
+    await add_entry(hass, "Bebek", bedroom(heat_preset="warm"), timedelta(hours=-1), timedelta(hours=10))
+    await tick(hass, freezer, timedelta(minutes=1))
+    assert hass.states.get(TRV).attributes["temperature"] == 23
+    manager = async_get_manager(hass)
+    await hass.services.async_call("gungors", "hold_programs", {}, blocking=True)
+    await hass.async_block_till_done()
+    assert manager.on_hold is True
+    assert hass.states.get("calendar.program").attributes["on_hold"] is True
+    assert manager.paused_now() == []  # a hold is not a pause of the entries
+    # the program's limit (min 23) is lifted: a request below it is no longer brought up
+    await hass.services.async_call(
+        "climate", "set_temperature", {"entity_id": THERMOSTAT, "temperature": 20}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(TRV).attributes["temperature"] == 20
+    stored = await manager._store.async_load()
+    assert stored["on_hold"] is True
+    await hass.services.async_call("gungors", "resume_programs", {}, blocking=True)
+    await hass.async_block_till_done()
+    assert manager.on_hold is False
+    assert hass.states.get(TRV).attributes["temperature"] == 23

@@ -273,6 +273,8 @@ class ProgramManager:
         # Resumed by the user while a run conflicts: not paused again by runs.
         self.kept: set[str] = set()
         self.pinned: set[str] = set()
+        # Whole calendar on hold (the Home/Away switch): no program runs or preheats.
+        self.on_hold = False
         # Entries a run does not resume at its end: run entry uid -> entry uids.
         self.no_resume: dict[str, list[str]] = {}
         # Timeless programs: uid -> {"summary", "description"}.
@@ -295,6 +297,7 @@ class ProgramManager:
                 self.paused_by = dict(data.get("paused_by", {}))
                 self.kept = set(data.get("kept", []))
                 self.pinned = set(data.get("pinned", []))
+                self.on_hold = bool(data.get("on_hold", False))
                 self.timeless = dict(data.get("timeless", {}))
                 self.no_resume = {k: list(v) for k, v in data.get("no_resume", {}).items()}
                 self.preheated = dict(data.get("preheated", {}))
@@ -422,6 +425,7 @@ class ProgramManager:
             "paused_by": dict(sorted(self.paused_by.items())),
             "kept": sorted(self.kept),
             "pinned": sorted(self.pinned),
+            "on_hold": self.on_hold,
             "timeless": self.timeless,
             "no_resume": dict(sorted(self.no_resume.items())),
             "preheated": dict(sorted(self.preheated.items())),
@@ -820,6 +824,17 @@ class ProgramManager:
             "active": any(i.get("active") for i in infos),
         }
 
+    async def async_set_hold(self, hold: bool) -> None:
+        """Put the whole calendar on hold (or lift it): while on hold no program runs, none
+        starts and none is preheated for, timeless runs included, so every device follows
+        the fixed classes. Occurrences keep their own pause marks; the hold is stored."""
+        if self.on_hold == hold:
+            return
+        self.on_hold = hold
+        await self._async_save()
+        self._changed()
+        await self.async_refresh()
+
     async def async_pause(self, uid: str) -> None:
         """Pause the running occurrence of entry `uid` until resumed or its end."""
         keys = {self._key(i) for i in self._running(uid)}
@@ -1056,13 +1071,16 @@ class ProgramManager:
             i for i in self.instances(now, now + PREHEAT_HORIZON)
             if i.start > now and i.program is not None and i.program.preheat
             and i.program.timeless is None
-        ]
+        ] if not self.on_hold else []
         dropped = self._drop_ended_runs(now)
         if self._update_run_pauses(running, coming) or dropped:
             await self._async_save()
             self._changed()
         active = sorted(
-            (i for i in running if i.program is not None and self._key(i) not in self.paused),
+            (
+                i for i in running
+                if i.program is not None and self._key(i) not in self.paused and not self.on_hold
+            ),
             key=lambda i: (i.start, i.uid),
         )
         per_entity: dict[str, list[tuple[Instance, dict]]] = {e: [] for e in self.entities}
