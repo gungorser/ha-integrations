@@ -408,19 +408,14 @@ async def test_setup_from_yaml(hass: HomeAssistant, monkeypatch) -> None:
                                      "users": {"sercan": "k1", "melike": "k2"}}}}
     assert await async_setup_component(hass, "gungors", config)
     await hass.async_block_till_done()
-    assert hass.states.get("select.immich").state == MODE_DRY
+    assert hass.states.get("select.immich") is None  # no mode switch any more
     assert hass.states.get("sensor.immich_processing").state == "tamam"
     assert hass.states.get("sensor.immich_processing").name == "Immich işleme"
     photos = hass.states.get("sensor.immich_photo_queue")
     assert photos.state == "5" and photos.attributes["faceDetection"] == 4
     assert hass.services.has_service("gungors", "immich_run")
 
-    await hass.services.async_call(
-        "select", "select_option", {"entity_id": "select.immich", "option": MODE_ALBUM},
-        blocking=True,
-    )
-    await hass.async_block_till_done()
-    assert hass.states.get("sensor.immich_processing").attributes["mode"] == MODE_ALBUM
+    assert hass.states.get("sensor.immich_processing").attributes["mode"] == MODE_ALBUM  # always writes
 
     before = hass.states.get("sensor.immich_processing").attributes["last_run"]
     await hass.services.async_call(

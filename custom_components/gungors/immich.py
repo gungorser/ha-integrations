@@ -33,9 +33,8 @@ Partou: new items of each child's Partou album are uploaded to the owner's libra
 into monthly albums `kaan_partou_mart_2026` (capture month). This writes in every mode but
 `Kapalı` (also in `Deneme`); the uploads stay out of the person, trip and faceless rules.
 
-The mode is `select.immich` (restored): `Kapalı` does nothing, `Deneme` plans
-without writing (the plan is on `sensor.immich_processing`), `Albüm` writes (a restored
-`Albüm + çöp` from before 1.21.0 reads as `Albüm`). What happens to faceless photos
+There is no mode switch any more (`select.immich` went away in 3.13.0): the rules always write;
+run them with `button.immich_sync` or `gungors.immich_run`. What happens to faceless photos
 is `faceless: home:` (keep, the default; trash; delete) and `faceless: trip:` (album, the
 default: into the trip album like any trip photo; keep; trash; delete) in Configure > Immich.
 A run every `scan_interval` seconds (600; 0 = no timer) and on `button.immich_sync`
@@ -742,7 +741,7 @@ class ImmichManager:
     def __init__(self, hass: HomeAssistant, config: dict[str, Any]) -> None:
         self.hass = hass
         self.config = config
-        self.mode = MODE_DRY
+        self.mode = MODE_ALBUM  # the album rules always write; Kapalı only after `immich:` is removed
         self.status: str = "başlamadı"
         self.summary: dict[str, Any] = {}
         self._store: Store = Store(hass, 1, f"{DOMAIN}.immich")
@@ -810,6 +809,7 @@ class ImmichManager:
 
     async def async_reconfigure(self, config: dict[str, Any]) -> None:
         self.config = config
+        self.mode = MODE_ALBUM  # `immich:` came back after being removed (mode was Kapalı)
         self._apply_config()
 
     @callback

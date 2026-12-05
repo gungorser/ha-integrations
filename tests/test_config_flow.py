@@ -72,7 +72,7 @@ async def test_yaml_is_imported_into_an_entry(hass: HomeAssistant) -> None:
     assert options["immich"]["users"] == {"sercan": "k1", "melike": "k2"}
     assert options["immich"]["partou"]["password"] == "pw"
     assert options["immich"]["partou"]["after"] == "18:00"
-    assert hass.states.get("select.immich") is not None
+    assert hass.states.get("button.immich_sync") is not None
 
 
 async def test_entry_wins_and_yaml_gets_a_repair(hass: HomeAssistant) -> None:

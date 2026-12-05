@@ -475,17 +475,15 @@ through the Immich API, with one API key per Immich user (faces and photos are p
   start), newest first, albums updated every `VIDEO_BATCH` (10) videos, a pause between
   model calls; each video is scanned once (score in `.storage`), videos Immich already found for
   every person, hidden motion-photo parts, Partou uploads and files over `max_mb` (500) are left
-  out, a video failing `VIDEO_TRIES` (3) times too. `Deneme` scans and reports but writes no
-  album. `sensor.immich_processing` `videos`: `referans`, `bekleyen`, `taranan`, `yüzsüz`, `eşleşen`, `aday`,
+  out, a video failing `VIDEO_TRIES` (3) times too.  `sensor.immich_processing` `videos`: `referans`, `bekleyen`, `taranan`, `yüzsüz`, `eşleşen`, `aday`,
   `skorlar` (videos per 0.1 score bucket and person), `hata`. `sensor.immich_video_queue` ("Immich video kuyruğu"): videos waiting (live, after each
   video), attributes `taranan`, `taranıyor`, `eşleşen`, `aday`. `sensor.immich_photo_queue` ("Immich fotoğraf
   kuyruğu"): jobs in Immich's own photo pipeline (metadata, thumbnails, face detection and
   recognition; per queue in the attributes), polled every minute: a new photo reaches the person
   albums after these. `sensor.immich_processing` is `çalışıyor` during a run.
-- `select.immich` is the mode (restored): `Kapalı`, `Deneme` (plans only; nothing written),
-  `Albüm` (writes; the old `Albüm + çöp` restores as `Albüm`). `sensor.immich_processing` ("Immich işleme"; `sensor.immich` before 1.34.0, renamed in place) (`çalışıyor` / `tamam` / `hata`) carries the last run: new assets
+- There is no mode switch (`select.immich` was removed in 3.13.0): the rules always write, `Deneme` is gone. `sensor.immich_processing` ("Immich işleme"; `sensor.immich` before 1.34.0, renamed in place) (`çalışıyor` / `tamam` / `hata`) carries the last run: new assets
   per person album, the trips (name, dates, assets, new ones), the faceless counts, the error.
-  A run every `scan_interval` (600 s; `0`: no timer), on a mode change, on
+  A run every `scan_interval` (600 s; `0`: no timer), on
   `button.immich_sync`, on `gungors.immich_run` and, with `on_upload`, after uploads.
 - Run on upload (`on_upload: true`, Configure > Immich > Genel "Yeni fotoğraf yüklenince
   çalış"): gungors registers an HA webhook (local only, id in `.storage`) and, with each
@@ -512,7 +510,7 @@ through the Immich API, with one API key per Immich user (faces and photos are p
   `button.immich_sync`, the photos and videos of each child's album in the Partou parent portal
   (full size, 2400 px) are uploaded to the `owner`'s library, each Partou item once
   (`.storage`), with the EXIF capture time (videos: the portal's day at noon) and into monthly
-  albums `kaan_partou_mart_2026`. This writes in every mode but `Kapalı`, also in `Deneme`.
+  albums `kaan_partou_mart_2026`. This always writes.
   The uploads stay out of the person, trip and faceless rules. `sensor.immich_processing` `partou`: per
   child `toplam`, `yeni`, `albümler`, or `hata`.
 
