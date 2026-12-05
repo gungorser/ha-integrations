@@ -3,7 +3,7 @@
 - `button.evi_senkronla` (config entry, on the integration's service device): the whole-house
   sync, every device to the `on_sync` of the layer on its top (`gungors.sync`).
 - `button.immich_sync`: an Immich run now. Loaded only when Immich is configured (immich.py);
-  does what `gungors.immich_run` does, in the current `select.immich` mode.
+  does what `gungors.immich_run` does.
 """
 from __future__ import annotations
 

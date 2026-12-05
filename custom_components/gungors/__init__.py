@@ -13,7 +13,7 @@ features/link_light.py). Feature services (`gungors.set_pid_gain`,
 `gungors.pause_program`, ...) are registered here once for all domains and call
 the feature's method on each targeted entity.
 
-`gungors: immich:` (immich.py) adds the Immich album rules with `select.immich`,
+`gungors: immich:` (immich.py) adds the Immich album rules with `sensor.immich_processing`,
 `sensor.immich`, `button.immich_sync` and `gungors.immich_run`; `gungors.reload` applies a change.
 """
 from __future__ import annotations
@@ -289,12 +289,14 @@ async def _async_setup_immich(hass: HomeAssistant, immich: dict[str, Any] | None
         return
     manager = data[DATA_IMMICH] = ImmichManager(hass, immich)
     await manager.async_start()
+    # background: a run can take minutes and must not hold up HA startup
+    hass.async_create_background_task(manager.async_run(), "gungors immich run")
 
     async def run(_call: ServiceCall) -> None:
         await manager.async_run(force=True)
 
     hass.services.async_register(DOMAIN, "immich_run", run)
-    for platform in (Platform.BUTTON, Platform.SELECT, Platform.SENSOR):
+    for platform in (Platform.BUTTON, Platform.SENSOR):
         hass.async_create_task(
             discovery.async_load_platform(
                 hass, platform, DOMAIN, {}, data.get(DATA_HASS_CONFIG) or {}
