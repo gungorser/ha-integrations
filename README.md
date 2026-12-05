@@ -410,9 +410,9 @@ cover:
   removed with the program): on while the program has a run (attribute `program_state`:
   running, paused, scheduled), turning it on starts the run (`gungors.start_program`), off ends it.
   A timeless program may be a class program (`class:`, `target:`, `fields:`, `timeless: <uid>`).
-- One program per room: a class program running on a device that a timeless run also holds
-  is paused when the run starts (and resumes when it ends); a timed class program that starts
-  after a run ends the run (its switch goes off). Not while the calendar is on hold.
+- One program per room, the timed one first: a running timed class program on a device that a
+  timeless run also holds ends the run the moment they meet (a run started meanwhile ends at
+  once, its switch goes back off), whichever started first. Not while the calendar is on hold.
 - Preheat: a thermostat with `- program: {preheat: {rate: 1.5}}` (°C per hour; `max`
   how early at most, 3 h when not given) is at a program's temperature `min` by the
   program's start. (target - room temperature) / rate before the

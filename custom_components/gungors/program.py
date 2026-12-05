@@ -623,9 +623,10 @@ class ProgramManager:
         await self.async_change(remove)
 
     def _override_runs(self, running: list[Instance]) -> set[str]:
-        """One program per room: a timed class program that started after a timeless run
-        and shares a device with it ends the run (its entry leaves the calendar). Not while
-        the calendar is on hold. The uids of the ended runs."""
+        """One program per room, the timed one first: a running timed class program that
+        shares a device with a timeless run ends the run the moment they meet (its entry
+        leaves the calendar), whichever started first. Not while the calendar is on hold.
+        The uids of the ended runs."""
         if self.on_hold:
             return set()
         timed = [
@@ -640,21 +641,13 @@ class ProgramManager:
             devices = self.resolve(run.program)
             for other in timed:
                 assert other.program is not None
-                if other.start > run.start and devices & self.resolve(other.program):
+                if devices & self.resolve(other.program):
                     ended.add(run.uid)
                     _LOGGER.info("Run '%s' ended by '%s' (same room)", run.summary, other.summary)
                     break
         if ended:
             self.calendar.events = [e for e in self.calendar.events if e.uid not in ended]
         return ended
-
-    def _same_room(self, a: Instance, b: Instance) -> bool:
-        """Two class programs on a common device (one program per room)."""
-        assert a.program is not None and b.program is not None
-        return bool(
-            a.program.klass and b.program.klass
-            and self.resolve(a.program) & self.resolve(b.program)
-        )
 
     def _drop_ended_runs(self, now: datetime.datetime) -> bool:
         """Remove the entries of runs that ended (by their duration). True if any."""
@@ -1249,7 +1242,7 @@ class ProgramManager:
                     continue
                 if other.program.timeless is not None and other.start > run.start:
                     continue  # a newer run wins
-                if self._instances_conflict(run, other) or self._same_room(run, other):
+                if self._instances_conflict(run, other):
                     self.paused.add(key)
                     self.paused_by[key] = run_key
                     changed_any = True

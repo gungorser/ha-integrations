@@ -448,9 +448,8 @@ async def test_hold_stops_programs_and_away_switch_follows_it(
 async def test_timeless_switch_and_one_program_per_room(
     hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
 ) -> None:
-    """A timeless program has a stateful switch; a timed class program starting later in the
-    same room ends the run (the switch goes off); a run started over a running timed one
-    pauses it; Away holds the calendar then syncs."""
+    """A timeless program has a stateful switch; a timed class program wins in a room: it ends the
+    run when it starts, and a run started while it runs ends at once (the switch goes off); Away holds the calendar then syncs."""
     import json  # noqa: PLC0415
 
     from custom_components.gungors.program import async_get_manager  # noqa: PLC0415
@@ -480,11 +479,11 @@ async def test_timeless_switch_and_one_program_per_room(
     await hass.async_block_till_done()
     assert hass.states.get(switch).state == "off"
     assert not manager.is_running(next(iter(manager.timeless)))
-    # a run started over the running timed program pauses it
+    # a run started while the timed program runs ends at once: the timed program wins
     await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
     await hass.async_block_till_done()
-    assert hass.states.get(switch).state == "on"
-    assert manager.paused_now() != []
+    assert hass.states.get(switch).state == "off"
+    assert manager.paused_now() == []
     # Away: hold, then sync
     await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.gungor_customizations_tatil_modu"}, blocking=True)
     await hass.async_block_till_done()
