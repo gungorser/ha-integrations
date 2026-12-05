@@ -479,8 +479,11 @@ async def test_timeless_switch_and_one_program_per_room(
     await hass.async_block_till_done()
     assert hass.states.get(switch).state == "off"
     assert not manager.is_running(next(iter(manager.timeless)))
-    # a run started while the timed program runs ends at once: the timed program wins
-    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    # a run cannot start while the timed program runs: the timed program wins
+    from homeassistant.exceptions import HomeAssistantError  # noqa: PLC0415
+
+    with pytest.raises(HomeAssistantError, match="cannot start"):
+        await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
     await hass.async_block_till_done()
     assert hass.states.get(switch).state == "off"
     assert manager.paused_now() == []
