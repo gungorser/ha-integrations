@@ -340,6 +340,7 @@ when:
   mode (`off`/`auto`/`manual`); `gungors/program_parse` (`yaml`) turns one into the card's form fields
   (`name`, `class`, `target`, `fields`, `when`, `form`: false when it has a body the form can't show);
   `gungors/programs` still lists the calendar entries.
+- Saving an edit of a program applies it at once: a running timing syncs its devices (`on_sync`, as `gungors.sync_program`), so a thermostat moved by hand or left on an older preset follows the new fields. Old field names (`heat`, `light`) are rewritten to the current ones (`heat_preset`, `color_preset`) when a program is read or saved.
 - A name is unique; the entries of a class program share it.
 - Stores before 3.19 are converted on the first start: class entries with one name (before ` · `) are one
   program (the weekly timings in `days`), on-demand entries join them, an entry that has no YAML

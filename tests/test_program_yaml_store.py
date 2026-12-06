@@ -174,3 +174,51 @@ async def test_saving_a_running_program_applies_the_change(
     await save(hass, text.replace("warm", "cozy"), uid)
     await tick(hass, freezer, timedelta(minutes=1))
     assert hass.states.get(TRV).attributes["temperature"] == 21
+
+
+async def test_saving_a_running_program_syncs_its_devices(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """An edit of a running program brings its devices to the program, also one that was
+    moved by hand (a selected preset that the new fields do not change)."""
+    from .test_class_programs import COVER, LIGHT, THERMOSTAT, TRV  # noqa: PLC0415
+
+    await setup_all(hass)
+    text = (
+        f"name: Kaan uyku\nclass: bedroom\ntarget: [{LIGHT}, {THERMOSTAT}, {COVER}]\n"
+        "fields: {heat_preset: warm}\nwhen:\n  - {start: \"00:00\", end: \"23:59\"}\n"
+    )
+    uid = await save(hass, text)
+    await tick(hass, freezer, timedelta(minutes=1))
+    assert hass.states.get(TRV).attributes["temperature"] == 23
+    await hass.services.async_call(
+        "climate", "set_temperature", {"entity_id": THERMOSTAT, "temperature": 19}, blocking=True)
+    await hass.async_block_till_done()
+    await save(hass, text, uid)  # saved again, nothing changed: the program applies again
+    await tick(hass, freezer, timedelta(minutes=1))
+    assert hass.states.get(TRV).attributes["temperature"] == 23
+
+
+async def test_old_field_name_heat_still_counts(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """Programs saved before 3.10 name the heat field `heat`; it is read as `heat_preset`."""
+    from .test_class_programs import COVER, LIGHT, THERMOSTAT, TRV  # noqa: PLC0415
+
+    await setup_all(hass)
+    text = (
+        f"name: Yatak\nclass: bedroom\ntarget: [{LIGHT}, {THERMOSTAT}, {COVER}]\n"
+        "fields: {heat: warm}\nwhen:\n  - {start: \"00:00\", end: \"23:59\"}\n"
+    )
+    await save(hass, text)
+    await tick(hass, freezer, timedelta(minutes=1))
+    assert hass.states.get(TRV).attributes["temperature"] == 23
+
+
+def test_program_yaml_renames_old_fields() -> None:
+    from custom_components.gungors.programs_yaml import parse_program_def  # noqa: PLC0415
+
+    defn = parse_program_def("name: x\nclass: bedroom\ntarget: [Bebek]\nfields: {heat: cozy, preheat: true}\nwhen: []\n")
+    assert defn.body["fields"] == {"heat_preset": "cozy", "preheat": True}
+    both = parse_program_def("name: x\nclass: bedroom\ntarget: [Bebek]\nfields: {heat: warm, heat_preset: cozy}\n")
+    assert both.body["fields"] == {"heat_preset": "cozy"}

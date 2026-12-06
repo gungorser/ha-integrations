@@ -116,6 +116,17 @@ def parse_program_def(source: str | dict[str, Any]) -> ProgramDef:
     if sum(w.on_demand is not None for w in parsed) > 1:
         raise vol.Invalid("when: one on_demand element at most")
     body = {k: v for k, v in data.items() if k in BODY_KEYS}
+    fields = body.get("fields")
+    if isinstance(fields, dict):
+        # fields renamed in 3.10 (`heat` -> `heat_preset`, ...): the new name is kept
+        from .classes import RENAMES  # noqa: PLC0415
+
+        renamed = dict(fields)
+        for new, old in RENAMES.items():
+            if old in renamed:
+                value = renamed.pop(old)
+                renamed.setdefault(new, value)
+        body["fields"] = renamed
     parse_program(yaml.safe_dump(body))  # the body must be a valid program body
     return ProgramDef(name, body, parsed)
 
