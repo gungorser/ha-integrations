@@ -293,9 +293,9 @@ event:
   remembered state plus the gesture's axis. Five single presses on, off, on, off, on, each
   within 3 s, run the class's `on_emergency` (else full white) past the limits for a minute.
 - `climate`: toggles `off` / `heat` (one blink: green on, blue off; red when a program keeps the
-  heating on). `program` (a name, or a list: a timed program and/or a timeless one): a running timed program is
-  paused for this occurrence; else the timeless one starts / stops (with a timed program alone, a paused
-  one resumes). Timed and timeless exclude each other (two blinks).
+  heating on). `program` (a name, or a list: a timed program and/or a timeless one): inside the timed
+  program's window the press pauses this occurrence, or resumes it; outside the window the
+  timeless one starts / stops. Timed and timeless exclude each other (two blinks).
 - `cover`: single open, double close (physical: through an open window), a press while it moves stops it; hold closes the whole
   floor with a backup scene, or restores it.
 - A press a program still changed (an `off` a brightness floor keeps on) blinks the lights twice

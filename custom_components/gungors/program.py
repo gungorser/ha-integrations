@@ -555,10 +555,10 @@ class ProgramManager:
         self, refs: list[str], duration: datetime.timedelta | None = None
     ) -> str:
         """A pushbutton's program press on the programs of a room (timed names and/or timeless
-        ones, see `program` in features/button.py): a timed program that runs now is paused
-        for this occurrence ("stopped"); else a timeless one is started or stopped
-        ("started" / "stopped"); with timed programs only, a paused one is resumed
-        ("started"). Timed and timeless exclude each other (one program per room).
+        ones, see `program` in features/button.py). Inside a timed program's window the press
+        is the timed program's: this occurrence is paused ("stopped"), or resumed ("started").
+        Outside every timed window a timeless program is started or stopped. Timed and
+        timeless exclude each other (one program per room).
         Raises HomeAssistantError for a name that matches nothing, "nothing" for no effect."""
         timeless: list[str] = []
         timed: list[str] = []
@@ -571,16 +571,24 @@ class ProgramManager:
                     raise HomeAssistantError(f"No program '{ref}'") from None
                 timed.append(key)
         groups = self.timed_groups()
-        uids = [u for key in timed for u in groups[key]["uids"]]
-        now = dt_util.now()
-        running = [
-            i for i in self.instances(now, now + datetime.timedelta(microseconds=1))
-            if i.uid in uids and self._key(i) not in self.paused
+        uids = [
+            u for key in timed if key not in self.disabled for u in groups[key]["uids"]
         ]
-        if running:
-            for uid in {i.uid for i in running}:
-                await self.async_pause(uid)
-            return "stopped"
+        now = dt_util.now()
+        # Inside a timed program's window the press is the timed program's: pause this
+        # occurrence, or resume it.
+        inside = [
+            i for i in self.instances(now, now + datetime.timedelta(microseconds=1))
+            if i.uid in uids
+        ]
+        if inside:
+            if any(self._key(i) not in self.paused for i in inside):
+                for uid in {i.uid for i in inside if self._key(i) not in self.paused}:
+                    await self.async_pause(uid)
+                return "stopped"
+            for uid in {i.uid for i in inside}:
+                await self.async_resume(uid)
+            return "started"
         if timeless:
             uid = timeless[0]
             if self.is_running(uid):
@@ -588,10 +596,6 @@ class ProgramManager:
                 return "stopped"
             await self.async_start(uid, duration)
             return "started"
-        for uid in uids:
-            if any(self._key(i) in self.paused for i in self._running(uid)):
-                await self.async_resume(uid)
-                return "started"
         return "nothing"
 
     def _parse_timeless(self, summary: str, description: str) -> Program:

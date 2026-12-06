@@ -421,8 +421,7 @@ async def test_program_press_timed_and_timeless(
     hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
 ) -> None:
     """A room with a timed and a timeless program: outside the timed window the press starts /
-    stops the timeless one; while the timed one runs it pauses it (its occurrence), then the
-    timeless one is free again. A timed program alone: pause, resume."""
+    stops the timeless one; inside it the press pauses / resumes the timed one."""
     from .test_program import tick  # noqa: PLC0415
 
     await setup_all(hass)
@@ -449,15 +448,18 @@ async def test_program_press_timed_and_timeless(
     await hass.async_block_till_done()
     assert manager.paused_now() != [] and not manager.is_running(uid)
     assert timed not in manager.disabled  # the program itself stays on
-    await press(hass, "2_double")  # so the timeless one may start
+    await press(hass, "2_double")  # still inside the window: the timed program resumes
+    await hass.async_block_till_done()
+    assert manager.paused_now() == [] and not manager.is_running(uid)
+    await tick(hass, freezer, timedelta(hours=5))  # outside the window again
+    await press(hass, "2_double")
     assert manager.is_running(uid)
     await press(hass, "2_double")
     await hass.async_block_till_done()
     assert not manager.is_running(uid)
+    await tick(hass, freezer, timedelta(hours=20))
     # a timed program alone: paused -> resumed
-    assert await manager.async_press(["Gece"]) == "started"
-    assert manager.paused_now() == []
-    assert await manager.async_press(["Gece"]) == "stopped"
+    assert await manager.async_press(["Gece"]) == "nothing"  # outside its window, no timeless
 
 
 # --- cover -----------------------------------------------------------------------
