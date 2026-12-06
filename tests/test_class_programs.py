@@ -119,7 +119,19 @@ async def test_coverlight_mixin(hass: HomeAssistant, calls, freezer: FrozenDateT
     await setup_all(hass)
     await add_entry(hass, "Bebek", bedroom(coverlight=True), timedelta(minutes=1), timedelta(hours=8))
     await tick(hass, freezer, timedelta(minutes=1, seconds=2))
+    assert hass.states.get("sun.sun").state == "above_horizon"
+    assert hass.states.get(BLIND).attributes["current_position"] == 0  # shut by day
+    hass.states.async_set("sun.sun", "below_horizon")  # the sun sets: ajar (open_position)
+    await hass.async_block_till_done()
+    await tick(hass, freezer, timedelta(seconds=2))
     assert hass.states.get(BLIND).attributes["current_position"] == 15
+    hass.states.async_set("sun.sun", "above_horizon")  # it rises: shut again
+    await hass.async_block_till_done()
+    await tick(hass, freezer, timedelta(seconds=2))
+    assert hass.states.get(BLIND).attributes["current_position"] == 0
+    hass.states.async_set("sun.sun", "below_horizon")
+    await hass.async_block_till_done()
+    await tick(hass, freezer, timedelta(seconds=2))
     await hass.services.async_call("cover", "set_cover_position",
                                    {"entity_id": COVER, "position": 80}, blocking=True)
     await hass.async_block_till_done()

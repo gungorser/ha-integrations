@@ -87,7 +87,10 @@ async def test_insulation_beats_global_but_not_the_bedroom(resolver):
     bed = resolver.resolve(Instance("Yatak", "bedroom", (), {}))
     assert bed.event("on_sync", "cover") == "closed"  # the bedroom overrides the insulation
     baby = resolver.resolve(Instance("Bebek", "bedroom", (), {"coverlight": True}))
-    assert baby.event("on_sync", "cover") == "open"  # the bedroom's mixin overrides the bedroom
+    assert baby.event("on_sync", "cover") == "shade"  # the bedroom's mixin overrides the bedroom
+    assert baby.event("on_entry", "cover") == "shade" and baby.event("on_morning", "cover") == "shade"
+    assert baby.event("on_evening", "cover") == "shade"
+    assert bed.event("on_morning", "cover") is None  # without the mixin the bedroom ignores the sun
     plain = resolver.resolve(Instance("Salon", "livingroom", (), {}), {"global": {"insulation": False}})
     assert plain.event("on_sync", "cover") == "closed"
 
