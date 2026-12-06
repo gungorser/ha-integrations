@@ -53,10 +53,12 @@ clamped by its programs; `single:` / `double:` / `hold:` may name another preset
 presets). The lights blink once: green on, blue off; a red warning when a program
 keeps the heating on.
 
-`program` (a timeless program's name or uid, `duration:` optional): start the
-program, or stop its run. The lights blink twice: green started, blue stopped.
-The name matches ignoring case and accents ("Kaan gündüz uyku" finds "kaan gunduz
-uyku"); a name that matches no timeless program blinks the warning.
+`program` (a name or a list of names: a timed program and/or a timeless one, `duration:`
+optional): a timed program that runs now is paused for this occurrence; else the timeless
+one is started, or its run stopped (with a timed program only, a paused one is resumed).
+Timed and timeless exclude each other, so each press toggles the room's program. The lights
+blink twice: green started, blue stopped. Names match ignoring case and accents ("Kaan
+gündüz uyku" finds "kaan gunduz uyku"); a name that matches no program blinks the warning.
 
 `cover` (as the old pushbutton blueprint):
 
@@ -163,7 +165,7 @@ _ARGS = {
     "climate": vol.Schema({vol.Optional("button"): _BUTTON, vol.Optional("target"): _TARGET}),
     "program": vol.Schema(
         {
-            vol.Required("program"): cv.string,
+            vol.Required("program"): vol.All(cv.ensure_list, [cv.string]),
             vol.Optional("duration"): cv.positive_time_period,
             vol.Optional("button"): _BUTTON,
             vol.Optional("target"): _TARGET,
@@ -192,7 +194,7 @@ _ARGS = {
 _LEGACY_CLIMATE = vol.Schema(
     {
         vol.Optional("target"): _TARGET,
-        vol.Optional("program"): cv.string,
+        vol.Optional("program"): vol.All(cv.ensure_list, [cv.string]),
         vol.Optional("duration"): cv.positive_time_period,
     }
 )
@@ -226,7 +228,7 @@ def _list_entry(value: Any) -> dict[str, Any]:
         name, args = value, {}
     elif isinstance(value, dict) and len(value) == 1:
         name, args = next(iter(value.items()))
-        if name == "program" and isinstance(args, str):
+        if name == "program" and isinstance(args, (str, list)):
             args = {"program": args}
         args = args or {}
     else:
@@ -717,26 +719,26 @@ class Buttons(_ButtonBase):
     # --- climate -----------------------------------------------------------------
 
     async def _btn_program(self, args: dict[str, Any], target: dict[str, Any]) -> None:
-        """Start the timeless program, or stop its run."""
+        """The room's programs (a timed one, a timeless one or both): see ProgramManager.async_press."""
         from ..program import async_get_manager  # noqa: PLC0415
 
         lights = self._btn_entities(target, "light")
-        manager = async_get_manager(self.hass)
+        duration = args.get("duration")
+        refs = args["program"] if isinstance(args["program"], list) else [args["program"]]
         try:
-            uid = manager.timeless_uid(args["program"])
+            result = await async_get_manager(self.hass).async_press(
+                refs, duration if isinstance(duration, datetime.timedelta) else None
+            )
         except Exception as err:  # noqa: BLE001
             _LOGGER.warning("%s: %s", self.entity_id, err)
             await self._btn_warn(target)  # the press did nothing: say so
             return
-        if manager.is_running(uid):
-            await manager.async_stop(uid)
+        if result == "stopped":
             await self._btn_blink(lights, BLUE, FEEDBACK_PROGRAM)
-        else:
-            duration = args.get("duration")
-            await manager.async_start(
-                uid, duration if isinstance(duration, datetime.timedelta) else None
-            )
+        elif result == "started":
             await self._btn_blink(lights, GREEN, FEEDBACK_PROGRAM)
+        else:
+            await self._btn_warn(target)
 
     async def _btn_climate(self, target: dict[str, Any]) -> None:
         lights = self._btn_entities(target, "light")
