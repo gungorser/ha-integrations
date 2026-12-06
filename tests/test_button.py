@@ -172,8 +172,8 @@ async def test_keys_and_door(hass: HomeAssistant, calls) -> None:
     assert hass.states.get(WRAPPER) is not None
     assert hass.states.get("event.bad") is None
     calls.clear()
-    await press(hass, "3_single")  # near the door on the right: light (full+color)
-    assert lamp_calls(calls, "turn_on")
+    await press(hass, "3_single")  # near the door on the right: light (lit at none: off)
+    assert lamp_calls(calls, "turn_off")
     await press(hass, "2_double")  # middle double: program
     assert async_get_manager(hass).is_running(async_get_manager(hass).timeless_uid("Bebek uyku"))
     calls.clear()
@@ -246,7 +246,7 @@ async def test_freed_gesture_takes_custom(hass: HomeAssistant, calls) -> None:
     assert calls.of("switch", "toggle", "switch.x")
     assert not lamp_calls(calls, "turn_on") and not lamp_calls(calls, "turn_off")
     await press(hass, "1_single")
-    assert lamp_calls(calls, "turn_on")
+    assert lamp_calls(calls, "turn_off")  # lit at none of the listed presets: off
 
 
 # --- light ---------------------------------------------------------------------------
@@ -259,7 +259,12 @@ async def test_light_single(hass: HomeAssistant, calls) -> None:
     lamp(hass, True, 100, rgb=(255, 255, 255))
     await hass.async_block_till_done()
     calls.clear()
-    await press(hass, "1_single")  # lit at none of them: full, warm white
+    await press(hass, "1_single")  # lit at none of them (a sensor, say): off, not full
+    assert lamp_calls(calls, "turn_off") and not lamp_calls(calls, "turn_on")
+    lamp(hass, False)
+    await hass.async_block_till_done()
+    calls.clear()
+    await press(hass, "1_single")  # off -> full, warm white
     data = lamp_calls(calls, "turn_on")[-1]
     assert data["brightness"] == 255
     assert "rgb_color" in data or "color_temp_kelvin" in data
@@ -520,7 +525,7 @@ async def test_target_defaults_to_device_area(hass: HomeAssistant, calls) -> Non
     await setup_button(hass, {"buttons": {1: "light"}}, target=None)
     calls.clear()
     await press(hass, "1_single")
-    assert lamp_calls(calls, "turn_on")
+    assert lamp_calls(calls, "turn_off")  # the lamp is lit at none of the presets
 
 
 # --- blink -----------------------------------------------------------------------

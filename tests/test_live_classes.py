@@ -146,3 +146,15 @@ async def test_values_saved_under_the_old_names_count(hass: HomeAssistant) -> No
     await manager.async_set(LIVE, {"global": {"heat": "warm", "light": "white"}})
     fields = manager.fixed()[-1].fields
     assert fields["heat_preset"] == "warm" and fields["color_preset"] == "white"
+
+
+async def test_single_press_on_sensor_lit_light_turns_off(hass: HomeAssistant, calls) -> None:
+    """A light lit by a sensor (50 %, matching no listed preset): the tap turns it off."""
+    from .test_program import LIGHT, lamp, setup_all  # noqa: PLC0415
+
+    await setup_all(hass)
+    await async_get_defaults(hass).async_set(LIVE, {})
+    lamp(hass, True, brightness=128)
+    await hass.async_block_till_done()
+    entity = hass.data["light"].get_entity(LIGHT)
+    assert entity.gw_event_choice("on_single") == "off"
