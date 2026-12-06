@@ -124,6 +124,7 @@ async def async_setup_platform(
     if not hass.data.setdefault(DOMAIN, {}).get(DATA_WS):
         websocket_api.async_register_command(hass, ws_programs)
         websocket_api.async_register_command(hass, ws_program_defs)
+        websocket_api.async_register_command(hass, ws_program_parse)
         websocket_api.async_register_command(hass, ws_conflicts)
         websocket_api.async_register_command(hass, ws_classes)
         websocket_api.async_register_command(hass, ws_baseline)
@@ -173,6 +174,37 @@ def ws_program_defs(
 ) -> None:
     """The programs as YAML (programs_yaml.py), with their switch state (program card)."""
     connection.send_result(msg["id"], {"programs": async_get_manager(hass).program_defs()})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "gungors/program_parse", vol.Required("yaml"): cv.string,
+})
+@callback
+def ws_program_parse(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """A program's YAML as the card's form fields: {name, class, target, fields, when}
+    (`when` elements: {start, end, days} or {on_demand: "3h"}). Errors: the YAML's own."""
+    from .programs_yaml import parse_program_def  # noqa: PLC0415
+    from .rules import duration_text  # noqa: PLC0415
+
+    try:
+        program = parse_program_def(msg["yaml"])
+    except vol.Invalid as err:
+        connection.send_error(msg["id"], "invalid", str(err))
+        return
+    when: list[dict[str, Any]] = []
+    for item in program.when:
+        if item.on_demand is not None:
+            when.append({"on_demand": duration_text(item.on_demand)})
+        else:
+            when.append({"start": item.start, "end": item.end, "days": list(item.days)})
+    body = program.body
+    connection.send_result(msg["id"], {
+        "name": program.name, "class": body.get("class"), "target": body.get("target"),
+        "fields": body.get("fields") or {}, "when": when,
+        "form": bool(body.get("class")) and set(body) <= {"class", "target", "fields"},
+    })
 
 
 @websocket_api.websocket_command({
