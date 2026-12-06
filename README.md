@@ -445,7 +445,7 @@ cover:
   one inside its window starts at once, a missed start included. On-demand-only programs stay
   off until started; a program on `manual` stays on it. The switch then syncs the house
   (`on_sync` of the layer on each device's top). The state is stored (calendar attribute `on_hold`).
-- Every program is a select (3.20, replaces the program switches): `select.gungor_customizations_<name>`
+- Every program is a select (3.20.1, replaces the program switches): `select.gungor_customizations_<name>`
   (a class program's instance, all its timings together, or a rules entry by its uid) with the options
   `off`, `auto` (the calendar starts it at its times; a program with timings) and `manual` (its
   on-demand run goes now; a program with `on_demand`). A timed program is off while its manual run
