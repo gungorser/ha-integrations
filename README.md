@@ -438,18 +438,21 @@ cover:
   the user had paused it ("ended early for that day").
 - Away (Home/Away): the switch `switch.gungor_customizations_tatil_modu` (on = away; also
   `gungors.hold_programs` / `gungors.resume_programs`, which are the same without the house sync).
-  The calendar itself never stops. Going away switches off every program whose class says
-  `away: skip` (the class key; the default, also for rules programs): a timed one ends at once and
-  is not started, a timeless run stops. A class with `away: run` (watering, covers) keeps
-  running. Coming home switches every timed program on again (also one that was off before):
-  one inside its window starts at once, a missed start included. Timeless programs stay off
-  until started; a program switched on while away stays on. The switch then syncs the house
+  The calendar itself never stops. Going away sets every program whose class says `away: skip`
+  (the class key; the default, also for rules programs) to `off`: a timed one ends at once and
+  is not started, an on-demand run stops. A class with `away: run` (watering, covers) keeps
+  running. Coming home sets every timed program to `auto` again (also one that was off before):
+  one inside its window starts at once, a missed start included. On-demand-only programs stay
+  off until started; a program on `manual` stays on it. The switch then syncs the house
   (`on_sync` of the layer on each device's top). The state is stored (calendar attribute `on_hold`).
-- Every timed program has a switch too (`switch.gungor_customizations_<name>`: a class program's
-  instance, all its timings together, or a rules entry by its uid): on = the calendar starts it at
-  its times, off = it does not and a running one ends (until switched on again; the entry stays
-  in the calendar). Attributes `program_state`, `program_uids`, `away`. The programs list has
-  `enabled` and state `off`. A timeless switch means "run now", a timed one "follow the calendar".
+- Every program is a select (3.20, replaces the program switches): `select.gungor_customizations_<name>`
+  (a class program's instance, all its timings together, or a rules entry by its uid) with the options
+  `off`, `auto` (the calendar starts it at its times; a program with timings) and `manual` (its
+  on-demand run goes now; a program with `on_demand`). A timed program is off while its manual run
+  goes and `auto` again when the run ends; selecting `auto` or `off` ends the run (`off` stays off).
+  A program with only `on_demand` (no timings) offers `off` and `manual` and is `off` after its run.
+  Attributes `program_state`, `program_uids`, `away`. The programs list has `mode`, `enabled` and
+  state `off`. The old program switches (`timed_*`, `timeless_*`) are removed at the first start.
 - On demand (3.18, replaces the timeless program): the `on_demand: <duration>` key (`3h`, `1h30m`,
   `03:00:00`) makes a program startable at any time and says how long it runs. It is an element of the
   program's `when` list next to its timings: an entry in the same calendar that never happens by
@@ -458,13 +461,9 @@ cover:
   entries ("Kaan uyku": three timings and one on-demand element, one switch). The pushbutton `program`
   press and `gungors.start_program` start it; a press inside a timing is the timed program's. Stores
   from before 3.18 are converted on the first start (24 h; backup in `gungors.program.timeless`).
-- Timeless programs have a switch each, `switch.gungor_customizations_<name>` (created and
-  removed with the program): on while the program has a run (attribute `program_state`:
-  running, paused, scheduled), turning it on starts the run (`gungors.start_program`), off ends it.
-  A timeless program may be a class program (`class:`, `target:`, `fields:`, `timeless: <uid>`).
 - One program per room, the timed one first: a running timed class program on a device that a
   timeless run also holds ends the run the moment they meet (a run cannot be started meanwhile:
-  `gungors.start_program` and the switch refuse with an error), whichever started first.
+  `gungors.start_program` and `manual` refuse with an error), whichever started first.
 - Preheat: a thermostat with `- program: {preheat: {rate: 1.5}}` (°C per hour; `max`
   how early at most, 3 h when not given) is at a program's temperature `min` by the
   program's start. (target - room temperature) / rate before the

@@ -474,20 +474,20 @@ async def test_timeless_switch_and_one_program_per_room(
         {"entity_id": "calendar.program", "summary": "Kaan uyku",
          "description": json.dumps(bedroom(heat_preset="cozy"))}, blocking=True)
     await hass.async_block_till_done()
-    switch = "switch.gungor_customizations_kaan_uyku"
+    switch = "select.gungor_customizations_kaan_uyku"
     assert hass.states.get(switch).state == "off"
-    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    await hass.services.async_call("select", "select_option", {"entity_id": switch, "option": "manual"}, blocking=True)
     await hass.async_block_till_done()
-    assert hass.states.get(switch).state == "on"
+    assert hass.states.get(switch).state == "manual"
     assert hass.states.get(switch).attributes["program_state"] == "running"
-    await hass.services.async_call("switch", "turn_off", {"entity_id": switch}, blocking=True)
+    await hass.services.async_call("select", "select_option", {"entity_id": switch, "option": "off"}, blocking=True)
     await hass.async_block_till_done()
     assert hass.states.get(switch).state == "off"
     # a timed program starting later in the room ends the run
-    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    await hass.services.async_call("select", "select_option", {"entity_id": switch, "option": "manual"}, blocking=True)
     await hass.async_block_till_done()
     await add_entry(hass, "Bebek", bedroom(heat_preset="warm"), timedelta(minutes=10), timedelta(hours=5))
-    assert hass.states.get(switch).state == "on"
+    assert hass.states.get(switch).state == "manual"
     await tick(hass, freezer, timedelta(minutes=11))
     await hass.async_block_till_done()
     assert hass.states.get(switch).state == "off"
@@ -496,7 +496,7 @@ async def test_timeless_switch_and_one_program_per_room(
     from homeassistant.exceptions import HomeAssistantError  # noqa: PLC0415
 
     with pytest.raises(HomeAssistantError, match="cannot start"):
-        await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+        await hass.services.async_call("select", "select_option", {"entity_id": switch, "option": "manual"}, blocking=True)
     await hass.async_block_till_done()
     assert hass.states.get(switch).state == "off"
     assert manager.paused_now() == []
@@ -528,17 +528,17 @@ async def test_timed_program_switch_and_away_skip_run(
     manager = async_get_manager(hass)
     await add_entry(hass, "Bebek", bedroom(heat_preset="warm"), timedelta(hours=-1), timedelta(hours=10))
     await tick(hass, freezer, timedelta(minutes=1))
-    switch = "switch.gungor_customizations_bebek"
-    assert hass.states.get(switch).state == "on"
+    switch = "select.gungor_customizations_bebek"
+    assert hass.states.get(switch).state == "auto"
     assert hass.states.get(switch).attributes["program_state"] == "running"
     assert hass.states.get(TRV).attributes["temperature"] == 23
     # off: the program ends now and the calendar does not start it
-    await hass.services.async_call("switch", "turn_off", {"entity_id": switch}, blocking=True)
+    await hass.services.async_call("select", "select_option", {"entity_id": switch, "option": "off"}, blocking=True)
     await hass.async_block_till_done()
     assert hass.states.get(switch).state == "off"
     assert [p["state"] for p in manager.programs()] == ["off"]
     assert manager.paused_now() == []
-    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    await hass.services.async_call("select", "select_option", {"entity_id": switch, "option": "auto"}, blocking=True)
     await hass.async_block_till_done()
     assert hass.states.get(switch).attributes["program_state"] == "running"
     # Away: skip is the default
@@ -550,13 +550,13 @@ async def test_timed_program_switch_and_away_skip_run(
     # home: every timed program is on again and the running one applies at once
     await hass.services.async_call("switch", "turn_off", {"entity_id": away}, blocking=True)
     await hass.async_block_till_done()
-    assert hass.states.get(switch).state == "on"
+    assert hass.states.get(switch).state == "auto"
     assert hass.states.get(switch).attributes["program_state"] == "running"
     # away: run keeps the program
     async_get_defaults(hass).config.classes["bedroom"].away = "run"
     await hass.services.async_call("switch", "turn_on", {"entity_id": away}, blocking=True)
     await hass.async_block_till_done()
-    assert hass.states.get(switch).state == "on"
+    assert hass.states.get(switch).state == "auto"
     assert manager.disabled == set()
 
 
@@ -573,19 +573,19 @@ async def test_away_stops_timeless_runs_and_leaves_them_off(
         {"entity_id": "calendar.program", "summary": "Kaan uyku",
          "description": json.dumps(bedroom(heat_preset="cozy"))}, blocking=True)
     await hass.async_block_till_done()
-    switch = "switch.gungor_customizations_kaan_uyku"
+    switch = "select.gungor_customizations_kaan_uyku"
     away = "switch.gungor_customizations_tatil_modu"
-    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    await hass.services.async_call("select", "select_option", {"entity_id": switch, "option": "manual"}, blocking=True)
     await hass.async_block_till_done()
     await hass.services.async_call("switch", "turn_on", {"entity_id": away}, blocking=True)
     await hass.async_block_till_done()
     assert hass.states.get(switch).state == "off"
-    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    await hass.services.async_call("select", "select_option", {"entity_id": switch, "option": "manual"}, blocking=True)
     await hass.async_block_till_done()
-    assert hass.states.get(switch).state == "on"  # on demand, also away
+    assert hass.states.get(switch).state == "manual"  # on demand, also away
     await hass.services.async_call("switch", "turn_off", {"entity_id": away}, blocking=True)
     await hass.async_block_till_done()
-    assert hass.states.get(switch).state == "on"
+    assert hass.states.get(switch).state == "manual"
 
 
 async def test_on_demand_is_an_element_of_the_programs_when(
@@ -606,8 +606,8 @@ async def test_on_demand_is_an_element_of_the_programs_when(
          "description": json.dumps({**bedroom(heat_preset="cozy"), "on_demand": "2h"})}, blocking=True)
     await hass.async_block_till_done()
     assert [p["timeless"] for p in manager.programs() if p["summary"] == "Kaan uyku"] == [False, True]
-    switch = "switch.gungor_customizations_kaan_uyku"
-    assert hass.states.get(switch).state == "on"  # the timed switch; no second one for the on-demand element
+    switch = "select.gungor_customizations_kaan_uyku"
+    assert hass.states.get(switch).state == "auto"  # the timed switch; no second one for the on-demand element
     assert hass.states.get(switch.replace("uyku", "uyku_2")) is None
     # the on-demand entry never happens by itself
     assert not [i for i in manager.instances(dt_util.now(), dt_util.now() + timedelta(days=1)) if i.uid == manager.timeless_uid("Kaan uyku")]
@@ -620,3 +620,53 @@ async def test_on_demand_is_an_element_of_the_programs_when(
     # saved in the calendar next to the timings, not in the store
     stored = await manager._store.async_load()
     assert "timeless" not in stored
+
+
+async def test_select_modes_manual_returns_to_auto(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """A program with timings and an on-demand element is a select off / auto / manual: manual
+    starts the run (the timed program is off meanwhile), and when the run ends the program is
+    auto again. An on-demand-only program offers off / manual."""
+    import json  # noqa: PLC0415
+
+    from custom_components.gungors.program import async_get_manager  # noqa: PLC0415
+
+    await setup_all(hass)
+    manager = async_get_manager(hass)
+    await add_entry(hass, "Kaan uyku", bedroom(heat_preset="cozy"), timedelta(hours=3), timedelta(hours=8))
+    for name in ("Kaan uyku", "Banyo"):
+        await hass.services.async_call(
+            "gungors", "save_timeless_program",
+            {"entity_id": "calendar.program", "summary": name,
+             "description": json.dumps({**bedroom(heat_preset="cozy"), "on_demand": "2h"})}, blocking=True)
+    await hass.async_block_till_done()
+    kaan = "select.gungor_customizations_kaan_uyku"
+    banyo = "select.gungor_customizations_banyo"
+    assert hass.states.get(kaan).attributes["options"] == ["off", "auto", "manual"]
+    assert hass.states.get(banyo).attributes["options"] == ["off", "manual"]
+    assert hass.states.get(kaan).state == "auto"
+
+    async def select(entity: str, option: str) -> None:
+        await hass.services.async_call(
+            "select", "select_option", {"entity_id": entity, "option": option}, blocking=True)
+        await hass.async_block_till_done()
+
+    await select(kaan, "manual")
+    assert hass.states.get(kaan).state == "manual"
+    await tick(hass, freezer, timedelta(hours=2, minutes=1))
+    await hass.async_block_till_done()
+    assert hass.states.get(kaan).state == "auto"  # the run ended: auto again
+    assert manager.disabled == set() and manager.rearm == set()
+    await select(kaan, "manual")
+    await select(kaan, "auto")  # auto ends the run
+    assert hass.states.get(kaan).state == "auto" and not manager.is_running(manager.timeless_uid("Kaan uyku"))
+    await select(kaan, "manual")
+    await select(kaan, "off")  # off ends the run and stays off
+    assert hass.states.get(kaan).state == "off" and manager.rearm == set()
+    await tick(hass, freezer, timedelta(hours=3))
+    assert hass.states.get(kaan).state == "off"
+    await select(banyo, "manual")
+    assert hass.states.get(banyo).state == "manual"
+    await tick(hass, freezer, timedelta(hours=2, minutes=1))
+    assert hass.states.get(banyo).state == "off"
