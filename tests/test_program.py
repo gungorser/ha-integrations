@@ -658,7 +658,7 @@ async def test_old_entries_are_migrated(hass: HomeAssistant, calls, hass_storage
         "target: [bebek]\nlight:\n  brightness_pct: {max: 30}\n  rgb_color: [red]\n"
         "climate:\n  temperature: {min: 23}\ncover:\n  current_position: {max: 15}\n"
     )
-    assert manager.timeless["t1"]["description"] == "target: [x]\nlight:\n  enforced_presets: [\"off\"]\n"
+    assert manager.timeless["t1"]["description"] == "target: [x]\non_demand: 24h\nlight:\n  enforced_presets: [\"off\"]\n"  # a marker entry now
     await hass.async_block_till_done()
     assert hass_storage["gungors.program"]["data"]["format"] == 5
     # The store as it was, for a rollback.

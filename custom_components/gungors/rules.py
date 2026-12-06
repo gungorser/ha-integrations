@@ -203,6 +203,32 @@ def parse_sun_time(key: str, value: Any) -> SunTime:
     return SunTime(event, -offset if sign == "-" else offset)
 
 
+_DURATION = re.compile(r"^\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*$", re.I)
+
+
+def parse_duration(key: str, value: Any) -> timedelta:
+    """`3h`, `1h30m`, `45m`, `03:00:00` or minutes as a number -> a duration (at least a minute)."""
+    result: timedelta | None = None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        result = timedelta(minutes=value)
+    elif isinstance(value, str):
+        match = _DURATION.match(value)
+        if match and (match.group(1) or match.group(2)):
+            result = timedelta(hours=int(match.group(1) or 0), minutes=int(match.group(2) or 0))
+        elif value.count(":") in (1, 2) and all(p.strip().isdigit() for p in value.split(":")):
+            parts = [int(p) for p in value.split(":")] + [0]
+            result = timedelta(hours=parts[0], minutes=parts[1], seconds=parts[2])
+    if result is None or result < timedelta(minutes=1):
+        raise vol.Invalid(f"{key}: a duration of at least a minute (3h, 1h30m, 45m)")
+    return result
+
+
+def duration_text(value: timedelta) -> str:
+    minutes = int(value.total_seconds() // 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h" * bool(hours) + f"{minutes}m" * bool(minutes)
+
+
 @dataclass(frozen=True)
 class Program:
     target: tuple[str, ...]
@@ -212,6 +238,9 @@ class Program:
     end: SunTime | None = None
     # A run of a timeless program (program.py): that program's uid.
     timeless: str | None = None
+    # The program can be started on demand and runs this long: the entry that says so is
+    # the on-demand element of its `when` list (it never happens by itself).
+    on_demand: timedelta | None = None
     # Climate set temperature rules are reached by the start (`climate: preheat: false`: not).
     preheat: bool = True
     # Older rules dropped when it was read (for the log of a migration).
@@ -352,11 +381,11 @@ def parse_program(description: str | None) -> Program:
     domains = list(PRESETS)
     if "class" in data:
         return _parse_class_program(data)
-    unknown = set(data) - {"target", "start", "end", "timeless", "rules", *domains}
+    unknown = set(data) - {"target", "start", "end", "timeless", "on_demand", "rules", *domains}
     if unknown:
         raise vol.Invalid(
             f"unknown keys: {', '.join(sorted(map(str, unknown)))}"
-            f" (known: target, start, end, timeless, {', '.join(domains)})"
+            f" (known: target, start, end, timeless, on_demand, {', '.join(domains)})"
         )
     timeless = data.get("timeless")
     if timeless is not None and (not isinstance(timeless, str) or not timeless.strip()):
@@ -446,7 +475,7 @@ def parse_program(description: str | None) -> Program:
     return Program(
         target=tuple(t.strip() for t in target), rules=parsed,
         timeless=timeless.strip() if timeless else None, preheat=preheat,
-        dropped=tuple(dropped), **sun,
+        on_demand=_on_demand(data), dropped=tuple(dropped), **sun,
     )
 
 
@@ -466,14 +495,19 @@ def _target_list(target: Any) -> tuple[str, ...]:
     return tuple(t.strip() for t in target)
 
 
+def _on_demand(data: dict[str, Any]) -> timedelta | None:
+    value = data.get("on_demand")
+    return None if value is None else parse_duration("on_demand", value)
+
+
 def _parse_class_program(data: dict[str, Any]) -> Program:
     """`class: bedroom`, `target`, `fields`, optional `start`/`end` (the class and its
     fields are checked against the default classes by the program manager)."""
-    unknown = set(map(str, data)) - {"class", "target", "fields", "start", "end", "timeless"}
+    unknown = set(map(str, data)) - {"class", "target", "fields", "start", "end", "timeless", "on_demand"}
     if unknown:
         raise vol.Invalid(
             f"unknown keys: {', '.join(sorted(unknown))} "
-            "(known: class, target, fields, start, end, timeless)"
+            "(known: class, target, fields, start, end, timeless, on_demand)"
         )
     timeless = data.get("timeless")
     if timeless is not None and (not isinstance(timeless, str) or not timeless.strip()):
@@ -487,7 +521,7 @@ def _parse_class_program(data: dict[str, Any]) -> Program:
     sun = {k: parse_sun_time(k, data[k]) for k in ("start", "end") if data.get(k) is not None}
     return Program(
         target=_target_list(data.get("target")), klass=klass.strip(),
-        timeless=timeless.strip() if timeless else None,
+        timeless=timeless.strip() if timeless else None, on_demand=_on_demand(data),
         fields=tuple(sorted((LEGACY_FIELDS.get(str(k), str(k)), _plain(v)) for k, v in fields.items())),
         **sun,
     )
@@ -548,6 +582,8 @@ def dump_program(program: Program) -> str:
             lines.append(f"{key}: {moment}")
     if program.timeless is not None:
         lines.append(f"timeless: {_scalar(program.timeless)}")
+    if program.on_demand is not None:
+        lines.append(f"on_demand: {duration_text(program.on_demand)}")
     for domain in PRESETS:
         rules = {a: c for a, c in program.rules.items() if DOMAINS[a] == domain}
         if not rules and not (domain == "climate" and not program.preheat):

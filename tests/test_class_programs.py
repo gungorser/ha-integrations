@@ -7,6 +7,7 @@ from freezegun.api import FrozenDateTimeFactory
 import pytest
 
 from homeassistant.core import HomeAssistant
+from homeassistant.util import dt as dt_util
 from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.gungors.const import DOMAIN
@@ -585,3 +586,37 @@ async def test_away_stops_timeless_runs_and_leaves_them_off(
     await hass.services.async_call("switch", "turn_off", {"entity_id": away}, blocking=True)
     await hass.async_block_till_done()
     assert hass.states.get(switch).state == "on"
+
+
+async def test_on_demand_is_an_element_of_the_programs_when(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """A program with timings and an on-demand element is one program: one switch; the press
+    outside the timings starts the on-demand run (its own duration), inside it pauses the timed one."""
+    import json  # noqa: PLC0415
+
+    from custom_components.gungors.program import async_get_manager  # noqa: PLC0415
+
+    await setup_all(hass)
+    manager = async_get_manager(hass)
+    await add_entry(hass, "Kaan uyku", bedroom(heat_preset="cozy"), timedelta(hours=3), timedelta(hours=8))
+    await hass.services.async_call(
+        "gungors", "save_timeless_program",
+        {"entity_id": "calendar.program", "summary": "Kaan uyku",
+         "description": json.dumps({**bedroom(heat_preset="cozy"), "on_demand": "2h"})}, blocking=True)
+    await hass.async_block_till_done()
+    assert [p["timeless"] for p in manager.programs() if p["summary"] == "Kaan uyku"] == [False, True]
+    switch = "switch.gungor_customizations_kaan_uyku"
+    assert hass.states.get(switch).state == "on"  # the timed switch; no second one for the on-demand element
+    assert hass.states.get(switch.replace("uyku", "uyku_2")) is None
+    # the on-demand entry never happens by itself
+    assert not [i for i in manager.instances(dt_util.now(), dt_util.now() + timedelta(days=1)) if i.uid == manager.timeless_uid("Kaan uyku")]
+    assert await manager.async_press(["Kaan uyku"]) == "started"  # outside the timings: the on-demand run
+    uid = manager.timeless_uid("Kaan uyku")
+    run = manager._run_of(uid)
+    assert run is not None and run.end - run.start == timedelta(hours=2)
+    assert await manager.async_press(["Kaan uyku"]) == "stopped"
+    assert not manager.is_running(uid)
+    # saved in the calendar next to the timings, not in the store
+    stored = await manager._store.async_load()
+    assert "timeless" not in stored

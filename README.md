@@ -419,6 +419,14 @@ cover:
   its times, off = it does not and a running one ends (until switched on again; the entry stays
   in the calendar). Attributes `program_state`, `program_uids`, `away`. The programs list has
   `enabled` and state `off`. A timeless switch means "run now", a timed one "follow the calendar".
+- On demand (3.18, replaces the timeless program): the `on_demand: <duration>` key (`3h`, `1h30m`,
+  `03:00:00`) makes a program startable at any time and says how long it runs. It is an element of the
+  program's `when` list next to its timings: an entry in the same calendar that never happens by
+  itself (a marker in the distant past), saved with `gungors.save_timeless_program` (the card's
+  "zamansız" editor) and, like every timing, one program when it has the same name as the timed
+  entries ("Kaan uyku": three timings and one on-demand element, one switch). The pushbutton `program`
+  press and `gungors.start_program` start it; a press inside a timing is the timed program's. Stores
+  from before 3.18 are converted on the first start (24 h; backup in `gungors.program.timeless`).
 - Timeless programs have a switch each, `switch.gungor_customizations_<name>` (created and
   removed with the program): on while the program has a run (attribute `program_state`:
   running, paused, scheduled), turning it on starts the run (`gungors.start_program`), off ends it.
