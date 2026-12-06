@@ -94,12 +94,8 @@ async def test_press_does_not_switch_relay_itself(hass: HomeAssistant, calls, fr
     await setup_relay(hass, {1: RELAY})
     await settle(hass, freezer)
     calls.clear()
-    # The first single press makes the light full (on): the relay is not touched.
-    await press(hass, "1_single")
-    await settle(hass, freezer)
-    assert hass.states.get(LIGHT).state == "on"
-    assert not relay_calls(calls, "turn_on") and not relay_calls(calls, "turn_off")
-    # The next one turns it off; the relay is switched once, after the lamp reports.
+    # The first single press turns the light (lit at no preset) off; the relay is switched
+    # once, after the lamp reports, not by the press.
     await press(hass, "1_single")
     await settle(hass, freezer)
     assert hass.states.get(LIGHT).state == "off"

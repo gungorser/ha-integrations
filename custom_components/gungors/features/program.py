@@ -466,7 +466,10 @@ class Program(Feature):
             return names[(names.index(current) + 1) % len(names)]
         if not on:
             return next((n for n in names if n != "off"), names[0])
-        # Lit, at none of them: the first preset that changes more than on/off.
+        # Lit, at none of them (lit by a sensor, say): a tap turns it off; other
+        # events take the first preset that changes more than on/off.
+        if name == "on_single" and "off" in names:
+            return "off"
         return next((n for n in names if n not in ("on", "off")), "off" if "off" in names else names[0])
 
     def _prog_matching(self, names: list[str]) -> str | None:
