@@ -273,8 +273,11 @@ class ProgramManager:
         # Resumed by the user while a run conflicts: not paused again by runs.
         self.kept: set[str] = set()
         self.pinned: set[str] = set()
-        # Whole calendar on hold (the Home/Away switch): no program runs or preheats.
+        # Away mode (the Home/Away switch): the `skip` programs are switched off meanwhile.
         self.on_hold = False
+        # Switched-off timed programs (their group keys, see group_of): the calendar does not
+        # start them. A program's switch off = here.
+        self.disabled: set[str] = set()
         # Entries a run does not resume at its end: run entry uid -> entry uids.
         self.no_resume: dict[str, list[str]] = {}
         # Timeless programs: uid -> {"summary", "description"}.
@@ -298,6 +301,7 @@ class ProgramManager:
                 self.kept = set(data.get("kept", []))
                 self.pinned = set(data.get("pinned", []))
                 self.on_hold = bool(data.get("on_hold", False))
+                self.disabled = set(data.get("disabled", []))
                 self.timeless = dict(data.get("timeless", {}))
                 self.no_resume = {k: list(v) for k, v in data.get("no_resume", {}).items()}
                 self.preheated = dict(data.get("preheated", {}))
@@ -356,9 +360,68 @@ class ProgramManager:
         result = []
         for event in timeline.overlapping(start - SUN_MARGIN, end + SUN_MARGIN):
             instance = instance_of(event, self.hass)
-            if instance is not None and instance.start < end and start < instance.end:
+            if (
+                instance is not None and instance.start < end and start < instance.end
+                and self.group_of(instance) not in self.disabled
+            ):
                 result.append(instance)
         return result
+
+    @staticmethod
+    def group_of(instance: Instance | Event) -> str:
+        """The switch a timed entry belongs to: the instance name of a class program (its
+        timings are one program), else the entry's uid. A timeless run: its program's uid."""
+        if isinstance(instance, Event):
+            program, _ = parse_instance(instance)
+            summary, uid = instance.summary or "", instance.uid
+        else:
+            program, summary, uid = instance.program, instance.summary, instance.uid
+        if program is not None and program.timeless:
+            return program.timeless
+        if program is not None and program.klass:
+            return f"class:{instance_key(summary)}"
+        return uid
+
+    def away_of(self, program: Program | None) -> str:
+        """`skip` or `run`: what Away mode does to a program (its class's `away`)."""
+        if program is None or not program.klass:
+            return "skip"
+        from .defaults import async_get_defaults  # noqa: PLC0415
+
+        cls = async_get_defaults(self.hass).config.classes.get(program.klass)
+        return cls.away if cls is not None else "skip"
+
+    def timed_groups(self) -> dict[str, dict[str, Any]]:
+        """The timed programs by group key: {"summary", "away", "uids"}."""
+        groups: dict[str, dict[str, Any]] = {}
+        for event in self.calendar.events:
+            if event.recurrence_id is not None:
+                continue
+            program, _ = parse_instance(event)
+            if program is not None and program.timeless:
+                continue
+            key = self.group_of(event)
+            item = groups.setdefault(key, {
+                "summary": str(event.summary or "").split(" · ", 1)[0] if program is not None
+                and program.klass else (event.summary or ""),
+                "away": self.away_of(program), "uids": [],
+            })
+            item["uids"].append(event.uid)
+        return groups
+
+    async def async_arm(self, group: str, armed: bool) -> None:
+        """Switch a timed program on (the calendar starts it) or off (it ends now)."""
+        if group not in self.timed_groups():
+            raise HomeAssistantError(f"No timed program '{group}'")
+        if armed == (group not in self.disabled):
+            return
+        if armed:
+            self.disabled.discard(group)
+        else:
+            self.disabled.add(group)
+        await self._async_save()
+        self._changed()
+        await self.async_refresh()
 
     def next_instance(self, now: datetime.datetime) -> Instance | None:
         """The running occurrence, or else the next one (the calendar entity's state)."""
@@ -426,6 +489,7 @@ class ProgramManager:
             "kept": sorted(self.kept),
             "pinned": sorted(self.pinned),
             "on_hold": self.on_hold,
+            "disabled": sorted(self.disabled),
             "timeless": self.timeless,
             "no_resume": dict(sorted(self.no_resume.items())),
             "preheated": dict(sorted(self.preheated.items())),
@@ -569,7 +633,7 @@ class ProgramManager:
         start, end = self._run_window(start, duration)
         item = self.timeless[uid]
         program = self._parse_timeless(item["summary"], item["description"])
-        if not self.on_hold and program.klass:
+        if program.klass:
             now = dt_util.now()
             devices = self.resolve(program)
             for other in self.instances(now, now + datetime.timedelta(microseconds=1)):
@@ -638,10 +702,7 @@ class ProgramManager:
     def _override_runs(self, running: list[Instance]) -> set[str]:
         """One program per room, the timed one first: a running timed class program that
         shares a device with a timeless run ends the run the moment they meet (its entry
-        leaves the calendar), whichever started first. Not while the calendar is on hold.
-        The uids of the ended runs."""
-        if self.on_hold:
-            return set()
+        leaves the calendar), whichever started first. The uids of the ended runs."""
         timed = [
             i for i in running
             if i.program is not None and i.program.klass and i.program.timeless is None
@@ -762,7 +823,11 @@ class ProgramManager:
                 "timeless": False,
                 "all_day": not isinstance(event.dtstart, datetime.datetime),
                 "pinned": uid in self.pinned,
-                "state": "invalid" if program is None else state(instance),
+                "enabled": self.group_of(event) not in self.disabled,
+                "state": (
+                    "invalid" if program is None
+                    else "off" if self.group_of(event) in self.disabled else state(instance)
+                ),
                 "paused_by": paused_by(instance),
                 "preheat": self._preheat_of(self._key(instance)) if instance is not None else None,
                 "error": error,
@@ -865,20 +930,30 @@ class ProgramManager:
         }
 
     async def async_set_hold(self, hold: bool) -> None:
-        """Put the whole calendar on hold (or lift it): while on hold no program runs, none
-        starts and none is preheated for, timeless runs included, so every device follows
-        the fixed classes. Occurrences keep their own pause marks; the hold is stored."""
-        if self.on_hold == hold:
-            return
+        """Away mode without the house sync (the calendar itself never stops): going away
+        switches off every program whose class says `away: skip` (the default; timed ones
+        end at once, timeless runs stop); `away: run` programs are left alone. Coming home
+        switches every timed program on again, also one that was off before, so an
+        occurrence whose start was missed starts now; timeless programs stay off until
+        started. A program switched on while away stays on."""
+        if hold:
+            for key, item in self.timed_groups().items():
+                if item["away"] == "skip":
+                    self.disabled.add(key)
+            for uid, item in self.timeless.items():
+                program = self._parse_timeless(item["summary"], item["description"])
+                if self.away_of(program) == "skip":
+                    await self.async_stop(uid)
+        else:
+            self.disabled.clear()
         self.on_hold = hold
         await self._async_save()
         self._changed()
         await self.async_refresh()
 
     async def async_set_away(self, away: bool) -> None:
-        """Home/Away: away puts the calendar on hold first, then syncs the house (every device
-        to `on_sync` of the fixed classes); home lifts the hold, then syncs again (the
-        programs running now)."""
+        """Home/Away: the programs are switched (async_set_hold), then the house is synced
+        (every device to `on_sync` of the layer on its top)."""
         await self.async_set_hold(away)
         await self.async_sync_all()
 
@@ -1118,7 +1193,7 @@ class ProgramManager:
             i for i in self.instances(now, now + PREHEAT_HORIZON)
             if i.start > now and i.program is not None and i.program.preheat
             and i.program.timeless is None
-        ] if not self.on_hold else []
+        ]
         dropped = self._drop_ended_runs(now)
         overridden = self._override_runs(running)
         if overridden:
@@ -1130,7 +1205,7 @@ class ProgramManager:
         active = sorted(
             (
                 i for i in running
-                if i.program is not None and self._key(i) not in self.paused and not self.on_hold
+                if i.program is not None and self._key(i) not in self.paused
             ),
             key=lambda i: (i.start, i.uid),
         )

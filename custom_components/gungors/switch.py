@@ -1,13 +1,16 @@
 """Switch platform for the gungors integration.
 
 `switch.gungor_customizations_tatil_modu` (config entry, on the integration's service device):
-Home/Away. On = away: the whole calendar on hold (`gungors.hold_programs`): no program runs, starts or is
-preheated for, timeless runs included; then the house is synced (the fixed classes' `on_sync`).
-Off = home: the hold lifted (`gungors.resume_programs`), then synced again. The state is the
-calendar's hold (stored, kept over a restart).
+Home/Away. On = away: every program whose class says `away: skip` (the default) is switched
+off (timed ones end at once, timeless runs stop), `away: run` ones keep running, then the house
+is synced. The calendar itself never stops. Off = home: every timed program is switched on
+again (one whose start was missed starts now), timeless ones stay off, then synced again.
 
 One switch per timeless program (`switch.gungor_customizations_<name>`): on = a run exists
 (running, paused or waiting to start), turning on starts it, off ends it.
+
+One switch per timed program (an instance of a program class, or a rules entry): on = the
+calendar starts it at its times, off = it does not (a running one ends). Away switches them.
 """
 from __future__ import annotations
 
@@ -30,6 +33,7 @@ async def async_setup_entry(
     async_add_entities([AwaySwitch(entry)])
     manager = async_get_manager(hass)
     known: dict[str, TimelessSwitch] = {}
+    timed: dict[str, TimedSwitch] = {}
 
     @callback
     def sync_switches() -> None:
@@ -42,6 +46,14 @@ async def async_setup_entry(
             known[switch.uid] = switch
         if new:
             async_add_entities(new)
+        groups = manager.timed_groups()
+        for key in [k for k in timed if k not in groups]:
+            hass.async_create_task(timed.pop(key).async_remove_entity())
+        fresh = [TimedSwitch(entry, key) for key in groups if key not in timed]
+        for switch in fresh:
+            timed[switch.key] = switch
+        if fresh:
+            async_add_entities(fresh)
 
     entry.async_on_unload(manager.add_listener(sync_switches))
     sync_switches()
@@ -128,3 +140,49 @@ class TimelessSwitch(SwitchEntity):
             registry.async_remove(self.entity_id)  # removes the entity too
         else:
             await self.async_remove()
+
+
+class TimedSwitch(TimelessSwitch):
+    """A timed program: on = the calendar starts it, off = it stays off (a running one ends)."""
+
+    _attr_icon = "mdi:calendar-check"
+
+    def __init__(self, entry: ConfigEntry, key: str) -> None:
+        super().__init__(entry, key)
+        self.key = key
+        slug = key.removeprefix("class:")
+        self._attr_unique_id = f"timed_{slug}"
+
+    def _group(self) -> dict[str, Any] | None:
+        return async_get_manager(self.hass).timed_groups().get(self.key)
+
+    @property
+    def name(self) -> str:
+        group = self._group()
+        return group["summary"] if group else self.key
+
+    @property
+    def is_on(self) -> bool:
+        return self.key not in async_get_manager(self.hass).disabled
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        manager = async_get_manager(self.hass)
+        group = self._group()
+        states = [
+            p["state"] for p in manager.programs()
+            if group is not None and p["uid"] in group["uids"]
+        ]
+        order = ("running", "paused", "preheating", "scheduled")
+        state = next((s for s in order if s in states), states[0] if states else None)
+        return {
+            "program_uids": group["uids"] if group else [],
+            "program_state": state,
+            "away": group["away"] if group else None,
+        }
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        await async_get_manager(self.hass).async_arm(self.key, True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await async_get_manager(self.hass).async_arm(self.key, False)
