@@ -54,9 +54,8 @@ presets). The lights blink once: green on, blue off; a red warning when a progra
 keeps the heating on.
 
 `program` (a name or a list of names: a timed program and/or a timeless one, `duration:`
-optional): a timed program that runs now is paused for this occurrence; else the timeless
-one is started, or its run stopped (with a timed program only, a paused one is resumed).
-Timed and timeless exclude each other, so each press toggles the room's program. The lights
+optional): inside the timed program's window the press pauses this occurrence, or resumes
+it; outside the window the timeless one is started, or its run stopped. The lights
 blink twice: green started, blue stopped. Names match ignoring case and accents ("Kaan
 gündüz uyku" finds "kaan gunduz uyku"); a name that matches no program blinks the warning.
 
