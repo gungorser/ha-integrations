@@ -52,7 +52,7 @@ async def test_save_edit_and_delete_program(
     # two timings + the on-demand entry, all in the calendar, one program with one switch
     assert len(manager.calendar.events) == 3
     assert manager.timeless_uid("Kaan uyku") == listing["Kaan uyku"]["on_demand"]
-    assert hass.states.get("switch.gungor_customizations_kaan_uyku").state == "on"
+    assert hass.states.get("select.gungor_customizations_kaan_uyku").state == "auto"
     timing_uids = list(manager.defs[uid]["uids"])
     # an edit keeps the entries' uids (pauses and pins hang on them), the timing follows
     await save(hass, kaan(start="20:00"), uid)
@@ -68,7 +68,7 @@ async def test_save_edit_and_delete_program(
     await hass.services.async_call("gungors", "delete_program", {"entity_id": CALENDAR, "uid": uid}, blocking=True)
     await hass.async_block_till_done()
     assert manager.defs == {} and manager.calendar.events == []
-    assert hass.states.get("switch.gungor_customizations_kaan_uyku") is None
+    assert hass.states.get("select.gungor_customizations_kaan_uyku") is None
 
 
 async def test_program_times_run_and_on_demand_starts(
