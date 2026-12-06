@@ -540,6 +540,60 @@ class ProgramManager:
                 return uid
         raise HomeAssistantError(f"No timeless program '{ref}'")
 
+    def timed_group(self, ref: str) -> str | None:
+        """The group key of a timed program given by its name (or key), else None."""
+        groups = self.timed_groups()
+        if ref in groups:
+            return ref
+        name = name_key(ref)
+        for key, item in groups.items():
+            if name_key(item["summary"]) == name:
+                return key
+        return None
+
+    async def async_press(
+        self, refs: list[str], duration: datetime.timedelta | None = None
+    ) -> str:
+        """A pushbutton's program press on the programs of a room (timed names and/or timeless
+        ones, see `program` in features/button.py): a timed program that runs now is paused
+        for this occurrence ("stopped"); else a timeless one is started or stopped
+        ("started" / "stopped"); with timed programs only, a paused one is resumed
+        ("started"). Timed and timeless exclude each other (one program per room).
+        Raises HomeAssistantError for a name that matches nothing, "nothing" for no effect."""
+        timeless: list[str] = []
+        timed: list[str] = []
+        for ref in refs:
+            try:
+                timeless.append(self.timeless_uid(ref))
+            except HomeAssistantError:
+                key = self.timed_group(ref)
+                if key is None:
+                    raise HomeAssistantError(f"No program '{ref}'") from None
+                timed.append(key)
+        groups = self.timed_groups()
+        uids = [u for key in timed for u in groups[key]["uids"]]
+        now = dt_util.now()
+        running = [
+            i for i in self.instances(now, now + datetime.timedelta(microseconds=1))
+            if i.uid in uids and self._key(i) not in self.paused
+        ]
+        if running:
+            for uid in {i.uid for i in running}:
+                await self.async_pause(uid)
+            return "stopped"
+        if timeless:
+            uid = timeless[0]
+            if self.is_running(uid):
+                await self.async_stop(uid)
+                return "stopped"
+            await self.async_start(uid, duration)
+            return "started"
+        for uid in uids:
+            if any(self._key(i) in self.paused for i in self._running(uid)):
+                await self.async_resume(uid)
+                return "started"
+        return "nothing"
+
     def _parse_timeless(self, summary: str, description: str) -> Program:
         if not summary.strip():
             raise HomeAssistantError("A timeless program needs a name")

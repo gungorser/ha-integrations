@@ -417,6 +417,49 @@ async def test_climate_program(hass: HomeAssistant, calls) -> None:
     assert not manager.is_running(uid)
 
 
+async def test_program_press_timed_and_timeless(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """A room with a timed and a timeless program: outside the timed window the press starts /
+    stops the timeless one; while the timed one runs it pauses it (its occurrence), then the
+    timeless one is free again. A timed program alone: pause, resume."""
+    from .test_program import tick  # noqa: PLC0415
+
+    await setup_all(hass)
+    await hass.services.async_call(
+        "gungors", "save_timeless_program",
+        {"entity_id": "calendar.program", "summary": "Bebek uyku",
+         "description": json.dumps({"target": THERMOSTAT, "climate": {"temperature": {"max": 20}}})},
+        blocking=True,
+    )
+    await add_entry(hass, "Gece", {"target": THERMOSTAT, "climate": {"temperature": {"min": 22}}},
+                    timedelta(hours=1), timedelta(hours=5))
+    await setup_button(hass, {"buttons": {2: {"climate": {"program": ["Gece", "bebek uyku"]}}}})
+    manager = async_get_manager(hass)
+    uid = manager.timeless_uid("Bebek uyku")
+    timed = next(iter(manager.timed_groups()))
+    await press(hass, "2_double")  # the timed program is not running: the timeless one starts
+    assert manager.is_running(uid)
+    await press(hass, "2_double")
+    await hass.async_block_till_done()
+    assert not manager.is_running(uid)
+    await tick(hass, freezer, timedelta(hours=1, minutes=1))
+    assert manager.paused_now() == []
+    await press(hass, "2_double")  # the timed program runs: this occurrence is paused
+    await hass.async_block_till_done()
+    assert manager.paused_now() != [] and not manager.is_running(uid)
+    assert timed not in manager.disabled  # the program itself stays on
+    await press(hass, "2_double")  # so the timeless one may start
+    assert manager.is_running(uid)
+    await press(hass, "2_double")
+    await hass.async_block_till_done()
+    assert not manager.is_running(uid)
+    # a timed program alone: paused -> resumed
+    assert await manager.async_press(["Gece"]) == "started"
+    assert manager.paused_now() == []
+    assert await manager.async_press(["Gece"]) == "stopped"
+
+
 # --- cover -----------------------------------------------------------------------
 
 
