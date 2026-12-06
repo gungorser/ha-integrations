@@ -878,6 +878,14 @@ class ProgramManager:
             self.generated = (self.generated - gone) | {e.uid for e in events}
 
         await self.async_change(edit, commit)
+        if uid is not None:
+            # An edit applies at once: a running timing syncs its devices (on_sync), also
+            # those whose selected preset is not the one the new fields name.
+            for timing in uids:
+                try:
+                    await self.async_sync(timing)
+                except HomeAssistantError:
+                    continue  # not running now
         return puid
 
     async def async_delete_program(self, uid: str) -> None:
