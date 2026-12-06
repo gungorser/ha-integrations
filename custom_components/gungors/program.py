@@ -1612,8 +1612,13 @@ class ProgramManager:
             assigned = per_entity.get(entity_id, [])
             coming_here = upcoming.get(entity_id, [])
             # The rules too: an edit of a running entry applies at once.
-            key = [(i.uid, i.start.isoformat(), repr(r)) for i, r in assigned]
-            key += [("next", i.uid, i.start.isoformat(), repr(r)) for i, r in coming_here]
+            # (a class program's class and fields are part of what an edit changes)
+            def body(i: Instance) -> str:
+                p = i.program
+                return repr((p.klass, p.target, p.fields)) if p is not None and p.klass else ""
+
+            key = [(i.uid, i.start.isoformat(), repr(r), body(i)) for i, r in assigned]
+            key += [("next", i.uid, i.start.isoformat(), repr(r), body(i)) for i, r in coming_here]
             if not force and self._assigned.get(entity_id) == key:
                 continue
             self._assigned[entity_id] = key

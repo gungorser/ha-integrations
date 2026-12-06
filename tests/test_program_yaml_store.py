@@ -155,3 +155,22 @@ async def test_program_parse_websocket(hass: HomeAssistant, calls, hass_ws_clien
     await client.send_json({"id": 2, "type": "gungors/program_parse", "yaml": "name: x\nwhen: [{start: 'x'}]"})
     reply = await client.receive_json()
     assert reply["success"] is False
+
+
+async def test_saving_a_running_program_applies_the_change(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """A running program saved with another heat preset reaches the thermostat at once."""
+    from .test_class_programs import COVER, LIGHT, THERMOSTAT, TRV  # noqa: PLC0415
+
+    await setup_all(hass)
+    text = (
+        f"name: Kaan uyku\nclass: bedroom\ntarget: [{LIGHT}, {THERMOSTAT}, {COVER}]\n"
+        "fields: {heat_preset: warm}\nwhen:\n  - {start: \"00:00\", end: \"23:59\"}\n"
+    )
+    uid = await save(hass, text)
+    await tick(hass, freezer, timedelta(minutes=1))
+    assert hass.states.get(TRV).attributes["temperature"] == 23
+    await save(hass, text.replace("warm", "cozy"), uid)
+    await tick(hass, freezer, timedelta(minutes=1))
+    assert hass.states.get(TRV).attributes["temperature"] == 21
