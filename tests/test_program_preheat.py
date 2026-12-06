@@ -250,3 +250,34 @@ async def test_deleting_the_program_ends_the_window(
     await delete_entry(hass, uid)
     assert thermostat(hass)[0] == "off"
     assert hass.states.get(THERMOSTAT).attributes["preheat"] is None
+
+
+async def test_baseline_does_not_list_a_preheating_thermostat(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """The Gereksiz menu must not offer to switch off a room that heats for its program."""
+    await setup(hass, temperature=19)
+
+    async def deviates(mode: str) -> dict:
+        return async_get_manager(hass).baseline(mode, [THERMOSTAT])[0]
+
+    await add_entry(hass, "akşam", {"target": THERMOSTAT, "climate": RULE},
+                    timedelta(hours=2, minutes=30), timedelta(hours=4))
+    assert not (await deviates("calendar"))["deviates"]  # off and not heating
+    await walk(hass, freezer, timedelta(minutes=31))
+    assert thermostat(hass) == ("heat", 21)  # the window is open
+    for mode in ("calendar", "global"):
+        answer = await deviates(mode)
+        assert not answer["deviates"] and answer["expected"] == {"state": "heat", "temperature": 21.0}
+    # The room is warm and the window is gone (a restart): holding the target is still preheat.
+    room(hass, 21)
+    await hass.async_block_till_done()
+    entity = hass.data["climate"].get_entity(THERMOSTAT)
+    entity._prog_window = None
+    entity._prog_follow = None
+    assert not (await deviates("calendar"))["deviates"]
+    # Somebody heats to another temperature meanwhile: that one is a deviation again.
+    await hass.services.async_call("climate", "set_temperature",
+                                   {"entity_id": THERMOSTAT, "temperature": 25}, blocking=True)
+    await hass.async_block_till_done()
+    assert thermostat(hass)[1] == 25 and (await deviates("calendar"))["deviates"]
