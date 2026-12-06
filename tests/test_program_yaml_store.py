@@ -137,3 +137,21 @@ async def test_calendar_rejects_entries(hass: HomeAssistant, calls) -> None:
             "entity_id": CALENDAR, "summary": "x", "description": "target: x",
             "start_date_time": dt_util.now().isoformat(),
             "end_date_time": (dt_util.now() + timedelta(hours=1)).isoformat()}, blocking=True)
+
+
+async def test_program_parse_websocket(hass: HomeAssistant, calls, hass_ws_client) -> None:
+    """The card turns a program's YAML into its form fields."""
+    await setup_all(hass)
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "gungors/program_parse", "yaml": kaan()})
+    result = (await client.receive_json())["result"]
+    assert result["name"] == "Kaan uyku" and result["class"] == "bedroom" and result["form"] is True
+    assert result["fields"] == {"heat_preset": "cozy"}
+    assert result["when"] == [
+        {"start": "19:30", "end": "07:00", "days": []},
+        {"start": "13:00", "end": "14:00", "days": ["mon", "wed"]},
+        {"on_demand": "2h"},
+    ]
+    await client.send_json({"id": 2, "type": "gungors/program_parse", "yaml": "name: x\nwhen: [{start: 'x'}]"})
+    reply = await client.receive_json()
+    assert reply["success"] is False

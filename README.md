@@ -337,7 +337,9 @@ when:
   program and its calendar entries (one per timing, one hidden on-demand entry); an edit keeps the
   entries' uids, so pauses and pins stay. `gungors.delete_program` (`uid`: its uid, on-demand
   entry's uid or its name). Websocket `gungors/program_defs` lists the programs as YAML with their
-  switch state; `gungors/programs` still lists the calendar entries.
+  mode (`off`/`auto`/`manual`); `gungors/program_parse` (`yaml`) turns one into the card's form fields
+  (`name`, `class`, `target`, `fields`, `when`, `form`: false when it has a body the form can't show);
+  `gungors/programs` still lists the calendar entries.
 - A name is unique; the entries of a class program share it.
 - Stores before 3.19 are converted on the first start: class entries with one name (before ` · `) are one
   program (the weekly timings in `days`), on-demand entries join them, an entry that has no YAML
