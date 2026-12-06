@@ -324,6 +324,7 @@ class Program(Feature):
     _prog_cp_open: dict[str, Any] | None = None
     _prog_cp_unsub: Any = None
     _prog_cp_pending: str | None = None  # a window preset the device was not there for yet
+    _prog_cp_hours: float = 3.0  # the longest lead of the planned class preheat
     _prog_preheat_last: dict[str, Any] | None = None
     _prog_follow: dict[str, Any] | None = None
     _prog_plan: dict[str, Any] | None = None
@@ -583,6 +584,37 @@ class Program(Feature):
             values = {"on": False} if domain == "light" else {"hvac_mode": "off"} if domain == "climate" else {"position": 0}
         return name, values
 
+    def _prog_preheat_hold(self) -> float | None:
+        """The temperature this thermostat holds for a program that has not started yet, or
+        None. Preheat heats to the target and then keeps it until the program starts (the
+        window may be gone by then: a restart, the lead that no longer applies once the room
+        is warm), so a setpoint equal to the planned target within the lead is not a deviation."""
+        if self._prog_domain != "climate":
+            return None
+        window = self._prog_window
+        if window is not None:
+            return float(window["target"])
+        opened = self._prog_cp_open
+        if opened is not None:
+            values = self.gw_presets().get(opened["preset"]) or {}
+            return float(values["temperature"]) if values.get("temperature") is not None else None
+        now = dt_util.utcnow()
+        conf = self._prog_preheat_conf()
+        for plan, lead in (
+            (self._prog_plan, conf["max"] if conf else None),
+            (self._prog_cp_plan, datetime.timedelta(hours=self._prog_cp_hours)),
+        ):
+            if plan is None or lead is None:
+                continue
+            at = dt_util.parse_datetime(plan["at"])
+            if at is None or not now < at <= now + lead:
+                continue
+            setpoint = self.target_temperature
+            if (not self.gw_at_off() and setpoint is not None
+                    and abs(float(setpoint) - float(plan["target"])) < PREHEAT_REACHED):
+                return float(plan["target"])
+        return None
+
     def gw_baseline(self, mode: str) -> dict[str, Any]:
         """Where this device should be in `mode` and whether it is somewhere else (exact
         comparison, no tolerance)."""
@@ -611,8 +643,14 @@ class Program(Feature):
                         ):
                             deviates = True
         elif domain == "climate":
+            hold = self._prog_preheat_hold()
             heat = name != "off" and values.get("hvac_mode") == "heat"
-            if not heat:
+            if hold is not None:
+                # preheating for (or holding the temperature of) the next program: not unnecessary
+                name = "preheat"
+                expected = {"state": "heat", "temperature": hold}
+                deviates = False
+            elif not heat:
                 expected = {"state": "off"}
                 deviates = not self.gw_at_off()
             else:
@@ -1168,6 +1206,7 @@ class Program(Feature):
             rate = float(spec["rate"])
             plan = {"uid": program["uid"], "summary": program["summary"], "target": target,
                     "at": program["start"], "rate": rate, "start": None, "active": False}
+            self._prog_cp_hours = float(spec.get("hours") or 3)
             current = self.current_temperature
             if opened is not None and opened["key"] == key:
                 plan.update(start=opened["opened"], active=True)
