@@ -500,3 +500,76 @@ async def test_timeless_switch_and_one_program_per_room(
                                    {"entity_id": "calendar.program", "uid": uid}, blocking=True)
     await hass.async_block_till_done()
     assert hass.states.get(switch) is None
+
+
+async def test_timed_program_switch_and_away_skip_run(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """Every timed program has a switch (on = the calendar starts it); Away switches off the
+    `away: skip` programs (the default) and leaves `away: run` ones; coming home switches
+    every timed program on again, a missed start included."""
+    from custom_components.gungors.defaults import async_get_defaults  # noqa: PLC0415
+    from custom_components.gungors.program import async_get_manager  # noqa: PLC0415
+
+    await setup_all(hass)
+    manager = async_get_manager(hass)
+    await add_entry(hass, "Bebek", bedroom(heat_preset="warm"), timedelta(hours=-1), timedelta(hours=10))
+    await tick(hass, freezer, timedelta(minutes=1))
+    switch = "switch.gungor_customizations_bebek"
+    assert hass.states.get(switch).state == "on"
+    assert hass.states.get(switch).attributes["program_state"] == "running"
+    assert hass.states.get(TRV).attributes["temperature"] == 23
+    # off: the program ends now and the calendar does not start it
+    await hass.services.async_call("switch", "turn_off", {"entity_id": switch}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "off"
+    assert [p["state"] for p in manager.programs()] == ["off"]
+    assert manager.paused_now() == []
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).attributes["program_state"] == "running"
+    # Away: skip is the default
+    away = "switch.gungor_customizations_tatil_modu"
+    await hass.services.async_call("switch", "turn_on", {"entity_id": away}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "off"
+    assert hass.states.get("calendar.program") is not None  # the calendar never stops
+    # home: every timed program is on again and the running one applies at once
+    await hass.services.async_call("switch", "turn_off", {"entity_id": away}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "on"
+    assert hass.states.get(switch).attributes["program_state"] == "running"
+    # away: run keeps the program
+    async_get_defaults(hass).config.classes["bedroom"].away = "run"
+    await hass.services.async_call("switch", "turn_on", {"entity_id": away}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "on"
+    assert manager.disabled == set()
+
+
+async def test_away_stops_timeless_runs_and_leaves_them_off(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """Away stops a timeless run (`away: skip`); coming home does not restart it, and a run
+    started while away stays."""
+    import json  # noqa: PLC0415
+
+    await setup_all(hass)
+    await hass.services.async_call(
+        "gungors", "save_timeless_program",
+        {"entity_id": "calendar.program", "summary": "Kaan uyku",
+         "description": json.dumps(bedroom(heat_preset="cozy"))}, blocking=True)
+    await hass.async_block_till_done()
+    switch = "switch.gungor_customizations_kaan_uyku"
+    away = "switch.gungor_customizations_tatil_modu"
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    await hass.async_block_till_done()
+    await hass.services.async_call("switch", "turn_on", {"entity_id": away}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "off"
+    await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "on"  # on demand, also away
+    await hass.services.async_call("switch", "turn_off", {"entity_id": away}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(switch).state == "on"

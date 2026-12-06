@@ -103,7 +103,8 @@ class _House(dict):
 
     def __missing__(self, key: str) -> str:
         return ""
-CLASS_KEYS = {"ui", "mixin", "base", "fields", "defaults", "limits", "events"}
+CLASS_KEYS = {"ui", "mixin", "base", "fields", "defaults", "limits", "events", "away"}
+AWAY = ("skip", "run")
 
 # Home Assistant attribute names -> (internal axis, converter to the internal value).
 _AXES: dict[str, dict[str, str]] = {
@@ -184,6 +185,7 @@ class Klass:
     variables: dict[str, dict[str, Any]] = field(default_factory=dict)  # domain > name > attrs | alias
     limits: dict[str, dict[str, Any]] = field(default_factory=dict)  # domain > HA key > limit
     events: dict[str, Any] = field(default_factory=dict)  # event > None | {domain: value | None, hours}
+    away: str = "skip"  # Away mode: `skip` programs are switched off, `run` ones keep running
 
 
 @dataclass
@@ -373,6 +375,9 @@ def _class(name: str, data: Any) -> Klass:
         raise vol.Invalid(f"class {name}: mixin is a class name or a list of them")
     if mixin is not None and ui is not None:
         raise vol.Invalid(f"class {name}: a mixin has no ui")
+    away = data.get("away", "skip")
+    if away not in AWAY:
+        raise vol.Invalid(f"class {name}: away is skip or run")
     base = data.get("base")
     if base is not None and not isinstance(base, (str, list)):
         raise vol.Invalid(f"class {name}: base is a class, a list or a template")
@@ -422,6 +427,7 @@ def _class(name: str, data: Any) -> Klass:
     return Klass(
         name, ui, mixin, base,
         _fields(f"class {name}", data.get("fields")), constants, variables, limits, events,
+        away,
     )
 
 

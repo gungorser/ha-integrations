@@ -169,6 +169,8 @@ classes:
   program class's field starts at the house value (`"{{ global.heat_preset }}"`); a plain value
   in a subclass fixes the field (it is not asked). Values saved under the names before 3.10
   (`heat`, `light`) count for `heat_preset` and `color_preset`.
+- `away: skip | run` (default `skip`): what Away mode does to the class's programs (see Programs):
+  switch them off, or leave them running (`away: run`, e.g. watering).
 - `limits`: per axis `min`/`max` or a colour list, values may name presets (`max: dim`). Any
   Home Assistant name: brightness/brightness_pct are one axis, rgb/hs/xy/color_temp_kelvin
   another. A light without colours takes a near-white colour as its nearest colour
@@ -398,21 +400,27 @@ cover:
   entries in `no_resume` are not resumed when the run ends (stop or duration; a pause of
   the run still resumes them): their occurrence stays paused until its own end, as if
   the user had paused it ("ended early for that day").
-- Hold (Home/Away): `gungors.hold_programs` / `gungors.resume_programs` and the switch
-  `switch.gungor_customizations_tatil_modu` (on = away) put the whole calendar on hold: no
-  program runs, starts or is preheated for (timeless runs included) and the devices follow the
-  fixed classes alone; there is no separate holiday behaviour. The hold is stored (kept over a
-  restart), the calendar's `on_hold` attribute shows it, and entries keep their own pauses.
-  Lifting it applies the running programs again as at a start. The switch (Home/Away) puts the
-  calendar on hold first, then syncs the house (`on_sync` of the fixed classes); turning it off
-  lifts the hold, then syncs again.
+- Away (Home/Away): the switch `switch.gungor_customizations_tatil_modu` (on = away; also
+  `gungors.hold_programs` / `gungors.resume_programs`, which are the same without the house sync).
+  The calendar itself never stops. Going away switches off every program whose class says
+  `away: skip` (the class key; the default, also for rules programs): a timed one ends at once and
+  is not started, a timeless run stops. A class with `away: run` (watering, covers) keeps
+  running. Coming home switches every timed program on again (also one that was off before):
+  one inside its window starts at once, a missed start included. Timeless programs stay off
+  until started; a program switched on while away stays on. The switch then syncs the house
+  (`on_sync` of the layer on each device's top). The state is stored (calendar attribute `on_hold`).
+- Every timed program has a switch too (`switch.gungor_customizations_<name>`: a class program's
+  instance, all its timings together, or a rules entry by its uid): on = the calendar starts it at
+  its times, off = it does not and a running one ends (until switched on again; the entry stays
+  in the calendar). Attributes `program_state`, `program_uids`, `away`. The programs list has
+  `enabled` and state `off`. A timeless switch means "run now", a timed one "follow the calendar".
 - Timeless programs have a switch each, `switch.gungor_customizations_<name>` (created and
   removed with the program): on while the program has a run (attribute `program_state`:
   running, paused, scheduled), turning it on starts the run (`gungors.start_program`), off ends it.
   A timeless program may be a class program (`class:`, `target:`, `fields:`, `timeless: <uid>`).
 - One program per room, the timed one first: a running timed class program on a device that a
   timeless run also holds ends the run the moment they meet (a run cannot be started meanwhile:
-  `gungors.start_program` and the switch refuse with an error), whichever started first. Not while the calendar is on hold.
+  `gungors.start_program` and the switch refuse with an error), whichever started first.
 - Preheat: a thermostat with `- program: {preheat: {rate: 1.5}}` (°C per hour; `max`
   how early at most, 3 h when not given) is at a program's temperature `min` by the
   program's start. (target - room temperature) / rate before the
