@@ -169,6 +169,9 @@ classes:
   program class's field starts at the house value (`"{{ global.heat_preset }}"`); a plain value
   in a subclass fixes the field (it is not asked). Values saved under the names before 3.10
   (`heat`, `light`) count for `heat_preset` and `color_preset`.
+- `coverlight` (mixin of the bedroom class) follows the sun like the night lamp: the cover is shut while
+  the sun is up and ajar (`open_position`, 15 %) while it is down; the sun rising or setting moves it
+  (`on_morning` / `on_evening`), the program's entry and sync apply the current one.
 - `away: skip | run` (default `skip`): what Away mode does to the class's programs (see Programs):
   switch them off, or leave them running (`away: run`, e.g. watering).
 - `limits`: per axis `min`/`max` or a colour list, values may name presets (`max: dim`). Any

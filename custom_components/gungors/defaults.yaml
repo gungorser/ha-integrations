@@ -153,6 +153,10 @@ classes:
     fields:
       open_position: {name: "Perde aralık konumu", description: "Perde 'açık' denince ne kadar açılacak (%)", default: 15, selector: {number: {min: 0, max: 100, step: 5}}}
     defaults:
+      constants:
+        cover:
+          # by the sun: shut while it is up, ajar (open_position) while it is down
+          shade: {current_position: "{{ 0 if is_state('sun.sun', 'above_horizon') else fields.open_position }}"}
       variables:
         cover:
           open: {current_position: "{{ fields.open_position }}"}
@@ -161,9 +165,13 @@ classes:
         current_position: {max: open}
     events:
       on_entry:
-        cover: open
+        cover: shade
       on_sync:
-        cover: open
+        cover: shade
+      on_morning:
+        cover: shade          # by the sun, as the night lamp: shut by day, ajar (open_position) at night
+      on_evening:
+        cover: shade
   deepsleep_heat:
     mixin: bedroom
     fields:
