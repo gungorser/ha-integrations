@@ -8,24 +8,25 @@ from homeassistant.core import HomeAssistant
 from .test_program import CALENDAR, LIGHT, setup_all
 
 
-async def test_offsets_across_dst(hass: HomeAssistant, calls, hass_ws_client) -> None:
+async def test_calendar_is_read_only(hass: HomeAssistant, calls, hass_ws_client) -> None:
+    """The calendar takes no entries from users: programs are YAML (3.19)."""
     await hass.config.async_update(time_zone="Europe/Amsterdam")
     await setup_all(hass)
     client = await hass_ws_client(hass)
-    event = {
-        "summary": "gece",
-        "description": json.dumps({"target": LIGHT, "light": {"brightness_pct": {"max": 30}}}),
-        "rrule": "FREQ=DAILY",
-    }
-    # As card 1.10.1 sends it: each side with its own offset (DST ends between them).
     await client.send_json_auto_id({"type": "calendar/event/create", "entity_id": CALENDAR,
-        "event": {**event, "dtstart": "2026-10-24T19:00:00+02:00", "dtend": "2026-10-25T08:00:00+01:00"}})
+        "event": {"summary": "gece", "rrule": "FREQ=DAILY",
+                  "description": json.dumps({"target": LIGHT, "light": {"brightness_pct": {"max": 30}}}),
+                  "dtstart": "2026-10-24T17:00:00Z", "dtend": "2026-10-25T07:00:00Z"}})
     result = await client.receive_json()
-    assert not result["success"] and "same timezone" in result["error"]["message"]
-    # Both in UTC: accepted, and stored in house time (19:00-08:00 every day).
-    await client.send_json_auto_id({"type": "calendar/event/create", "entity_id": CALENDAR,
-        "event": {**event, "dtstart": "2026-10-24T17:00:00Z", "dtend": "2026-10-25T07:00:00Z"}})
-    assert (await client.receive_json())["success"]
-    from custom_components.gungors.program import async_get_manager  # noqa: PLC0415
-    stored = async_get_manager(hass).calendar.events[0]
-    assert (stored.dtstart.hour, stored.dtend.hour) == (19, 8)
+    assert not result["success"] and "read-only" in result["error"]["message"]
+
+
+def test_entry_times_are_house_time() -> None:
+    """Both ends in UTC are stored as floating house time (the helper tests use)."""
+    from datetime import datetime, timezone  # noqa: PLC0415
+
+    from custom_components.gungors.calendar import _parse_event  # noqa: PLC0415
+
+    event = _parse_event({"summary": "gece", "dtstart": datetime(2026, 10, 24, 17, tzinfo=timezone.utc),
+                          "dtend": datetime(2026, 10, 25, 7, tzinfo=timezone.utc)})
+    assert event.dtstart.tzinfo is None

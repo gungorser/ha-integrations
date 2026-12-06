@@ -68,13 +68,9 @@ async def setup(hass: HomeAssistant, temperature: float = 19, rate: float = 1.0)
 
 async def add_entry(hass: HomeAssistant, summary: str, program: dict, start: timedelta,
                     end: timedelta) -> None:
-    now = dt_util.now()
-    await hass.services.async_call("calendar", "create_event", {
-        "entity_id": CALENDAR, "summary": summary,
-        "start_date_time": (now + start).isoformat(), "end_date_time": (now + end).isoformat(),
-        "description": json.dumps(program),
-    }, blocking=True)
-    await hass.async_block_till_done()
+    from .test_program import add_entry as add  # noqa: PLC0415
+
+    await add(hass, summary, program, start, end)
 
 
 async def tick(hass: HomeAssistant, freezer: FrozenDateTimeFactory, delta: timedelta) -> None:
@@ -249,8 +245,8 @@ async def test_deleting_the_program_ends_the_window(
     await walk(hass, freezer, timedelta(minutes=2))
     assert thermostat(hass) == ("heat", 21)
     uid = (await programs(hass))["akşam"]["uid"]
-    entity = hass.data["calendar"].get_entity(CALENDAR)
-    await entity.async_delete_event(uid)
-    await hass.async_block_till_done()
+    from .test_program import delete_entry  # noqa: PLC0415
+
+    await delete_entry(hass, uid)
     assert thermostat(hass)[0] == "off"
     assert hass.states.get(THERMOSTAT).attributes["preheat"] is None

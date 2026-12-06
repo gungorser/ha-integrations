@@ -191,3 +191,29 @@ apply_baseline:
       selector:
         select:
           options: [global, calendar]
+
+save_program:
+  target:
+    entity:
+      integration: gungors
+      domain: calendar
+  fields:
+    uid:
+      selector:
+        text:
+    yaml:
+      required: true
+      selector:
+        text:
+          multiline: true
+
+delete_program:
+  target:
+    entity:
+      integration: gungors
+      domain: calendar
+  fields:
+    uid:
+      required: true
+      selector:
+        text:

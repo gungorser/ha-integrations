@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import timedelta
 import json
 
+from ical.store import EventStore
 from freezegun.api import FrozenDateTimeFactory
 import pytest
 import voluptuous as vol
@@ -233,20 +234,48 @@ async def add_entry(
     hass: HomeAssistant, summary: str, program: dict, start: timedelta, end: timedelta,
     **extra,
 ) -> None:
+    """A calendar entry of its own (one-off or repeating), not a YAML program: the calendar
+    is read-only for users, the engine still runs such entries (kept in the store)."""
+    from ical.event import Event  # noqa: PLC0415
+
+    from custom_components.gungors.calendar import _parse_event  # noqa: PLC0415
+    from custom_components.gungors.program import async_get_manager  # noqa: PLC0415
+
     now = dt_util.now()
-    await hass.services.async_call(
-        "calendar",
-        "create_event",
-        {
-            "entity_id": CALENDAR,
-            "summary": summary,
-            "start_date_time": (now + start).isoformat(),
-            "end_date_time": (now + end).isoformat(),
-            "description": json.dumps(program),
-            **extra,
-        },
-        blocking=True,
-    )
+    event = _parse_event({
+        "summary": summary,
+        "dtstart": now + start,
+        "dtend": now + end,
+        "description": json.dumps(program),
+        **extra,
+    })
+
+    def add(calendar):
+        return EventStore(calendar).add(event)
+
+    await async_get_manager(hass).async_change(add)
+    await hass.async_block_till_done()
+
+
+async def create_entry(
+    hass: HomeAssistant, summary: str, program: dict, start, end, rrule: str | None = None
+) -> None:
+    """An entry of its own at absolute times (see add_entry)."""
+    from custom_components.gungors.calendar import _parse_event  # noqa: PLC0415
+    from custom_components.gungors.program import async_get_manager  # noqa: PLC0415
+
+    fields = {"summary": summary, "dtstart": start, "dtend": end, "description": json.dumps(program)}
+    if rrule:
+        fields["rrule"] = rrule
+    event = _parse_event(fields)
+    await async_get_manager(hass).async_change(lambda calendar: EventStore(calendar).add(event))
+    await hass.async_block_till_done()
+
+
+async def delete_entry(hass: HomeAssistant, uid: str) -> None:
+    from custom_components.gungors.program import async_get_manager  # noqa: PLC0415
+
+    await async_get_manager(hass).async_change(lambda calendar: EventStore(calendar).delete(uid))
     await hass.async_block_till_done()
 
 
@@ -291,24 +320,11 @@ async def test_entries_are_validated(hass: HomeAssistant, calls) -> None:
     assert state.attributes["message"] == "melike_uyku"
 
 
-async def test_recurring_conflict(hass: HomeAssistant, calls, hass_ws_client) -> None:
+async def test_recurring_conflict(hass: HomeAssistant, calls) -> None:
     await setup_all(hass)
-    client = await hass_ws_client(hass)
     now = dt_util.now()
-    await client.send_json_auto_id(
-        {
-            "type": "calendar/event/create",
-            "entity_id": CALENDAR,
-            "event": {
-                "summary": "gece",
-                "dtstart": (now + timedelta(hours=1)).isoformat(),
-                "dtend": (now + timedelta(hours=2)).isoformat(),
-                "rrule": "FREQ=DAILY",
-                "description": json.dumps({"target": LIGHT, "rules": {"on": False}}),
-            },
-        }
-    )
-    assert (await client.receive_json())["success"]
+    await create_entry(hass, "gece", {"target": LIGHT, "rules": {"on": False}},
+                       now + timedelta(hours=1), now + timedelta(hours=2), "FREQ=DAILY")
     # Three days later, inside the fourth occurrence.
     with pytest.raises(HomeAssistantError, match="conflicts with 'gece'"):
         await add_entry(hass, "parti", {"target": LIGHT, "light": {"brightness_pct": {"min": 50}}},

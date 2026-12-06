@@ -315,6 +315,37 @@ Tests: `pip install pytest-homeassistant-custom-component`, then `pytest`.
 
 ## Programs
 
+**Since 3.19 a program is YAML** (`programs_yaml.py`), and `calendar.program` is read-only:
+the calendar shows the entries made from the programs, a user cannot create, change or delete
+one in it (`gungors.save_program` / `gungors.delete_program` do). The program, one text:
+
+```yaml
+name: Kaan uyku
+class: bedroom
+target: {area_id: bebek}
+fields: {heat_preset: cozy, coverlight: true}
+when:
+  - {start: kaan_sleep_time, end: wakeup_time}            # every day
+  - {start: "13:00", end: "15:00", days: [mon, wed]}      # on these weekdays
+  - on_demand: 3h                                          # started on demand, runs 3 h
+```
+
+- `when` elements: a timing (`start`, `end`: a clock time, `sunrise` / `sunset` or a house time
+  field, with an optional offset; `days`: `mon`..`sun`, every day without) or `on_demand: <duration>`
+  (one at most). A body may also be a rules program (`light:`, `climate:`, `cover:`).
+- `gungors.save_program` (`yaml`, optional `uid` of the program to change; answers `{uid}`) makes the
+  program and its calendar entries (one per timing, one hidden on-demand entry); an edit keeps the
+  entries' uids, so pauses and pins stay. `gungors.delete_program` (`uid`: its uid, on-demand
+  entry's uid or its name). Websocket `gungors/program_defs` lists the programs as YAML with their
+  switch state; `gungors/programs` still lists the calendar entries.
+- A name is unique; the entries of a class program share it.
+- Stores before 3.19 are converted on the first start: class entries with one name (before ` · `) are one
+  program (the weekly timings in `days`), on-demand entries join them, an entry that has no YAML
+  form (one-off, an odd repeat) stays an entry in the store, the old store is kept as
+  `gungors.program.entries`. Entries the integration keeps itself (runs, those leftovers) are
+  not part of any program.
+
+
 `calendar.program` (`calendar: - platform: gungors`, see `calendar.py`) holds the programs.
 Each entry is a time window (it may repeat) whose description is the program, in YAML.
 

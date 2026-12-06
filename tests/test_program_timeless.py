@@ -195,18 +195,10 @@ async def test_pins_and_list(
     await setup_all(hass)
     client = await hass_ws_client(hass)
     now = dt_util.now()
-    await client.send_json_auto_id({
-        "type": "calendar/event/create",
-        "entity_id": CALENDAR,
-        "event": {
-            "summary": "Sabah",
-            "dtstart": (now + timedelta(hours=2)).isoformat(),
-            "dtend": (now + timedelta(hours=3)).isoformat(),
-            "rrule": "FREQ=DAILY",
-            "description": json.dumps({"target": LIGHT, "light": {"brightness_pct": {"min": 50}}}),
-        },
-    })
-    assert (await client.receive_json())["success"]
+    from .test_program import create_entry, delete_entry  # noqa: PLC0415
+
+    await create_entry(hass, "Sabah", {"target": LIGHT, "light": {"brightness_pct": {"min": 50}}},
+                       now + timedelta(hours=2), now + timedelta(hours=3), "FREQ=DAILY")
     await add_entry(hass, "Eski", {"target": LIGHT, "light": {"brightness_pct": {"min": 50}}},
                     timedelta(hours=4), timedelta(hours=5))
     uid = await save_sleep(hass)
@@ -231,10 +223,7 @@ async def test_pins_and_list(
     assert not items["Bebek uyku"]["pinned"] and items["Bebek uyku"]["state"] == "idle"
 
     # A deleted entry loses its pin.
-    await client.send_json_auto_id(
-        {"type": "calendar/event/delete", "entity_id": CALENDAR, "uid": morning}
-    )
-    assert (await client.receive_json())["success"]
+    await delete_entry(hass, morning)
     assert manager.pinned == set()
 
 
