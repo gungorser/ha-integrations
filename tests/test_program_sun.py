@@ -39,18 +39,9 @@ async def amsterdam(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None
 
 async def create(hass: HomeAssistant, hass_ws_client, summary: str, program: dict,
                  start: datetime, end: datetime, rrule: str | None = None) -> None:
-    client = await hass_ws_client(hass)
-    event = {"summary": summary, "dtstart": start.isoformat(), "dtend": end.isoformat(),
-             "description": json.dumps(program)}
-    if rrule:
-        event["rrule"] = rrule
-    await client.send_json_auto_id(
-        {"type": "calendar/event/create", "entity_id": CALENDAR, "event": event}
-    )
-    result = await client.receive_json()
-    if not result["success"]:
-        raise HomeAssistantError(result["error"]["message"])
-    await hass.async_block_till_done()
+    from .test_program import create_entry  # noqa: PLC0415
+
+    await create_entry(hass, summary, program, start, end, rrule)
 
 
 async def events(hass: HomeAssistant, start: datetime, end: datetime) -> list[dict]:

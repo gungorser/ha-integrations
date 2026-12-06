@@ -47,7 +47,7 @@ from homeassistant.components.calendar import (
     CalendarEvent,
 )
 from homeassistant.const import CONF_NAME
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant, SupportsResponse, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_platform
@@ -112,10 +112,18 @@ async def async_setup_platform(
             vol.Required("description"): cv.string,
         }, "async_save_timeless"),
         ("delete_timeless_program", uid, "async_delete_timeless"),
+        ("delete_program", uid, "async_delete_program"),
     ):
         platform.async_register_entity_service(service, schema, method)
+    platform.async_register_entity_service(
+        "save_program",
+        {vol.Optional("uid"): cv.string, vol.Required("yaml"): cv.string},
+        "async_save_program",
+        supports_response=SupportsResponse.OPTIONAL,
+    )
     if not hass.data.setdefault(DOMAIN, {}).get(DATA_WS):
         websocket_api.async_register_command(hass, ws_programs)
+        websocket_api.async_register_command(hass, ws_program_defs)
         websocket_api.async_register_command(hass, ws_conflicts)
         websocket_api.async_register_command(hass, ws_classes)
         websocket_api.async_register_command(hass, ws_baseline)
@@ -158,6 +166,15 @@ def ws_programs(
     connection.send_result(msg["id"], {"programs": async_get_manager(hass).programs()})
 
 
+@websocket_api.websocket_command({vol.Required("type"): "gungors/program_defs"})
+@callback
+def ws_program_defs(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
+) -> None:
+    """The programs as YAML (programs_yaml.py), with their switch state (program card)."""
+    connection.send_result(msg["id"], {"programs": async_get_manager(hass).program_defs()})
+
+
 @websocket_api.websocket_command({
     vol.Required("type"): "gungors/conflicts",
     vol.Required("uid"): cv.string,
@@ -177,6 +194,11 @@ def ws_conflicts(
         connection.send_error(msg["id"], "invalid", str(err))
         return
     connection.send_result(msg["id"], {"conflicts": found})
+
+
+_READ_ONLY = (
+    "The calendar is read-only: programs are YAML (gungors.save_program, gungors.delete_program)"
+)
 
 
 def _parse_event(event: dict[str, Any]) -> Event:
@@ -348,12 +370,7 @@ class ProgramCalendar(CalendarEntity):
         return [_calendar_event(i) for i in self._manager.instances(start_date, end_date)]
 
     async def async_create_event(self, **kwargs: Any) -> None:
-        event = _parse_event(kwargs)
-
-        def add(calendar: Calendar) -> Event:
-            return EventStore(calendar).add(event)
-
-        await self._manager.async_change(add)
+        raise HomeAssistantError(_READ_ONLY)
 
     async def async_update_event(
         self,
@@ -362,21 +379,7 @@ class ProgramCalendar(CalendarEntity):
         recurrence_id: str | None = None,
         recurrence_range: str | None = None,
     ) -> None:
-        new_event = _parse_event(event)
-
-        def edit(calendar: Calendar) -> str:
-            if recurrence_id is None and _replace_series(calendar, uid, new_event):
-                return uid
-            try:
-                EventStore(calendar).edit(
-                    uid, new_event, recurrence_id=recurrence_id,
-                    recurrence_range=_range(recurrence_range),
-                )
-            except EventStoreError as err:
-                raise HomeAssistantError(f"Error while updating event: {err}") from err
-            return uid
-
-        await self._manager.async_change(edit)
+        raise HomeAssistantError(_READ_ONLY)
 
     async def async_delete_event(
         self,
@@ -384,12 +387,10 @@ class ProgramCalendar(CalendarEntity):
         recurrence_id: str | None = None,
         recurrence_range: str | None = None,
     ) -> None:
-        def delete(calendar: Calendar) -> None:
-            try:
-                EventStore(calendar).delete(
-                    uid, recurrence_id=recurrence_id, recurrence_range=_range(recurrence_range)
-                )
-            except EventStoreError as err:
-                raise HomeAssistantError(f"Error while deleting event: {err}") from err
+        raise HomeAssistantError(_READ_ONLY)
 
-        await self._manager.async_change(delete)
+    async def async_save_program(self, yaml: str, uid: str | None = None) -> dict[str, Any]:
+        return {"uid": await self._manager.async_save_program(yaml, uid)}
+
+    async def async_delete_program(self, uid: str) -> None:
+        await self._manager.async_delete_program(uid)

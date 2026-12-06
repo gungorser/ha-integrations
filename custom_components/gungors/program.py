@@ -62,6 +62,7 @@ from ical.calendar import Calendar
 from ical.calendar_stream import IcsCalendarStream
 from ical.event import Event
 import voluptuous as vol
+import yaml
 
 from homeassistant.components import persistent_notification
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
@@ -78,6 +79,14 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN
 from .classes import RENAMES
 from .classes import Instance as ClassInstance
+from .programs_yaml import (
+    ProgramDef,
+    When,
+    def_to_events,
+    dump_program_def,
+    events_to_defs,
+    parse_program_def,
+)
 from .rules import (
     DOMAINS,
     Program,
@@ -241,6 +250,10 @@ def _run_of_event(event: Event) -> str | None:
     return program.timeless if program is not None else None
 
 
+def yaml_text(data: dict[str, Any]) -> str:
+    return yaml.safe_dump(data)
+
+
 def copy_calendar(calendar: Calendar) -> Calendar:
     return IcsCalendarStream.calendar_from_ics(IcsCalendarStream.calendar_to_ics(calendar))
 
@@ -280,6 +293,11 @@ class ProgramManager:
         self.disabled: set[str] = set()
         # Entries a run does not resume at its end: run entry uid -> entry uids.
         self.no_resume: dict[str, list[str]] = {}
+        # Programs as YAML (programs_yaml.py): uid -> {"yaml", "uids" (their timing entries),
+        # "od" (the on-demand entry)}. The calendar's entries for them are made from this
+        # (`generated`); the store's own entries (runs, entries without a YAML form) stay.
+        self.defs: dict[str, dict[str, Any]] = {}
+        self.generated: set[str] = set()
         # On-demand programs (the on-demand element of a program's `when`: an entry that never
         # happens by itself, see _marker): uid -> {"summary", "description"}. Rebuilt from the
         # calendar, which keeps them next to the timings.
@@ -321,6 +339,12 @@ class ProgramManager:
                     await backup.async_save(data)
                 self._migrate(old)
                 await self._async_save()
+            if data and "programs" in data:
+                self.defs = {k: dict(v) for k, v in data["programs"].items()}
+                self._regenerate()
+            elif data:
+                await self._async_programs_from_entries(data)
+            self._rebuild_timeless()
         self.configured = True
         await self.async_refresh(force=True)
 
@@ -443,7 +467,11 @@ class ProgramManager:
                 best = instance
         return best
 
-    async def async_change(self, change: Callable[[Calendar], Event | str | None]) -> None:
+    async def async_change(
+        self,
+        change: Callable[[Calendar], Event | str | list[str] | None],
+        commit: Callable[[], None] | None = None,
+    ) -> None:
         """Apply a change to a copy of the calendar, check it, then keep it.
 
         `change` edits the copy and returns the uid of the entry it touched.
@@ -455,11 +483,14 @@ class ProgramManager:
             raise
         except Exception as err:  # noqa: BLE001  (ical raises its own errors)
             raise HomeAssistantError(f"Program entry not saved: {err}") from err
-        uid = touched.uid if isinstance(touched, Event) else touched
-        if uid is not None:
-            self._sync_instance(candidate, uid)
-            self.check(candidate, uid)
+        uids = touched if isinstance(touched, list) else [touched.uid if isinstance(touched, Event) else touched]
+        for uid in uids:
+            if uid is not None:
+                self._sync_instance(candidate, uid)
+                self.check(candidate, uid)
         self.calendar = candidate
+        if commit is not None:
+            commit()
         self.pinned &= {e.uid for e in candidate.events}
         await self._async_save()
         self._changed()
@@ -487,9 +518,16 @@ class ProgramManager:
             if synced != theirs:
                 other.description = dump_program(synced)
 
+    def _own_calendar(self) -> Calendar:
+        """The calendar without the entries made from the programs."""
+        own = copy_calendar(self.calendar)
+        own.events = [e for e in own.events if e.uid not in self.generated]
+        return own
+
     async def _async_save(self) -> None:
         data: dict[str, Any] = {
-            "ics": IcsCalendarStream.calendar_to_ics(self.calendar),
+            "ics": IcsCalendarStream.calendar_to_ics(self._own_calendar()),
+            "programs": {k: dict(v) for k, v in self.defs.items()},
             "paused": sorted(self.paused),
             "paused_by": dict(sorted(self.paused_by.items())),
             "kept": sorted(self.kept),
@@ -517,6 +555,42 @@ class ProgramManager:
                 )
             event.description = dump_program(program)
         _LOGGER.info("program entries migrated from format %s to %s", old, FORMAT)
+
+    def _regenerate(self) -> None:
+        """The calendar's entries of the programs, made again from their YAML."""
+        events = [e for e in self.calendar.events if e.uid not in self.generated]
+        new: list[Event] = []
+        for puid, rec in list(self.defs.items()):
+            try:
+                defn = parse_program_def(rec["yaml"])
+            except vol.Invalid as err:
+                _LOGGER.warning("program %s can't be read, skipped: %s", puid, err)
+                continue
+            made, rec["uids"], rec["od"] = def_to_events(puid, defn, rec.get("uids", []), rec.get("od"))
+            new += made
+        self.calendar.events = events + new
+        self.generated = {e.uid for e in new}
+
+    async def _async_programs_from_entries(self, data: dict[str, Any]) -> None:
+        """Gungors before 3.19 kept the programs as calendar entries: they become YAML programs
+        (the entries keep their uids, so pauses and pins stay); an entry without a YAML form
+        (one-off, odd repeat) stays an entry. The old store is kept as `gungors.program.entries`."""
+        backup: Store[dict[str, Any]] = Store(self.hass, STORAGE_VERSION, f"{STORAGE_KEY}.entries")
+        if await backup.async_load() is None:
+            await backup.async_save(data)
+        found, keep = events_to_defs(list(self.calendar.events))
+        self.defs = {
+            puid: {"yaml": dump_program_def(item["def"]), "uids": item["uids"], "od": item["od"]}
+            for puid, item in found.items()
+        }
+        converted = {u for item in found.values() for u in [*item["uids"], item["od"]] if u}
+        self.generated = converted
+        self.calendar.events = [e for e in self.calendar.events if e.uid not in converted]
+        for event in keep:
+            _LOGGER.warning("entry '%s' has no YAML form, kept as an entry", event.summary)
+        self._regenerate()
+        _LOGGER.info("%s programs made from the calendar entries", len(self.defs))
+        await self._async_save()
 
     def _rebuild_timeless(self) -> None:
         """The on-demand programs: the marker entries of the calendar."""
@@ -654,45 +728,133 @@ class ProgramManager:
         self._check_targets(summary, program)
         return program
 
+    def program_defs(self) -> list[dict[str, Any]]:
+        """The programs as YAML with their name, switch state and next occurrence state."""
+        listing = {p["uid"]: p for p in self.programs()}
+        result = []
+        for puid, rec in self.defs.items():
+            try:
+                name = parse_program_def(rec["yaml"]).name
+            except vol.Invalid:
+                continue
+            group = next((k for k, g in self.timed_groups().items() if set(rec["uids"]) & set(g["uids"])), None)
+            states = [listing[u]["state"] for u in rec["uids"] if u in listing]
+            result.append({
+                "uid": puid, "name": name, "yaml": rec["yaml"],
+                "on_demand": rec.get("od"),
+                "enabled": group is None or group not in self.disabled,
+                "state": next((s for s in ("running", "paused", "preheating", "scheduled", "off") if s in states), states[0] if states else "idle"),
+                "pinned": puid in self.pinned,
+            })
+        return result
+
+    def program_of(self, ref: str) -> str | None:
+        """The uid of the program `ref` names: its uid, its on-demand entry's uid or its name."""
+        if ref in self.defs:
+            return ref
+        for puid, rec in self.defs.items():
+            if rec.get("od") == ref:
+                return puid
+        key = name_key(ref)
+        for puid, rec in self.defs.items():
+            try:
+                if name_key(parse_program_def(rec["yaml"]).name) == key:
+                    return puid
+            except vol.Invalid:
+                continue
+        return None
+
+    async def async_save_program(self, text: str, uid: str | None = None) -> str:
+        """Add (no uid) or change a program given as YAML (programs_yaml.py): its calendar
+        entries are made again, a running on-demand run follows the change. Returns the uid."""
+        try:
+            defn = parse_program_def(text)
+        except vol.Invalid as err:
+            raise HomeAssistantError(f"Program not saved: {err}") from err
+        if uid is not None and uid not in self.defs:
+            raise HomeAssistantError(f"No program '{uid}'")
+        puid = uid or uuid.uuid4().hex
+        other = self.program_of(defn.name)
+        if other is not None and other != puid:
+            raise HomeAssistantError(f"A program named '{defn.name}' exists already")
+        old = self.defs.get(puid, {})
+        body = parse_program(yaml_text(defn.body))
+        events, uids, od = def_to_events(puid, defn, list(old.get("uids", [])), old.get("od"))
+        gone = {*old.get("uids", []), old.get("od")} - {None}
+        run = self._run_of(old["od"]) if old.get("od") else None
+        run_text = dump_program(replace(body, timeless=od, on_demand=None)) if od else None
+
+        def edit(calendar: Calendar) -> list[str]:
+            kept = []
+            for e in calendar.events:
+                if e.uid in gone:
+                    continue
+                if run is not None and e.uid == run.uid:
+                    if run_text is None:
+                        continue  # the on-demand element went: its run ends
+                    e = e.model_copy(update={"summary": defn.name, "description": run_text})
+                kept.append(e)
+            calendar.events = kept + events
+            return [e.uid for e in events]
+
+        def commit() -> None:
+            self.defs[puid] = {"yaml": dump_program_def(defn), "uids": uids, "od": od}
+            self.generated = (self.generated - gone) | {e.uid for e in events}
+
+        await self.async_change(edit, commit)
+        return puid
+
+    async def async_delete_program(self, uid: str) -> None:
+        puid = self.program_of(uid)
+        if puid is None:
+            raise HomeAssistantError(f"No program '{uid}'")
+        rec = self.defs[puid]
+        if rec.get("od"):
+            await self.async_stop(rec["od"])
+        gone = {*rec.get("uids", []), rec.get("od")} - {None}
+
+        def remove(calendar: Calendar) -> None:
+            calendar.events = [e for e in calendar.events if e.uid not in gone]
+
+        def commit() -> None:
+            del self.defs[puid]
+            self.generated -= gone
+            self.pinned -= gone | {puid}
+
+        await self.async_change(remove, commit)
+
     async def async_save_timeless(
         self, summary: str, description: str, uid: str | None = None
     ) -> str:
-        """Add (no uid) or change a timeless program; a running run follows the change."""
-        if uid is not None and uid not in self.timeless:
-            raise HomeAssistantError(f"No timeless program '{uid}'")
+        """The on-demand element of a program (the card's "zamansiz" editor and older callers):
+        the program named `summary` gets its body from `description` and `on_demand` (24 h when
+        none); its timings stay. A new name makes a program with only that element."""
         program = self._parse_timeless(summary, description)
-        uid = uid or uuid.uuid4().hex
-        others = {name_key(v["summary"]) for k, v in self.timeless.items() if k != uid}
-        if name_key(summary) in others:
+        puid = self.program_of(uid) if uid else self.program_of(summary)
+        if uid and puid is None:
+            raise HomeAssistantError(f"No timeless program '{uid}'")
+        if not uid and puid is not None and self.defs[puid].get("od"):
             raise HomeAssistantError(f"A timeless program named '{summary}' exists already")
-        program = replace(program, on_demand=program.on_demand or DEFAULT_RUN)
-        run = self._run_of(uid)
-        run_text = dump_program(replace(program, timeless=uid, on_demand=None))
-
-        def edit(calendar: Calendar) -> str:
-            marker = self._marker(uid, summary.strip(), program)
-            calendar.events = [
-                marker if e.uid == uid
-                else e.model_copy(update={"summary": summary.strip(), "description": run_text})
-                if run is not None and e.uid == run.uid else e
-                for e in calendar.events
-            ]
-            if not any(e.uid == uid for e in calendar.events):
-                calendar.events.append(marker)
-            return uid
-
-        await self.async_change(edit)
-        return uid
+        body = yaml.safe_load(dump_program(replace(program, on_demand=None)))
+        timings: tuple[When, ...] = ()
+        if puid is not None:
+            old = parse_program_def(self.defs[puid]["yaml"])
+            timings = tuple(w for w in old.when if w.on_demand is None)
+        defn = ProgramDef(summary.strip(), body, (*timings, When(on_demand=program.on_demand or DEFAULT_RUN)))
+        puid = await self.async_save_program(dump_program_def(defn), puid)
+        return self.defs[puid]["od"] or puid
 
     async def async_delete_timeless(self, uid: str) -> None:
-        if uid not in self.timeless:
+        """Remove the on-demand element of a program; a program with no timings goes."""
+        puid = self.program_of(uid)
+        if puid is None or not self.defs[puid].get("od"):
             raise HomeAssistantError(f"No timeless program '{uid}'")
-        await self.async_stop(uid)
-
-        def remove(calendar: Calendar) -> None:
-            calendar.events = [e for e in calendar.events if e.uid != uid]
-
-        await self.async_change(remove)
+        old = parse_program_def(self.defs[puid]["yaml"])
+        timings = tuple(w for w in old.when if w.on_demand is None)
+        if not timings:
+            await self.async_delete_program(puid)
+            return
+        await self.async_save_program(dump_program_def(ProgramDef(old.name, old.body, timings)), puid)
 
     def is_running(self, uid: str) -> bool:
         """Whether a timeless program has a run now (also a paused one)."""

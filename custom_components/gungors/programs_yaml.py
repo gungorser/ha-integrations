@@ -17,17 +17,21 @@ alone in its element. The calendar entries of the program (program.py) are made 
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 import re
+import unicodedata
+import uuid
 from typing import Any
 
 from ical.event import Event
-from ical.types import Recur
+from ical.types import Frequency, Recur
 import voluptuous as vol
 import yaml
 
-from .rules import dump_program, duration_text, parse_duration, parse_program, parse_sun_time
+from .rules import (
+    Program, dump_program, duration_text, parse_duration, parse_program, parse_sun_time,
+)
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 _BYDAY = dict(zip(DAYS, ("MO", "TU", "WE", "TH", "FR", "SA", "SU"), strict=True))
@@ -155,3 +159,133 @@ def timing_event(program: ProgramDef, when: When, uid: str, rule_text: str) -> E
         uid=uid, summary=program.name, dtstart=start, dtend=end,
         rrule=Recur.from_rrule(freq), description=rule_text,
     )
+
+
+# --- program <-> calendar entries -----------------------------------------------------
+
+
+def name_key(name: str) -> str:
+    """A program name for matching: case and accents ignored."""
+    folded = unicodedata.normalize("NFKD", name.strip().casefold().replace("\u0131", "i"))
+    return "".join(c for c in folded if not unicodedata.combining(c))
+
+
+def body_program(defn: ProgramDef) -> Program:
+    return parse_program(yaml.safe_dump(defn.body))
+
+
+def def_to_events(
+    puid: str, defn: ProgramDef, uids: list[str], od_uid: str | None
+) -> tuple[list[Event], list[str], str | None]:
+    """The calendar entries of a program: one per timing (uids kept by position, new ones made
+    when the list grew) and, for its `on_demand`, an entry that never happens (an old one in the
+    distant past: its description carries `on_demand`). Returns them with the uids used."""
+    body = body_program(defn)
+    events: list[Event] = []
+    used: list[str] = []
+    timings = [w for w in defn.when if w.on_demand is None]
+    for index, when in enumerate(timings):
+        uid = uids[index] if index < len(uids) else uuid.uuid1().hex
+        used.append(uid)
+        sun: dict[str, Any] = {}
+        for key in ("start", "end"):
+            value = getattr(when, key)
+            if value is not None and not _CLOCK.match(value):
+                sun[key] = parse_sun_time(key, value)
+        events.append(timing_event(defn, when, uid, dump_program(replace(body, **sun))))
+    od = defn.on_demand
+    od_used = None
+    if od is not None:
+        od_used = od_uid or puid
+        events.append(Event(
+            uid=od_used, summary=defn.name, dtstart=datetime(2000, 1, 1),
+            dtend=datetime(2000, 1, 1, 0, 1), description=dump_program(replace(body, on_demand=od)),
+        ))
+    return events, used, od_used
+
+
+def _clock_text(value: datetime) -> str:
+    return f"{value.hour:02d}:{value.minute:02d}" + (f":{value.second:02d}" if value.second else "")
+
+
+def _event_when(event: Event, program: Program) -> When | None:
+    """The timing of a calendar entry, or None when it has no YAML form."""
+    start, end = event.dtstart, event.dtend
+    if not isinstance(start, datetime) or not isinstance(end, datetime) or event.recurrence_id:
+        return None
+    if event.exdate or event.rdate:
+        return None
+    rule = event.rrule
+    days: tuple[str, ...] = ()
+    if rule is None:
+        return None
+    if rule.interval != 1 or rule.until or rule.count or rule.by_month_day or rule.by_month \
+            or rule.by_setpos or rule.by_hour or rule.by_minute or rule.by_second \
+            or rule.by_year_day or rule.by_week_no:
+        return None
+    if rule.freq == Frequency.WEEKLY:
+        if not rule.by_weekday or any(d.occurrence for d in rule.by_weekday):
+            return None
+        names = {v: k for k, v in _BYDAY.items()}
+        days = tuple(sorted({names[d.weekday.value] for d in rule.by_weekday}, key=DAYS.index))
+        if len(days) == 7:
+            days = ()
+    elif rule.freq != Frequency.DAILY or rule.by_weekday:
+        return None
+    return When(
+        start=str(program.start) if program.start is not None else _clock_text(start),
+        end=str(program.end) if program.end is not None else _clock_text(end),
+        days=days,
+    )
+
+
+def events_to_defs(
+    events: list[Event],
+) -> tuple[dict[str, dict[str, Any]], list[Event]]:
+    """Calendar entries -> programs (the migration): entries of a class program with the same
+    name (the part before ` \u00b7 `) are one program, the on-demand entries join the program of
+    their name. Returns {puid: {"def", "uids", "od"}} and the entries without a YAML form
+    (one-off, odd repeats, unreadable), which stay as they are."""
+    groups: dict[str, dict[str, Any]] = {}
+    keep: list[Event] = []
+    for event in events:
+        try:
+            program = parse_program(event.description)
+        except vol.Invalid:
+            keep.append(event)
+            continue
+        if program.timeless:
+            keep.append(event)  # a run
+            continue
+        summary = str(event.summary or "")
+        name = summary.split(" \u00b7 ", 1)[0].strip() if program.klass else summary.strip()
+        key = name_key(name) if program.klass else event.uid
+        body = yaml.safe_load(dump_program(replace(program, start=None, end=None, on_demand=None)))
+        group = groups.setdefault(key, {"name": name, "body": body, "when": [], "uids": [], "od": None, "puid": event.uid, "events": []})
+        if program.on_demand is not None:
+            group["od"] = event.uid
+            group["when"].append(When(on_demand=program.on_demand))
+            group["events"].append(event)
+            continue
+        when = _event_when(event, program)
+        if when is None:
+            keep.append(event)
+            continue
+        group["when"].append(when)
+        group["uids"].append(event.uid)
+        group["events"].append(event)
+    result: dict[str, dict[str, Any]] = {}
+    for group in groups.values():
+        timings = [w for w in group["when"] if w.on_demand is None]
+        if not timings and group["od"] is None:
+            continue
+        ordered = timings + [w for w in group["when"] if w.on_demand is not None]
+        if group["od"] is not None and group["uids"]:
+            group["puid"] = group["uids"][0]
+        elif group["od"] is not None:
+            group["puid"] = group["od"]
+        result[group["puid"]] = {
+            "def": ProgramDef(group["name"], group["body"], tuple(ordered)),
+            "uids": group["uids"], "od": group["od"],
+        }
+    return result, keep
