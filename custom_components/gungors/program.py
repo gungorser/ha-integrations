@@ -280,7 +280,9 @@ class ProgramManager:
         self.disabled: set[str] = set()
         # Entries a run does not resume at its end: run entry uid -> entry uids.
         self.no_resume: dict[str, list[str]] = {}
-        # Timeless programs: uid -> {"summary", "description"}.
+        # On-demand programs (the on-demand element of a program's `when`: an entry that never
+        # happens by itself, see _marker): uid -> {"summary", "description"}. Rebuilt from the
+        # calendar, which keeps them next to the timings.
         self.timeless: dict[str, dict[str, str]] = {}
         # What each thermostat preheats for: entity id -> its gw_preheat_info().
         self.preheat: dict[str, dict[str, Any]] = {}
@@ -293,6 +295,7 @@ class ProgramManager:
         """Called by the calendar platform: load the entries and start."""
         if not self._loaded:
             data = await self._store.async_load()
+            legacy: dict[str, Any] = {}
             if data and data.get("ics"):
                 self.calendar = IcsCalendarStream.calendar_from_ics(data["ics"])
             if data:
@@ -302,10 +305,13 @@ class ProgramManager:
                 self.pinned = set(data.get("pinned", []))
                 self.on_hold = bool(data.get("on_hold", False))
                 self.disabled = set(data.get("disabled", []))
-                self.timeless = dict(data.get("timeless", {}))
+                legacy = dict(data.get("timeless", {}))
                 self.no_resume = {k: list(v) for k, v in data.get("no_resume", {}).items()}
                 self.preheated = dict(data.get("preheated", {}))
             self._loaded = True
+            if data and legacy:
+                await self._async_legacy_timeless(data, legacy)
+            self._rebuild_timeless()
             if data and data.get("format", 1) < FORMAT:
                 old = data.get("format", 1)
                 backup: Store[dict[str, Any]] = Store(
@@ -398,8 +404,8 @@ class ProgramManager:
             if event.recurrence_id is not None:
                 continue
             program, _ = parse_instance(event)
-            if program is not None and program.timeless:
-                continue
+            if program is not None and (program.timeless or program.on_demand is not None):
+                continue  # a run, or the on-demand element (see timeless)
             key = self.group_of(event)
             item = groups.setdefault(key, {
                 "summary": str(event.summary or "").split(" · ", 1)[0] if program is not None
@@ -454,7 +460,7 @@ class ProgramManager:
             self._sync_instance(candidate, uid)
             self.check(candidate, uid)
         self.calendar = candidate
-        self.pinned &= {e.uid for e in candidate.events} | set(self.timeless)
+        self.pinned &= {e.uid for e in candidate.events}
         await self._async_save()
         self._changed()
         await self.async_refresh()
@@ -490,7 +496,6 @@ class ProgramManager:
             "pinned": sorted(self.pinned),
             "on_hold": self.on_hold,
             "disabled": sorted(self.disabled),
-            "timeless": self.timeless,
             "no_resume": dict(sorted(self.no_resume.items())),
             "preheated": dict(sorted(self.preheated.items())),
             "format": FORMAT,
@@ -511,20 +516,54 @@ class ProgramManager:
                     "program '%s': dropped %s", event.summary, ", ".join(program.dropped)
                 )
             event.description = dump_program(program)
-        for uid, item in self.timeless.items():
+        _LOGGER.info("program entries migrated from format %s to %s", old, FORMAT)
+
+    def _rebuild_timeless(self) -> None:
+        """The on-demand programs: the marker entries of the calendar."""
+        found: dict[str, dict[str, str]] = {}
+        for event in self.calendar.events:
+            program, _ = parse_instance(event)
+            if program is not None and program.on_demand is not None and program.timeless is None:
+                found[event.uid] = {
+                    "summary": event.summary or "", "description": event.description or "",
+                }
+        self.timeless = found
+
+    @staticmethod
+    def _marker(uid: str, summary: str, program: Program) -> Event:
+        """The on-demand element of a program's `when`: an entry in the distant past, which
+        never happens; its description holds the program and `on_demand: <duration>`."""
+        return Event(
+            uid=uid,
+            summary=summary,
+            dtstart=datetime.datetime(2000, 1, 1),
+            dtend=datetime.datetime(2000, 1, 1, 0, 1),
+            description=dump_program(program),
+        )
+
+    async def _async_legacy_timeless(self, data: dict[str, Any], legacy: dict[str, Any]) -> None:
+        """Gungors before 3.18 kept timeless programs in the store: they become marker entries
+        (same uid, so pins and runs stay), run for the old default 24 h."""
+        backup: Store[dict[str, Any]] = Store(self.hass, STORAGE_VERSION, f"{STORAGE_KEY}.timeless")
+        if await backup.async_load() is None:
+            await backup.async_save(data)
+        have = {e.uid for e in self.calendar.events}
+        for uid, item in legacy.items():
+            if uid in have:
+                continue
             try:
                 program = parse_program(item["description"])
             except vol.Invalid as err:
-                _LOGGER.warning("program '%s' can't be read, left as it is: %s", item["summary"], err)
+                _LOGGER.warning("timeless program '%s' can't be read, dropped: %s", item["summary"], err)
                 continue
-            if program.dropped:
-                _LOGGER.warning(
-                    "program '%s': dropped %s", item["summary"], ", ".join(program.dropped)
-                )
-            self.timeless[uid] = {**item, "description": dump_program(program)}
-        _LOGGER.info("program entries migrated from format %s to %s", old, FORMAT)
+            self.calendar.events.append(
+                self._marker(uid, item["summary"], replace(program, on_demand=DEFAULT_RUN))
+            )
+        self._rebuild_timeless()
+        await self._async_save()
 
     def _changed(self) -> None:
+        self._rebuild_timeless()
         for listener in list(self._listeners):
             listener()
 
@@ -563,13 +602,18 @@ class ProgramManager:
         timeless: list[str] = []
         timed: list[str] = []
         for ref in refs:
+            found = False
             try:
                 timeless.append(self.timeless_uid(ref))
+                found = True
             except HomeAssistantError:
-                key = self.timed_group(ref)
-                if key is None:
-                    raise HomeAssistantError(f"No program '{ref}'") from None
+                pass
+            key = self.timed_group(ref)
+            if key is not None:
                 timed.append(key)
+                found = True
+            if not found:
+                raise HomeAssistantError(f"No program '{ref}'")
         groups = self.timed_groups()
         uids = [
             u for key in timed if key not in self.disabled for u in groups[key]["uids"]
@@ -621,33 +665,34 @@ class ProgramManager:
         others = {name_key(v["summary"]) for k, v in self.timeless.items() if k != uid}
         if name_key(summary) in others:
             raise HomeAssistantError(f"A timeless program named '{summary}' exists already")
-        self.timeless[uid] = {"summary": summary.strip(), "description": dump_program(program)}
+        program = replace(program, on_demand=program.on_demand or DEFAULT_RUN)
         run = self._run_of(uid)
-        if run is not None:
-            text = dump_program(replace(program, timeless=uid))
+        run_text = dump_program(replace(program, timeless=uid, on_demand=None))
 
-            def edit(calendar: Calendar) -> str:
-                calendar.events = [
-                    e.model_copy(update={"summary": summary.strip(), "description": text})
-                    if e.uid == run.uid else e
-                    for e in calendar.events
-                ]
-                return run.uid
+        def edit(calendar: Calendar) -> str:
+            marker = self._marker(uid, summary.strip(), program)
+            calendar.events = [
+                marker if e.uid == uid
+                else e.model_copy(update={"summary": summary.strip(), "description": run_text})
+                if run is not None and e.uid == run.uid else e
+                for e in calendar.events
+            ]
+            if not any(e.uid == uid for e in calendar.events):
+                calendar.events.append(marker)
+            return uid
 
-            await self.async_change(edit)
-        else:
-            await self._async_save()
-            self._changed()
+        await self.async_change(edit)
         return uid
 
     async def async_delete_timeless(self, uid: str) -> None:
         if uid not in self.timeless:
             raise HomeAssistantError(f"No timeless program '{uid}'")
         await self.async_stop(uid)
-        del self.timeless[uid]
-        self.pinned.discard(uid)
-        await self._async_save()
-        self._changed()
+
+        def remove(calendar: Calendar) -> None:
+            calendar.events = [e for e in calendar.events if e.uid != uid]
+
+        await self.async_change(remove)
 
     def is_running(self, uid: str) -> bool:
         """Whether a timeless program has a run now (also a paused one)."""
@@ -688,9 +733,9 @@ class ProgramManager:
             raise HomeAssistantError(f"No timeless program '{uid}'")
         if self._run_of(uid) is not None:
             return
-        start, end = self._run_window(start, duration)
         item = self.timeless[uid]
         program = self._parse_timeless(item["summary"], item["description"])
+        start, end = self._run_window(start, duration or program.on_demand)
         if program.klass:
             now = dt_util.now()
             devices = self.resolve(program)
@@ -708,7 +753,7 @@ class ProgramManager:
             summary=item["summary"],
             dtstart=start.replace(tzinfo=None),
             dtend=end.replace(tzinfo=None),
-            description=dump_program(replace(program, timeless=uid)),
+            description=dump_program(replace(program, timeless=uid, on_demand=None)),
         )
 
         def add(calendar: Calendar) -> Event:
@@ -730,9 +775,9 @@ class ProgramManager:
         """The entry occurrences a run of timeless program `uid` would pause."""
         if uid not in self.timeless:
             raise HomeAssistantError(f"No timeless program '{uid}'")
-        start, end = self._run_window(start, duration)
         item = self.timeless[uid]
         program = self._parse_timeless(item["summary"], item["description"])
+        start, end = self._run_window(start, duration or program.on_demand)
         run = Instance("", None, item["summary"], start, end, replace(program, timeless=uid))
         return [
             {
@@ -864,7 +909,7 @@ class ProgramManager:
         result: list[dict[str, Any]] = []
         for uid, event in masters.items():
             program, error = parse_instance(event)
-            if program is not None and program.timeless:
+            if program is not None and (program.timeless or program.on_demand is not None):
                 continue
             instance = found.get(uid)
             if instance is None and event.rrule is None:

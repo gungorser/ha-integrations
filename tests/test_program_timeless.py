@@ -19,6 +19,11 @@ SLEEP = {"target": LIGHT, "light": {"brightness_pct": {"max": 10, "set": True}}}
 EVENING = {"target": LIGHT, "light": {"brightness_pct": {"min": 50, "set": True}}}
 
 
+def runs(manager) -> list:
+    """The entries that are runs of timeless programs (not the on-demand marker entries)."""
+    return [e for e in manager.calendar.events if "timeless:" in (e.description or "")]
+
+
 async def call(hass: HomeAssistant, service: str, **data) -> None:
     await hass.services.async_call(
         "gungors", service, {"entity_id": CALENDAR, **data}, blocking=True
@@ -65,27 +70,27 @@ async def test_start_stop_and_duration(
     item = listed(hass)["Bebek uyku"]
     assert item["state"] == "running" and item["timeless"] and item["uid"] == uid
     # The run is a calendar entry, but it is listed under its program only.
-    assert len(async_get_manager(hass).calendar.events) == 1
+    assert len(runs(async_get_manager(hass))) == 1
     assert len(listed(hass)) == 1
     end = dt_util.parse_datetime(item["end"])
     assert end - dt_util.parse_datetime(item["start"]) == timedelta(hours=24)
 
     # Starting again keeps the run.
     await call(hass, "start_program", uid=uid)
-    assert len(async_get_manager(hass).calendar.events) == 1
+    assert len(runs(async_get_manager(hass))) == 1
 
     await call(hass, "stop_program", uid=uid)
     assert listed(hass)["Bebek uyku"]["state"] == "idle"
     assert hass.states.get(LIGHT).attributes["program"] == []
     # A stopped run leaves the calendar.
-    assert async_get_manager(hass).calendar.events == []
+    assert runs(async_get_manager(hass)) == []
 
     # With a duration it ends by itself.
     await call(hass, "start_program", uid=uid, duration={"minutes": 30})
     assert listed(hass)["Bebek uyku"]["state"] == "running"
     await tick(hass, freezer, timedelta(minutes=30, seconds=2))
     assert listed(hass)["Bebek uyku"]["state"] == "idle"
-    assert async_get_manager(hass).calendar.events == []  # so does an ended one
+    assert runs(async_get_manager(hass)) == []  # so does an ended one
 
 
 async def test_run_pauses_the_conflicting_program(
@@ -180,7 +185,7 @@ async def test_edit_follows_running_and_delete_stops(
     assert brightness(hass) in (76, 77)  # 30 %
     await call(hass, "delete_timeless_program", uid=uid)
     assert listed(hass) == {}
-    assert async_get_manager(hass).calendar.events == []
+    assert runs(async_get_manager(hass)) == []
     assert hass.states.get(LIGHT).attributes["program"] == []
 
 
@@ -241,13 +246,13 @@ async def test_one_entry_per_timeless_program(
     manager = async_get_manager(hass)
     # A leftover entry of an earlier run (e.g. from before 1.10.1) goes at the next start.
     await call(hass, "start_program", uid=uid, duration={"minutes": 5})
-    old = manager.calendar.events[0]
+    old = runs(manager)[0]
     await call(hass, "stop_program", uid=uid)
     await tick(hass, freezer, timedelta(minutes=10))
     manager.calendar.events.append(old)  # ended, not dropped yet
     await call(hass, "start_program", uid=uid, duration={"minutes": 5})
-    assert len(manager.calendar.events) == 1
-    assert manager.calendar.events[0].uid != old.uid
+    assert len(runs(manager)) == 1
+    assert runs(manager)[0].uid != old.uid
 
 
 async def test_start_later_lists_and_starts_at_its_time(
@@ -266,7 +271,7 @@ async def test_start_later_lists_and_starts_at_its_time(
     # Starting again with another time replaces the waiting run.
     later = start + timedelta(minutes=15)
     await call(hass, "start_program", uid=uid, start=later.isoformat(), duration={"hours": 1})
-    assert len(async_get_manager(hass).calendar.events) == 1
+    assert len(runs(async_get_manager(hass))) == 1
     assert dt_util.parse_datetime(listed(hass)["Bebek uyku"]["start"]) == later
     await tick(hass, freezer, timedelta(minutes=45, seconds=2))
     assert listed(hass)["Bebek uyku"]["state"] == "running"
@@ -276,7 +281,7 @@ async def test_start_later_lists_and_starts_at_its_time(
     await call(hass, "start_program", uid=uid, start=(later + timedelta(minutes=50)).isoformat())
     assert listed(hass)["Bebek uyku"]["state"] == "scheduled"
     await call(hass, "stop_program", uid=uid)
-    assert async_get_manager(hass).calendar.events == []
+    assert runs(async_get_manager(hass)) == []
 
 
 async def test_conflicts_lists_what_a_run_would_pause(

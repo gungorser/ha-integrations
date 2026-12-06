@@ -38,7 +38,11 @@ async def async_setup_entry(
     @callback
     def sync_switches() -> None:
         """Follow the timeless programs: add a switch for a new one, drop a deleted one."""
-        wanted = dict(manager.timeless)
+        # one switch per program: a program with timings has the timed one
+        wanted = {
+            uid: item for uid, item in manager.timeless.items()
+            if manager.timed_group(item["summary"]) is None
+        }
         for uid in [u for u in known if u not in wanted]:
             hass.async_create_task(known.pop(uid).async_remove_entity())
         new = [TimelessSwitch(entry, uid) for uid in wanted if uid not in known]
