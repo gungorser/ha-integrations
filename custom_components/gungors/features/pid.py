@@ -19,10 +19,11 @@ The control loop of ScratMan's SmartThermostat with its PID class
   switched on again: the heat an earlier period needed says nothing about the next.
 - Each sample interval is integrated once: a recalculation without a new sample (new
   target, new mode) does not add the last interval again.
-- Anti-windup: a new target or mode starts a new integration window. The first sample
-  after the change integrates only the time since the change, not the whole interval
-  since the previous sample, which was spent under the old target (frost 5 °C while
-  "off"): that interval times the new error wound the integral up to 84 at once.
+- Anti-windup: a new target or mode closes the integration window. The time since the
+  last sample is integrated with the OLD target's error (clamped as usual), the next
+  sample only integrates the time since the change. Before, the whole interval since
+  the previous sample was charged to the new target's error: after hours at the frost
+  target (5 °C while "off") a new target of 21 wound the integral up to 84 at once.
 - The loop pauses while the entity is unavailable.
 - Services: `gungors.set_pid_gain`, `gungors.set_pid_mode`, `gungors.clear_integral`.
 """
@@ -138,7 +139,7 @@ class Pid(Feature):
         await super().gw_apply(request)
         if previous_mode == self._gw_hvac_mode and previous_target == self._gw_target_temp:
             return  # nothing changed (e.g. a command the thermostat has yet to report)
-        self._pid_since = time.time()
+        self._pid_close_window(previous_mode, previous_target)
         if self._gw_hvac_mode == HVACMode.OFF:
             if previous_mode != HVACMode.OFF:
                 # Leaving heat: output to 0 once, forget the samples so the
@@ -153,6 +154,24 @@ class Pid(Feature):
         if previous_mode == HVACMode.OFF:
             self._pid_clear_integral()  # switched on
         await self.gw_pid_run(calc=True)
+
+    def _pid_close_window(self, previous_mode, previous_target) -> None:
+        """Account the time since the last sample under the OLD target, then start a new
+        window. Time spent under the old target is neither thrown away nor charged to
+        the new one (frost 5 °C: error -15 pins the integral at 0)."""
+        now = time.time()
+        sample = self._pid_sample
+        if (
+            previous_mode != HVACMode.OFF
+            and previous_target is not None
+            and self._gw_current_temp is not None
+            and sample is not None
+            and self._pid_ctrl.mode == "AUTO"
+        ):
+            start = max(sample, self._pid_since or sample)
+            self._pid_ctrl.accumulate(previous_target - self._gw_current_temp, now - start)
+            self._pid_i = round(self._pid_ctrl.integral, self.gw_conf(KEY)["output_precision"])
+        self._pid_since = now
 
     def _pid_clear_integral(self) -> None:
         self._pid_ctrl.integral = 0.0

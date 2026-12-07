@@ -838,7 +838,21 @@ async def test_pid_target_change_starts_a_new_integration_window(
     await set_state(hass, SENSOR, "20")
     await advance(hass, freezer, 8400)  # idle at the frost target, hourly samples
     await climate(hass, "set_temperature", temperature=21)
+    # Old window: error 5 - 20 = -15 over 8400 s pins the integral at 0, not 84.
+    assert attr(hass, WRAPPER, "pid_i") == 0
     await advance(hass, freezer, 400)
     await set_state(hass, SENSOR, "20.1")
-    # Only the 400 s since the change count: 0.01 * 0.9 * 400 = 3.6 (not 0.01 * 0.9 * 8800).
+    # New window: only the 400 s since the change, 0.01 * 0.9 * 400 = 3.6.
     assert attr(hass, WRAPPER, "pid_i") == pytest.approx(3.6, abs=0.5)
+
+
+async def test_pid_target_raise_keeps_the_time_under_the_old_target(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    trv(hass, temperature=21)
+    await setup_trv(hass, echo=True)
+    await set_state(hass, SENSOR, "20")
+    await advance(hass, freezer, 300)
+    await climate(hass, "set_temperature", temperature=23)
+    # 300 s under target 21 with error 1: 0.01 * 1 * 300 = 3, not thrown away.
+    assert attr(hass, WRAPPER, "pid_i") == pytest.approx(3.0, abs=0.5)
