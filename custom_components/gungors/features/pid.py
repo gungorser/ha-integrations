@@ -10,6 +10,7 @@ The control loop of ScratMan's SmartThermostat with its PID class
         keep_alive: {minutes: 15}   # re-applies the output periodically
         force_off: false            # while OFF, leave the output as it is
         sensor_stall: 0             # s without a sample before output_safety (0: off)
+        max_dt: 600                 # s: longest sample interval the integral counts
 
 - A new temperature sample, a new target and a new mode recalculate the output;
   keep_alive re-applies the last one. The output goes down ``gw_demand()``.
@@ -19,6 +20,9 @@ The control loop of ScratMan's SmartThermostat with its PID class
   switched on again: the heat an earlier period needed says nothing about the next.
 - Each sample interval is integrated once: a recalculation without a new sample (new
   target, new mode) does not add the last interval again.
+- Anti-windup: a sample interval longer than `max_dt` (default 600 s) is integrated as
+  `max_dt`. After an idle stretch with hourly samples the first sample would otherwise
+  add the whole gap at once and wind the integral up (Sercan's room overshot by 2 °C).
 - The loop pauses while the entity is unavailable.
 - Services: `gungors.set_pid_gain`, `gungors.set_pid_mode`, `gungors.clear_integral`.
 """
@@ -55,6 +59,9 @@ SCHEMA = vol.Schema(
         vol.Optional("keep_alive"): cv.positive_time_period,
         vol.Optional("force_off", default=True): cv.boolean,
         vol.Optional("sensor_stall", default=0): vol.All(
+            cv.time_period, lambda t: t.total_seconds()
+        ),
+        vol.Optional("max_dt", default=600): vol.All(
             cv.time_period, lambda t: t.total_seconds()
         ),
         vol.Optional("output_safety", default=5.0): vol.Coerce(float),
@@ -212,6 +219,9 @@ class Pid(Feature):
             self._gw_temp_prev_time = self._gw_temp_time
         ctrl = self._pid_ctrl
         prev_time = self._gw_temp_prev_time
+        max_dt = self.gw_conf(KEY)["max_dt"]
+        if max_dt and self._gw_temp_time - prev_time > max_dt:
+            prev_time = self._gw_temp_time - max_dt  # anti-windup: cap the interval
         if self._pid_sample == self._gw_temp_time:
             prev_time = self._gw_temp_time  # no new sample: dt 0, nothing integrated again
         self._pid_sample = self._gw_temp_time
