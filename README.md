@@ -155,7 +155,8 @@ classes:
   worked out when used, so a template may read `fields` and `program` (`elapsed_hours`,
   `remaining_hours` of the program on top; far away without one or without an end): deepsleep
   makes `on` the edge preset in the first and last `deepsleep_hours` and the normal heat in
-  between, and the engine re-applies it when the window changes.
+  between; its `on_after_start` and `on_before_end` events (`hours: deepsleep_hours`) say `on`
+  again at the two edges. A changed value is applied by no one but an event.
 - `on` and `off` are built in for every domain: light `on` turns on with the remembered state,
   climate `on` heats, cover `on` opens, `off` closes. A class may give them only as aliases
   (climate `on` = `heat_preset`, climate `off` = frost with the `frost_protection` mixin); a
@@ -238,9 +239,19 @@ classes:
 - Home Assistant drops empty mappings from package YAML, so `selector: {boolean: {}}` arrives as
   `{}` and the classes are refused: write `selector: boolean` (or `time`).
 - The stack of an entity: the fixed instances, then the active programs by start. Its top
-  gives the presets, limits and events. Each layer keeps its own memory of the state; when it
-  ends its memory goes and the one below returns. An engine event (`on_entry`, the sun,
-  timers) on a light that is off only remembers the preset; the next turn-on uses it.
+  gives the presets, limits and events. A device has one memory for its whole life (light:
+  brightness and colour; climate: the temperature), carried from layer to layer. Per axis the
+  order is: limit, then the event that set it (`on_entry` and the other engine events replace
+  the axes their preset sets and leave the other axes to the user), then the user's choice, then
+  the defaults of the layer (the `color` constant for a colour). `on_sync` is a hard reset: it
+  clears the user's choice. Only the user teaches the memory: the device's reports of our own
+  requests (events, corrections, a motion sensor) and what a device reports when it comes back
+  from `unavailable` (a bulb's power-on white) are not choices. Moving to another layer
+  re-translates the preset names with the new layer's values and applies nothing; only an event
+  applies values, or the end or change of a limit, which brings the device back to the user's
+  selection. A light that is turned on without a colour (a motion sensor, `light.turn_on`) gets
+  the user's colour, else the layer's default colour, never the bulb's own. An engine event on
+  a light that is off only remembers its axes; the next turn-on uses them.
 - Entry options: `defaults` (the classes YAML; an older chain is replaced by the built-in
   classes and kept in `defaults_2x`), `fields` (`{"": {house fields}, "global": {...}}`).
   Websocket `gungors/classes`: the house fields, the fixed classes' fields and the program
@@ -367,10 +378,10 @@ Several class entries with the same name (case and accents ignored; a title afte
 left out: "Salon · mamadag" is a timing of "Salon") are one instance at
 several times (a weekday and a weekend entry): saving one gives the others its class, target and
 fields (each keeps its own times and start / end), and overlapping or back-to-back timings are
-one layer with one memory (`on_entry` runs once).
+one layer (`on_entry` runs once).
 
 The older form (rules programs) still works: limits grouped by domain, then by axis (format
-5, gungors 2.0); it is a layer of the class below it, with its own memory:
+5, gungors 2.0); it is a layer of the class below it:
 
 ```yaml
 target: {area_id: bebek}         # or [Salon, light.melike]: area ids/names, entity ids

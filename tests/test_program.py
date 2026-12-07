@@ -527,9 +527,9 @@ async def test_selected_preset_survives_a_restart(hass: HomeAssistant, calls) ->
         hass, [(State(LIGHT, "on"), {"program": {"selected": "dim", "memory": {"color": [255, 0, 0]}}})]
     )
     await setup_all(hass)
-    # gungors starts: the selected preset runs again (dim, the light's own colour).
+    # gungors starts: the selection is kept, nothing is applied (a start is not an event).
     assert hass.states.get(LIGHT).attributes["preset"] == "dim"
-    assert calls.of("light", "turn_on", LAMP)[-1]["brightness"] == 128
+    assert not calls.of("light", "turn_on", LAMP)
 
 
 async def test_first_start_takes_the_state(hass: HomeAssistant, calls) -> None:
