@@ -611,6 +611,37 @@ async def test_cover_savecost_and_limit(
     assert hass.states.get(BLIND).attributes["current_position"] == 100
 
 
+async def test_sunset_does_not_stop_its_own_move(hass: HomeAssistant, mqtt_mock, calls) -> None:
+    """A sun change re-runs `keepoptimal` twice (the on_evening event and the refresh of the
+    preset's changed values): the second ask for the move already under way must not stop it."""
+    from unittest.mock import patch  # noqa: PLC0415
+
+    hass.states.async_set(BLIND, "open", {"current_position": 100, "supported_features": 15})
+    hass.states.async_set("sun.sun", "above_horizon")
+    with patch(
+        "custom_components.gungors.features.travel_time.TravelTime._tt_friendly_name",
+        return_value="salon_blind",
+    ):
+        await setup_platform(hass, "cover", {
+            "name": "salon_cover",
+            "features": ["program", "travel_time", {"link": BLIND}],
+        })
+        assert await async_setup_component(
+            hass, "calendar", {"calendar": [{"platform": "gungors"}]}
+        )
+        await hass.async_block_till_done()
+        # Daytime: `keepoptimal` is the selected preset (as after the morning's on_morning).
+        await hass.services.async_call("gungors", "sync", {}, blocking=True)
+        await hass.async_block_till_done()
+        assert hass.states.get(COVER).attributes["preset"] == "keepoptimal"
+        calls.clear()
+        hass.states.async_set("sun.sun", "below_horizon")
+        await hass.async_block_till_done()
+    assert not calls.of("cover", "stop_cover", BLIND)
+    assert calls.of("cover", "close_cover", BLIND)
+    assert hass.states.get(COVER).state == "closing"
+
+
 async def test_pause_and_resume(
     hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
 ) -> None:
