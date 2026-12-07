@@ -173,7 +173,11 @@ classes:
       variables:
         climate:
           # `on` is the edge preset in the first/last deepsleep_hours of the program, else the normal heat; entry and sync just say `on`
-          'on': "{{ fields.deepsleep_preset if program.elapsed_hours < fields.deepsleep_hours or program.remaining_hours < fields.deepsleep_hours else fields.heat_preset }}"
+          'on': "{{ fields.deepsleep_preset if program.elapsed_hours < fields.deepsleep_hours or program.remaining_hours <= fields.deepsleep_hours else fields.heat_preset }}"
+    events:
+      # a changed value is not applied by itself: the two edges of the deepsleep window say `on` again
+      on_after_start: {hours: "{{ fields.deepsleep_hours }}", climate: 'on'}
+      on_before_end: {hours: "{{ fields.deepsleep_hours }}", climate: 'on'}
   preheat:
     mixin: [bedroom, livingroom]
     fields:

@@ -99,7 +99,8 @@ async def test_deepsleep_on_is_a_variable(resolver):
     r = resolver.resolve(Instance("Yatak", "bedroom", (), {"deepsleep_heat": True, "heat_preset": "rest", "deepsleep_preset": "warm", "deepsleep_hours": 1.5}))
     assert "deepsleep_heat" in r.chain
     assert r.event("on_entry", "climate") == "on"  # entry and sync say `on`
-    assert not any(e in r.events for e in ("on_after_start", "on_before_end"))
+    assert r.events["on_after_start"] == {"hours": 1.5, "climate": "on"}  # the edges of the window
+    assert r.events["on_before_end"] == {"hours": 1.5, "climate": "on"}
     on = r.aliases["climate"]["on"]
     assert "program.elapsed_hours" in on
 
