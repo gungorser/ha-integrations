@@ -315,6 +315,7 @@ class Program(Feature):
     _prog_presses: list[tuple[float, bool]] = []
     _prog_held: dict[str, Any] | None = None  # a clamped UI request: {original, until}
     _prog_sent_at = -COOLDOWN
+    _prog_move_to: Any = None  # a cover's last requested position (the move under way)
     _prog_recheck = None
     _prog_last: dict[str, Any] | None = None
     _prog_repeats = 0
@@ -1292,12 +1293,19 @@ class Program(Feature):
     async def gw_request(self, request: Request) -> bool:
         if (
             self._prog_domain == "cover" and not request.from_device
-            and (self.is_opening or self.is_closing)
             and request.data.get("position") is not None and not request.data.get("stop")
         ):
-            # A request to a moving cover stops it (as the wall buttons always did).
-            request.data = {"stop": True}
-            request.preset = None
+            if (self.is_opening or self.is_closing) and TAG in request.tags:
+                # The engine (a sun event and a preset refresh both re-run `keepoptimal`) may
+                # ask twice for the move already under way: that second ask must not stop it.
+                if request.data["position"] == self._prog_move_to:
+                    return True
+            elif self.is_opening or self.is_closing:
+                # A request to a moving cover stops it (as the wall buttons always did).
+                request.data = {"stop": True}
+                request.preset = None
+            if not request.data.get("stop"):
+                self._prog_move_to = request.data["position"]
         self._prog_select(request)
         if (
             self._prog_domain == "light" and BUTTON_TAG in request.tags
