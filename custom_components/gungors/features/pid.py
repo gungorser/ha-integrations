@@ -10,7 +10,6 @@ The control loop of ScratMan's SmartThermostat with its PID class
         keep_alive: {minutes: 15}   # re-applies the output periodically
         force_off: false            # while OFF, leave the output as it is
         sensor_stall: 0             # s without a sample before output_safety (0: off)
-        max_dt: 600                 # s: longest sample interval the integral counts
 
 - A new temperature sample, a new target and a new mode recalculate the output;
   keep_alive re-applies the last one. The output goes down ``gw_demand()``.
@@ -20,9 +19,11 @@ The control loop of ScratMan's SmartThermostat with its PID class
   switched on again: the heat an earlier period needed says nothing about the next.
 - Each sample interval is integrated once: a recalculation without a new sample (new
   target, new mode) does not add the last interval again.
-- Anti-windup: a sample interval longer than `max_dt` (default 600 s) is integrated as
-  `max_dt`. After an idle stretch with hourly samples the first sample would otherwise
-  add the whole gap at once and wind the integral up (Sercan's room overshot by 2 °C).
+- Anti-windup: a new target or mode closes the integration window. The time since the
+  last sample is integrated with the OLD target's error (clamped as usual), the next
+  sample only integrates the time since the change. Before, the whole interval since
+  the previous sample was charged to the new target's error: after hours at the frost
+  target (5 °C while "off") a new target of 21 wound the integral up to 84 at once.
 - The loop pauses while the entity is unavailable.
 - Services: `gungors.set_pid_gain`, `gungors.set_pid_mode`, `gungors.clear_integral`.
 """
@@ -61,9 +62,6 @@ SCHEMA = vol.Schema(
         vol.Optional("sensor_stall", default=0): vol.All(
             cv.time_period, lambda t: t.total_seconds()
         ),
-        vol.Optional("max_dt", default=600): vol.All(
-            cv.time_period, lambda t: t.total_seconds()
-        ),
         vol.Optional("output_safety", default=5.0): vol.Coerce(float),
         vol.Optional("output_precision", default=1): vol.Coerce(int),
         vol.Optional("cold_tolerance", default=0.3): vol.Coerce(float),
@@ -96,6 +94,7 @@ class Pid(Feature):
     _pid_control: float = 0
     _pid_gains: dict[str, float] | None = None
     _pid_p = _pid_i = _pid_d = _pid_dt = 0.0
+    _pid_since: float | None = None  # time of the last target/mode change
     _pid_sample: float | None = None  # time of the sample the last calc integrated
 
     def _pid_setup(self) -> None:
@@ -140,6 +139,7 @@ class Pid(Feature):
         await super().gw_apply(request)
         if previous_mode == self._gw_hvac_mode and previous_target == self._gw_target_temp:
             return  # nothing changed (e.g. a command the thermostat has yet to report)
+        self._pid_close_window(previous_mode, previous_target)
         if self._gw_hvac_mode == HVACMode.OFF:
             if previous_mode != HVACMode.OFF:
                 # Leaving heat: output to 0 once, forget the samples so the
@@ -154,6 +154,24 @@ class Pid(Feature):
         if previous_mode == HVACMode.OFF:
             self._pid_clear_integral()  # switched on
         await self.gw_pid_run(calc=True)
+
+    def _pid_close_window(self, previous_mode, previous_target) -> None:
+        """Account the time since the last sample under the OLD target, then start a new
+        window. Time spent under the old target is neither thrown away nor charged to
+        the new one (frost 5 °C: error -15 pins the integral at 0)."""
+        now = time.time()
+        sample = self._pid_sample
+        if (
+            previous_mode != HVACMode.OFF
+            and previous_target is not None
+            and self._gw_current_temp is not None
+            and sample is not None
+            and self._pid_ctrl.mode == "AUTO"
+        ):
+            start = max(sample, self._pid_since or sample)
+            self._pid_ctrl.accumulate(previous_target - self._gw_current_temp, now - start)
+            self._pid_i = round(self._pid_ctrl.integral, self.gw_conf(KEY)["output_precision"])
+        self._pid_since = now
 
     def _pid_clear_integral(self) -> None:
         self._pid_ctrl.integral = 0.0
@@ -219,9 +237,11 @@ class Pid(Feature):
             self._gw_temp_prev_time = self._gw_temp_time
         ctrl = self._pid_ctrl
         prev_time = self._gw_temp_prev_time
-        max_dt = self.gw_conf(KEY)["max_dt"]
-        if max_dt and self._gw_temp_time - prev_time > max_dt:
-            prev_time = self._gw_temp_time - max_dt  # anti-windup: cap the interval
+        if self._pid_since is not None:
+            # Time before the last target/mode change belongs to the old target.
+            prev_time = max(prev_time, self._pid_since)
+            if prev_time > self._gw_temp_time:
+                prev_time = self._gw_temp_time
         if self._pid_sample == self._gw_temp_time:
             prev_time = self._gw_temp_time  # no new sample: dt 0, nothing integrated again
         self._pid_sample = self._gw_temp_time

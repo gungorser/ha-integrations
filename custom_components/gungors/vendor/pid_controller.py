@@ -152,6 +152,15 @@ class PID:
         if ke is not None and isinstance(ke, (int, float)):
             self._Ke = ke
 
+    def accumulate(self, error, dt):
+        """gungors: integrate `error` over `dt` seconds with the usual clamp (used to close
+        the window of the old set point when the set point changes)."""
+        if self._Ki and dt > 0:
+            self._integral = max(
+                min(self._integral + self._Ki * error * dt, self._out_max - self._external),
+                self._out_min - self._external,
+            )
+
     def clear_samples(self):
         """Clear the samples values and timestamp to restart PID from clean state after
         a switch off of the thermostat"""
