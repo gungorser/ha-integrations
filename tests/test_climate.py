@@ -828,3 +828,14 @@ async def test_pwm_rejected_off_is_retried(
     # ... and done once min_cycle_duration is over, without a new sample.
     await advance(hass, freezer, 65)
     assert calls.of("switch", "turn_off", SOCKET)
+
+
+async def test_pid_long_sample_gap_is_capped(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    trv(hass, temperature=20)
+    await setup_trv(hass, echo=True)
+    await advance(hass, freezer, 8400)  # hourly samples while idle, then heating starts
+    await set_state(hass, SENSOR, "19")
+    # Error 1 for 8400 s would add 84; max_dt caps the interval at 600 s: 0.01 * 1 * 600.
+    assert attr(hass, WRAPPER, "pid_i") == pytest.approx(6.0, abs=0.5)
