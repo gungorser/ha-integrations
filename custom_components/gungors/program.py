@@ -491,34 +491,70 @@ class ProgramManager:
         return modes
 
     async def async_set_mode(self, group: str | None, uid: str | None, mode: str) -> None:
-        """Set a program's mode. `manual` starts its on-demand run (a timed program is off
-        meanwhile and `auto` again when the run ends); `auto` ends a run and lets the
-        calendar start it; `off` ends a run and keeps the calendar from starting it."""
+        """Set a program's mode. `manual` starts its on-demand run (the calendar stays on:
+        its entry ends the run when it starts, and no run starts while it runs; a program
+        that is off stays off until the run ends, then it is auto); `auto` ends a run and
+        lets the calendar start it, `off` and `auto` each in one step; `off` ends a run and keeps the calendar from starting it."""
         if mode not in self.modes_of(group, uid):
             raise HomeAssistantError(f"The program has no mode '{mode}'")
         if mode == "manual":
             assert uid is not None
             if group is not None:
-                was = (group in self.disabled, group in self.rearm)
-                self.disabled.add(group)
-                self.rearm.add(group)
+                self._check_calendar_free(group)
+                was = group in self.rearm
+                self._hold_for_run(group)
                 try:
                     await self.async_start(uid)
                 except HomeAssistantError:
-                    if not was[0]:
-                        self.disabled.discard(group)
-                    if not was[1]:
+                    if not was:
                         self.rearm.discard(group)
                     raise
             else:
                 await self.async_start(uid)
             return
-        if group is not None:
-            self.rearm.discard(group)
-        if uid is not None:
+        if group is None:
+            if uid is not None:
+                await self.async_stop(uid)
+            return
+        if group not in self.timed_groups():
+            raise HomeAssistantError(f"No timed program '{group}'")
+        # The mode changes in one step: the group is set to its new mode before the run
+        # ends, so the select never passes through the other one (no `off` on the way
+        # from manual to auto).
+        self.rearm.discard(group)
+        armed = mode == "auto"
+        changed = armed == (group in self.disabled)
+        if armed:
+            self.disabled.discard(group)
+        else:
+            self.disabled.add(group)
+        if uid is not None and any(_run_of_event(e) == uid for e in self.calendar.events):
             await self.async_stop(uid)
-        if group is not None:
-            await self.async_arm(group, mode == "auto")
+        elif changed:
+            await self._async_save()
+            self._changed()
+            await self.async_refresh()
+
+    def _calendar_runs(self, group: str) -> bool:
+        """Whether an occurrence of the timed program `group` runs now (and is not paused)."""
+        now = dt_util.now()
+        return any(
+            self.group_of(i) == group and self._key(i) not in self.paused
+            for i in self.instances(now, now + datetime.timedelta(microseconds=1))
+        )
+
+    def _check_calendar_free(self, group: str) -> None:
+        """A run never starts over its own program: the calendar wins."""
+        if self._calendar_runs(group):
+            item = self.timed_groups().get(group)
+            name = item["summary"] if item else group
+            raise HomeAssistantError(f"'{name}' cannot start: its calendar entry runs now (auto wins)")
+
+    def _hold_for_run(self, group: str) -> None:
+        """A run of a program that is off (or held away) keeps the calendar off and puts the
+        program back to auto when it ends; the calendar of an auto program is not touched."""
+        if group in self.disabled:
+            self.rearm.add(group)
 
     def next_instance(self, now: datetime.datetime) -> Instance | None:
         """The running occurrence, or else the next one (the calendar entity's state)."""
@@ -785,8 +821,8 @@ class ProgramManager:
                 await self.async_set_mode(group, uid, "manual")
             else:
                 if group is not None:
-                    self.disabled.add(group)
-                    self.rearm.add(group)
+                    self._check_calendar_free(group)
+                    self._hold_for_run(group)
                 await self.async_start(uid, duration)
             return "started"
         return "nothing"
@@ -1057,9 +1093,18 @@ class ProgramManager:
             if i.program is not None and i.program.klass and i.program.timeless is None
             and self._key(i) not in self.paused
         ]
+        own = {
+            self.group_of(i) for i in running
+            if i.program is not None and i.program.timeless is None and self._key(i) not in self.paused
+        }
         ended: set[str] = set()
         for run in running:
             if run.program is None or run.program.timeless is None:
+                continue
+            group = self.marker_group(run.program.timeless)
+            if group is not None and group in own:
+                ended.add(run.uid)
+                _LOGGER.info("Run '%s' ended by its own program (auto wins)", run.summary)
                 continue
             devices = self.resolve(run.program)
             for other in timed:

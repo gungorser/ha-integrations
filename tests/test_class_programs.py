@@ -670,3 +670,52 @@ async def test_select_modes_manual_returns_to_auto(
     assert hass.states.get(banyo).state == "manual"
     await tick(hass, freezer, timedelta(hours=2, minutes=1))
     assert hass.states.get(banyo).state == "off"
+
+
+async def test_select_manual_keeps_calendar_and_auto_wins(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """Manual does not switch the calendar off: an auto program stays auto-armed during its
+    run, manual -> auto never passes through `off`, a run cannot start while the calendar
+    entry runs, and a calendar entry that starts ends the run (auto wins)."""
+    import json  # noqa: PLC0415
+
+    from custom_components.gungors.program import async_get_manager  # noqa: PLC0415
+
+    await setup_all(hass)
+    manager = async_get_manager(hass)
+    await add_entry(hass, "Kaan uyku", bedroom(heat_preset="cozy"), timedelta(hours=3), timedelta(hours=8))
+    await hass.services.async_call(
+        "gungors", "save_timeless_program",
+        {"entity_id": "calendar.program", "summary": "Kaan uyku",
+         "description": json.dumps({**bedroom(heat_preset="cozy"), "on_demand": "5h"})}, blocking=True)
+    await hass.async_block_till_done()
+    kaan = "select.gungor_customizations_kaan_uyku"
+    seen: list[str] = []
+    hass.bus.async_listen(
+        "state_changed",
+        lambda e: seen.append(e.data["new_state"].state) if e.data["entity_id"] == kaan else None,
+    )
+
+    async def select(option: str) -> None:
+        await hass.services.async_call(
+            "select", "select_option", {"entity_id": kaan, "option": option}, blocking=True)
+        await hass.async_block_till_done()
+
+    await select("manual")
+    assert manager.disabled == set() and manager.rearm == set()  # the calendar stays on
+    await select("auto")
+    assert seen == ["manual", "auto"]  # never off on the way
+    await select("off")
+    assert hass.states.get(kaan).state == "off"
+    await select("auto")
+    assert hass.states.get(kaan).state == "auto"
+    await select("manual")
+    # the entry starts in 3 h while the 5 h run goes: the run ends, auto wins
+    await tick(hass, freezer, timedelta(hours=3, minutes=1))
+    assert hass.states.get(kaan).state == "auto"
+    assert not manager.is_running(manager.timeless_uid("Kaan uyku"))
+    # the entry runs now: manual is refused
+    with pytest.raises(HomeAssistantError):
+        await select("manual")
+    assert hass.states.get(kaan).state == "auto"
