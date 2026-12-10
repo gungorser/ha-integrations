@@ -23,7 +23,6 @@ fields: {{heat_preset: cozy}}
 when:
   - {{start: "{start}", end: "{end}"}}
   - {{start: "13:00", end: "14:00", days: [mon, wed]}}
-  - on_demand: 2h
 """
 
 
@@ -48,11 +47,11 @@ async def test_save_edit_and_delete_program(
     manager = async_get_manager(hass)
     uid = await save(hass, kaan())
     listing = {p["name"]: p for p in manager.program_defs()}
-    assert listing["Kaan uyku"]["uid"] == uid and listing["Kaan uyku"]["on_demand"]
-    # two timings + the on-demand entry, all in the calendar, one program with one switch
-    assert len(manager.calendar.events) == 3
-    assert manager.timeless_uid("Kaan uyku") == listing["Kaan uyku"]["on_demand"]
-    assert hass.states.get("select.gungor_customizations_kaan_uyku").state == "auto"
+    assert listing["Kaan uyku"]["uid"] == uid
+    # two timings in the calendar, one program with one switch
+    assert len(manager.calendar.events) == 2
+    assert manager.program_uid("Kaan uyku") == uid
+    assert hass.states.get("switch.gungor_customizations_kaan_uyku").state == "off"
     timing_uids = list(manager.defs[uid]["uids"])
     # an edit keeps the entries' uids (pauses and pins hang on them), the timing follows
     await save(hass, kaan(start="20:00"), uid)
@@ -68,7 +67,7 @@ async def test_save_edit_and_delete_program(
     await hass.services.async_call("gungors", "delete_program", {"entity_id": CALENDAR, "uid": uid}, blocking=True)
     await hass.async_block_till_done()
     assert manager.defs == {} and manager.calendar.events == []
-    assert hass.states.get("select.gungor_customizations_kaan_uyku") is None
+    assert hass.states.get("switch.gungor_customizations_kaan_uyku") is None
 
 
 async def test_program_times_run_and_on_demand_starts(
@@ -113,21 +112,18 @@ async def test_calendar_entries_become_programs(hass: HomeAssistant, calls, hass
     calendar.events.append(Event(
         uid="once", summary="Tek sefer", dtstart=dt_util.now().replace(tzinfo=None) + timedelta(days=2),
         dtend=dt_util.now().replace(tzinfo=None) + timedelta(days=2, hours=1), description=body))
-    old = {"ics": IcsCalendarStream.calendar_to_ics(calendar), "paused": ["night|x"], "format": 5,
-           "timeless": {"film": {"summary": "Film", "description": f"class: livingroom\ntarget: [{THERMOSTAT}]\n"}}}
+    old = {"ics": IcsCalendarStream.calendar_to_ics(calendar), "paused": ["night|x"], "format": 5}
     hass_storage["gungors.program"] = {"version": 1, "key": "gungors.program", "data": old}
     await setup_all(hass)
     manager = async_get_manager(hass)
     names = {p["name"]: p for p in manager.program_defs()}
-    assert set(names) == {"Yatak odasi", "Film"}
+    assert set(names) == {"Yatak odasi"}
     assert manager.defs["night"]["uids"] == ["night", "nap"]  # the entries' uids stay
     assert "start: \"parents_sleep_time\"" not in names["Yatak odasi"]["yaml"] or True
     assert "days: [sat, sun]" in names["Yatak odasi"]["yaml"]
-    assert manager.timeless_uid("Film") == "film"
     # the entry without a YAML form stays as an entry; the old store is kept
     assert any(e.uid == "once" for e in manager.calendar.events) and "once" not in manager.generated
     assert (await __import__("homeassistant.helpers.storage", fromlist=["Store"]).Store(hass, 1, "gungors.program.entries").async_load()) is not None
-    assert "film" in {e.uid for e in manager.calendar.events}
 
 
 async def test_calendar_rejects_entries(hass: HomeAssistant, calls) -> None:
@@ -150,7 +146,6 @@ async def test_program_parse_websocket(hass: HomeAssistant, calls, hass_ws_clien
     assert result["when"] == [
         {"start": "19:30", "end": "07:00", "days": []},
         {"start": "13:00", "end": "14:00", "days": ["mon", "wed"]},
-        {"on_demand": "2h"},
     ]
     await client.send_json({"id": 2, "type": "gungors/program_parse", "yaml": "name: x\nwhen: [{start: 'x'}]"})
     reply = await client.receive_json()
@@ -222,3 +217,38 @@ def test_program_yaml_renames_old_fields() -> None:
     assert defn.body["fields"] == {"heat_preset": "cozy", "preheat": True}
     both = parse_program_def("name: x\nclass: bedroom\ntarget: [Bebek]\nfields: {heat: warm, heat_preset: cozy}\n")
     assert both.body["fields"] == {"heat_preset": "cozy"}
+
+
+async def test_store_before_4_0_loses_its_on_demand_entry(hass: HomeAssistant, calls, hass_storage) -> None:
+    """The on-demand element is gone: its marker entry leaves, a run of it is named by the
+    program's uid, the pin moves, and disabled/rearm/no_resume are not read."""
+    from ical.calendar import Calendar  # noqa: PLC0415
+    from ical.calendar_stream import IcsCalendarStream  # noqa: PLC0415
+    from ical.event import Event  # noqa: PLC0415
+
+    from .test_class_programs import COVER, LIGHT, THERMOSTAT  # noqa: PLC0415
+
+    body = f"class: bedroom\ntarget: [{LIGHT}, {THERMOSTAT}, {COVER}]\nfields: {{heat_preset: cozy}}\n"
+    now = dt_util.now().replace(tzinfo=None)
+    calendar = Calendar()
+    calendar.events.append(Event(  # a run of the on-demand element "od1" of program "p1"
+        uid="run1", summary="Kaan uyku", dtstart=now - timedelta(minutes=5),
+        dtend=now + timedelta(hours=2), description=body + 'timeless: "od1"\n'))
+    text = ("name: Kaan uyku\nclass: bedroom\n"
+            f"target: [{LIGHT}, {THERMOSTAT}, {COVER}]\nfields: {{heat_preset: cozy}}\n"
+            "when:\n  - on_demand: 2h\n")
+    hass_storage["gungors.program"] = {"version": 1, "key": "gungors.program", "data": {
+        "ics": IcsCalendarStream.calendar_to_ics(calendar), "format": 5, "pinned": ["od1"],
+        "programs": {"p1": {"yaml": text, "uids": [], "od": "od1"}},
+        "disabled": ["p1"], "rearm": ["p1"], "no_resume": {"run1": ["x"]},
+    }}
+    await setup_all(hass)
+    manager = async_get_manager(hass)
+    assert manager.defs["p1"] == {"yaml": manager.defs["p1"]["yaml"], "uids": []}
+    assert manager.runnable["p1"]["summary"] == "Kaan uyku"
+    assert manager.pinned == {"p1"}
+    assert manager.is_on("p1")  # the run goes on, now the program's own
+    stored = await manager._store.async_load()
+    assert "disabled" not in stored and "rearm" not in stored and "no_resume" not in stored
+    assert "od" not in stored["programs"]["p1"]
+    assert hass.states.get("switch.gungor_customizations_kaan_uyku").state == "on"

@@ -184,7 +184,7 @@ class Relay(_ButtonBase):
 
         manager = async_get_manager(self.hass)
         try:
-            return manager.is_running(manager.timeless_uid(args["program"]))
+            return manager.is_on(manager.program_uid(args["program"]))
         except Exception:  # noqa: BLE001  (no such program: unknown)
             return None
 

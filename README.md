@@ -307,9 +307,8 @@ event:
   remembered state plus the gesture's axis. Five single presses on, off, on, off, on, each
   within 3 s, run the class's `on_emergency` (else full white) past the limits for a minute.
 - `climate`: toggles `off` / `heat` (one blink: green on, blue off; red when a program keeps the
-  heating on). `program` (a name, or a list: a timed program and/or a timeless one): inside the timed
-  program's window the press pauses this occurrence, or resumes it; outside the window the
-  timeless one starts / stops. Timed and timeless exclude each other (two blinks).
+  heating on). `program` (a program name, or a list): the press is the program's switch: one
+  that is on turns off, else a paused timing goes on or the first program starts (two blinks).
 - `cover`: single open, double close (physical: through an open window), a press while it moves stops it; hold closes the whole
   floor with a backup scene, or restores it.
 - A press a program still changed (an `off` a brightness floor keeps on) blinks the lights twice
@@ -338,17 +337,16 @@ fields: {heat_preset: cozy, coverlight: true}
 when:
   - {start: kaan_sleep_time, end: wakeup_time}            # every day
   - {start: "13:00", end: "15:00", days: [mon, wed]}      # on these weekdays
-  - on_demand: 3h                                          # started on demand, runs 3 h
 ```
 
 - `when` elements: a timing (`start`, `end`: a clock time, `sunrise` / `sunset` or a house time
-  field, with an optional offset; `days`: `mon`..`sun`, every day without) or `on_demand: <duration>`
-  (one at most). A body may also be a rules program (`light:`, `climate:`, `cover:`).
+  field, with an optional offset; `days`: `mon`..`sun`, every day without). `when` may be empty or
+  missing: the program then only runs when its switch is turned on. (`- on_demand: 3h`, gone in
+  4.0, is read and dropped.) A body may also be a rules program (`light:`, `climate:`, `cover:`).
 - `gungors.save_program` (`yaml`, optional `uid` of the program to change; answers `{uid}`) makes the
-  program and its calendar entries (one per timing, one hidden on-demand entry); an edit keeps the
-  entries' uids, so pauses and pins stay. `gungors.delete_program` (`uid`: its uid, on-demand
-  entry's uid or its name). Websocket `gungors/program_defs` lists the programs as YAML with their
-  mode (`off`/`auto`/`manual`); `gungors/program_parse` (`yaml`) turns one into the card's form fields
+  program and its calendar entries (one per timing); an edit keeps the entries' uids, so pauses
+  and pins stay. `gungors.delete_program` (`uid`: its uid or its name). Websocket
+  `gungors/program_defs` lists the programs as YAML with `on` (their switch); `gungors/program_parse` (`yaml`) turns one into the card's form fields
   (`name`, `class`, `target`, `fields`, `when`, `form`: false when it has a body the form can't show);
   `gungors/programs` still lists the calendar entries.
 - Saving an edit of a program applies it at once: a running timing syncs its devices (`on_sync`, as `gungors.sync_program`), so a thermostat moved by hand or left on an older preset follows the new fields. Old field names (`heat`, `light`) are rewritten to the current ones (`heat_preset`, `color_preset`) when a program is read or saved.
@@ -432,52 +430,41 @@ cover:
   `uid`): a paused running occurrence counts as ended (its limits lift, the selected presets
   run again) until it is resumed, which applies it again as at a start, or until it ends. The
   calendar's `paused` attribute lists the paused entries' uids.
-- Timeless programs (`baby sleep`: no time of their own, started when needed) are kept by
-  gungors, not in the calendar: `gungors.save_timeless_program` (`summary`, `description` as
-  above but without `start`/`end`, optional `uid` to change one) and
-  `gungors.delete_timeless_program` (`uid`). `gungors.start_program` (`uid` or the name,
-  optional `duration`, 24 h when not given; optional `start`, now when not given or past;
-  optional `no_resume`, entry uids) adds a run: a one-off calendar entry from `start`
-  whose description carries `timeless: <uid>`; `gungors.stop_program` ends it now (or
-  cancels a run waiting to start). A stop, the run's end or deleting the program removes
-  that entry from the calendar, so a timeless program has at most one entry, while it runs
-  or waits; starting a running one does nothing, starting a waiting one replaces it. A change to the program applies to its running run at once.
+- Every program can be started and stopped by hand (4.0; there is no timeless or on-demand
+  program any more). `gungors.start_program` (`uid` or the name, optional `duration`, 3 h when
+  not given; optional `start`, now when not given or past) is the program's switch turned on: a
+  paused occurrence of its own timing goes on, a running one is left as it is, else it adds a
+  run: a one-off calendar entry from `start` whose description carries `run: <uid>`
+  (`timeless:` before 4.0). `gungors.stop_program` is the switch turned off: it ends the run now
+  (or cancels one waiting to start) and pauses a running timing of the program until its own end.
+  A stop, the run's end or deleting the program removes the run's entry, so a program has at
+  most one run entry, while it runs or waits; starting a waiting one replaces it. A change to
+  the program applies to its running run at once.
   Runs are not checked for conflicts on saving: while a run is active it pauses every
-  running entry it conflicts with (a shared entity and an attribute both can't hold), also
+  running rules entry it conflicts with (a shared entity and an attribute both can't hold), also
   one that starts later, and resumes them when it ends or is paused; the newest run wins
   over an older one the same way. An entry the user pauses meanwhile stays paused; one the
-  user resumes is not paused again (it then keeps the entity as the earlier one). The
-  entries in `no_resume` are not resumed when the run ends (stop or duration; a pause of
-  the run still resumes them): their occurrence stays paused until its own end, as if
-  the user had paused it ("ended early for that day").
+  user resumes is not paused again (it then keeps the entity as the earlier one).
 - Away (Home/Away): the switch `switch.gungor_customizations_tatil_modu` (on = away; also
   `gungors.hold_programs` / `gungors.resume_programs`, which are the same without the house sync).
-  The calendar itself never stops. Going away sets every program whose class says `away: skip`
-  (the class key; the default, also for rules programs) to `off`: a timed one ends at once and
-  is not started, an on-demand run stops. A class with `away: run` (watering, covers) keeps
-  running. Coming home sets every timed program to `auto` again (also one that was off before):
-  one inside its window starts at once, a missed start included. On-demand-only programs stay
-  off until started; a program on `manual` stays on it. The switch then syncs the house
-  (`on_sync` of the layer on each device's top). The state is stored (calendar attribute `on_hold`).
-- Every program is a select (3.20.1, replaces the program switches): `select.gungor_customizations_<name>`
-  (a class program's instance, all its timings together, or a rules entry by its uid) with the options
-  `off`, `auto` (the calendar starts it at its times; a program with timings) and `manual` (its
-  on-demand run goes now; a program with `on_demand`). A timed program is off while its manual run
-  goes and `auto` again when the run ends; selecting `auto` or `off` ends the run (`off` stays off).
-  A program with only `on_demand` (no timings) offers `off` and `manual` and is `off` after its run.
-  Attributes `program_state`, `program_uids`, `away`. The programs list has `mode`, `enabled` and
-  state `off`. The old program switches (`timed_*`, `timeless_*`) are removed at the first start.
-- On demand (3.18, replaces the timeless program): the `on_demand: <duration>` key (`3h`, `1h30m`,
-  `03:00:00`) makes a program startable at any time and says how long it runs. It is an element of the
-  program's `when` list next to its timings: an entry in the same calendar that never happens by
-  itself (a marker in the distant past), saved with `gungors.save_timeless_program` (the card's
-  "zamansız" editor) and, like every timing, one program when it has the same name as the timed
-  entries ("Kaan uyku": three timings and one on-demand element, one switch). The pushbutton `program`
-  press and `gungors.start_program` start it; a press inside a timing is the timed program's. Stores
-  from before 3.18 are converted on the first start (24 h; backup in `gungors.program.timeless`).
-- One program per room, the timed one first: a running timed class program on a device that a
-  timeless run also holds ends the run the moment they meet (a run cannot be started meanwhile:
-  `gungors.start_program` and `manual` refuse with an error), whichever started first.
+  The calendar itself never stops. While away the calendar starts no program whose class says
+  `away: skip` (the class key; the default, also for rules programs): a running one ends at once,
+  a run stops. A class with `away: run` (watering, covers) keeps running. A run started by hand
+  while away goes on. Coming home, a program inside its window starts at once, a missed start
+  included; runs are not restarted. The switch then syncs the house (`on_sync` of the layer on
+  each device's top). The state is stored (calendar attribute `on_hold`); nothing else is, a
+  program has no persistent "off".
+- Every program is a switch (4.0, replaces the selects): `switch.gungor_customizations_<name>`
+  (the program's name). On = the program runs: its calendar timing or a run started by hand.
+  Turning it on is `gungors.start_program`, turning it off `gungors.stop_program` (see above);
+  the calendar turns it on and off at the `when` times. Attributes `program_state`,
+  `program_uids`, `away`. The old selects (`timed_*`, `timeless_*`) are removed at the first
+  start; the stores' `disabled`, `rearm`, `no_resume` and `od` entries are ignored (the run
+  entries of a program with an on-demand element are renamed to the program's uid).
+- One program per room, the calendar first: a running timed class program on a device that a
+  run also holds ends the run the moment they meet (a run cannot be started meanwhile:
+  `gungors.start_program` refuses with an error), whichever started first. A run ends the moment a
+  timing of its own program starts (the switch stays on).
 - Preheat: a thermostat with `- program: {preheat: {rate: 1.5}}` (°C per hour; `max`
   how early at most, 3 h when not given) is at a program's temperature `min` by the
   program's start. (target - room temperature) / rate before the
@@ -486,22 +473,19 @@ cover:
   Once open the window stays open until the start (also over a restart); pausing the
   program (`gungors.pause_program` works on it then, the pause lasts until its end) or
   deleting it closes it and the heating returns as at a program's end. Programs with
-  `climate: preheat: false` and timeless runs are not preheated for. The thermostat's
+  `climate: preheat: false` and runs are not preheated for. The thermostat's
   `preheat` attribute is the plan (`target`, `at`, `start`, `rate`, `active`),
   `preheat_last` the latest outcome (`reached`, `late_min`); the calendar's `preheating`
   attribute lists the programs being preheated for, and in `gungors/programs` such a
   program has state `preheating` and `preheat: {start, active}`.
-- `gungors.pin_program` (`uid`, `pinned: false` to unpin) pins an entry or a timeless
-  program for everyone; the program card lists the pinned ones first. The calendar's
-  `pinned` and `timeless` attributes list their uids (so a change updates its state).
-- Websocket `gungors/programs`: every entry (a series once) and timeless program with
-  `state` (`running`, `paused`, `scheduled`, `preheating`, `done`, `idle`, `invalid`), the current or next
-  `start`/`end`, `all_day`, `pinned`, `preheat`, `paused_by` (the timeless program that paused it) and, for a
-  timeless one, `run` (its running entry's uid, for pause/resume). A timeless one whose run
-  waits to start is `scheduled` with that run's `start`/`end`.
-- Websocket `gungors/conflicts` (`uid` or the name of a timeless program, optional `start`
-  and `duration` as in `start_program`): `conflicts`, the entry occurrences a run then would
-  pause (`uid`, `summary`, `start`, `end`, `paused`), for the program card's start dialog.
+- `gungors.pin_program` (`uid`, `pinned: false` to unpin) pins an entry or a program
+  for everyone; the program card lists the pinned ones first. The calendar's
+  `pinned` attribute lists their uids (so a change updates its state).
+- Websocket `gungors/programs`: every entry (a series once) and every program without timings
+  with `state` (`running`, `paused`, `scheduled`, `preheating`, `done`, `idle`, `invalid`), the
+  current or next `start`/`end`, `all_day`, `pinned`, `preheat`, `paused_by` (the program whose run
+  paused it) and, for a program without timings, `run` (its running entry's uid, for
+  pause/resume). A run waiting to start is `scheduled` with its `start`/`end`.
 
 `rules.py` (format, conflicts), `program.py` (the manager) and `features/program.py`
 (enforcement) are the full reference.

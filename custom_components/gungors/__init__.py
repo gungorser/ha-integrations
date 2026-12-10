@@ -53,10 +53,10 @@ PLATFORMS = [
 ]
 
 # The config entry's own entities: the Budget Thuis sensors and the whole-house sync button.
-ENTRY_PLATFORMS = [Platform.BUTTON, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
+ENTRY_PLATFORMS = [Platform.BUTTON, Platform.SENSOR, Platform.SWITCH]
 
 # The config entry's own entities: the Budget Thuis sensors and the whole-house sync button.
-ENTRY_PLATFORMS = [Platform.BUTTON, Platform.SELECT, Platform.SENSOR, Platform.SWITCH]
+ENTRY_PLATFORMS = [Platform.BUTTON, Platform.SENSOR, Platform.SWITCH]
 
 CONFIG_SCHEMA = vol.Schema(
     {

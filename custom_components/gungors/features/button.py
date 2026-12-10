@@ -53,9 +53,9 @@ clamped by its programs; `single:` / `double:` / `hold:` may name another preset
 presets). The lights blink once: green on, blue off; a red warning when a program
 keeps the heating on.
 
-`program` (a name or a list of names: a timed program and/or a timeless one, `duration:`
-optional): inside the timed program's window the press pauses this occurrence, or resumes
-it; outside the window the timeless one is started, or its run stopped. The lights
+`program` (a program name or a list of names, `duration:` optional): the press is the
+program's switch: one that is on is turned off (a run stops, a running timing pauses until its
+end); else a paused timing goes on, or the first program starts (a run of 3 h, or `duration`). The lights
 blink twice: green started, blue stopped. Names match ignoring case and accents ("Kaan
 gündüz uyku" finds "kaan gunduz uyku"); a name that matches no program blinks the warning.
 
@@ -718,7 +718,7 @@ class Buttons(_ButtonBase):
     # --- climate -----------------------------------------------------------------
 
     async def _btn_program(self, args: dict[str, Any], target: dict[str, Any]) -> None:
-        """The room's programs (a timed one, a timeless one or both): see ProgramManager.async_press."""
+        """The room's programs: see ProgramManager.async_press."""
         from ..program import async_get_manager  # noqa: PLC0415
 
         lights = self._btn_entities(target, "light")
