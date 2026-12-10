@@ -287,6 +287,8 @@ class ProgramManager:
         # Away mode (the Home/Away switch): while on, the calendar starts no `away: skip`
         # program (a run started by hand goes on or starts).
         self.on_hold = False
+        self._rev = 0
+        self._cache: dict[str, tuple[Any, Any]] = {}
         # Programs as YAML (programs_yaml.py): uid -> {"yaml", "uids" (their timing entries)}.
         # The calendar's entries for them are made from this (`generated`); the store's own
         # entries (runs, entries without a YAML form) stay.
@@ -412,10 +414,31 @@ class ProgramManager:
             return True
         return any(not self._paused(i) for i in self._own_running(puid))
 
+    def _memo(self, name: str, build: Callable[[], Any]) -> Any:
+        """`build()` once per change of the entries, the pauses or the second: the program
+        switches read the same state again for every switch of every change."""
+        key = (self._rev, int(dt_util.now().timestamp()), self.on_hold,
+               frozenset(self.paused), frozenset(self.preheating()))
+        hit = self._cache.get(name)
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        value = build()
+        self._cache[name] = (key, value)
+        return value
+
+    def running_now(self) -> list[Instance]:
+        """The occurrences running now (cached, see `_memo`)."""
+        def build() -> list[Instance]:
+            now = dt_util.now()
+            return self.instances(now, now + datetime.timedelta(microseconds=1))
+        return self._memo("running", build)
+
+    def programs_cached(self) -> list[dict[str, Any]]:
+        return self._memo("programs", self.programs)
+
     def _own_running(self, puid: str) -> list[Instance]:
         own = self.own_uids(puid)
-        now = dt_util.now()
-        return [i for i in self.instances(now, now + datetime.timedelta(microseconds=1)) if i.uid in own]
+        return [i for i in self.running_now() if i.uid in own]
 
     def _paused(self, instance: Instance) -> bool:
         return self._key(instance) in self.paused
@@ -615,6 +638,7 @@ class ProgramManager:
         return changed
 
     def _changed(self) -> None:
+        self._rev += 1
         self._rebuild_runnable()
         for listener in list(self._listeners):
             listener()
@@ -755,8 +779,7 @@ class ProgramManager:
 
     def _run_of(self, uid: str) -> Instance | None:
         """The running (maybe paused) run of a program."""
-        now = dt_util.now()
-        for instance in self.instances(now, now + datetime.timedelta(microseconds=1)):
+        for instance in self.running_now():
             if instance.program is not None and instance.program.run == uid:
                 return instance
         return None
