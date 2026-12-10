@@ -8,12 +8,12 @@ fields: {heat_preset: cozy, coverlight: true}
 when:
   - {start: kaan_sleep_time, end: wakeup_time}            # every day
   - {start: "13:00", end: "15:00", days: [mon, tue, wed]}  # on these weekdays
-  - on_demand: 3h                                          # started on demand, runs 3 h
 ```
 
 `start` / `end`: a clock time (`"13:00"`), `sunrise` / `sunset` or a house time field, with an optional
-offset (`sunset-30m`); `days`: weekdays (`mon`..`sun`), every day when missing. `on_demand` stands
-alone in its element. The calendar entries of the program (program.py) are made from this text.
+offset (`sunset-30m`); `days`: weekdays (`mon`..`sun`), every day when missing. `when` may be empty
+(the program then only runs when its switch is turned on). The calendar entries of the program
+(program.py) are made from this text.
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ import voluptuous as vol
 import yaml
 
 from .rules import (
-    Program, dump_program, duration_text, parse_duration, parse_program, parse_sun_time,
+    Program, dump_program, parse_program, parse_sun_time,
 )
 
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -46,7 +46,6 @@ class When:
     start: str | None = None
     end: str | None = None
     days: tuple[str, ...] = ()
-    on_demand: timedelta | None = None
 
 
 @dataclass(frozen=True)
@@ -54,10 +53,6 @@ class ProgramDef:
     name: str
     body: dict[str, Any]
     when: tuple[When, ...] = field(default=())
-
-    @property
-    def on_demand(self) -> timedelta | None:
-        return next((w.on_demand for w in self.when if w.on_demand is not None), None)
 
 
 def _time(key: str, value: Any) -> str:
@@ -72,13 +67,9 @@ def _time(key: str, value: Any) -> str:
 def _when(item: Any) -> When:
     if not isinstance(item, dict) or not item:
         raise vol.Invalid(f"when: an element is a mapping, got {item!r}")
-    unknown = set(item) - {"start", "end", "days", "on_demand"}
+    unknown = set(item) - {"start", "end", "days"}
     if unknown:
         raise vol.Invalid(f"when: unknown keys {', '.join(sorted(map(str, unknown)))}")
-    if "on_demand" in item:
-        if set(item) != {"on_demand"}:
-            raise vol.Invalid("when: on_demand stands alone in its element")
-        return When(on_demand=parse_duration("on_demand", item["on_demand"]))
     if "start" not in item or "end" not in item:
         raise vol.Invalid("when: a timing needs start and end")
     days = item.get("days") or []
@@ -112,9 +103,8 @@ def parse_program_def(source: str | dict[str, Any]) -> ProgramDef:
     whens = data.get("when") or []
     if not isinstance(whens, list):
         raise vol.Invalid("when: a list")
-    parsed = tuple(_when(w) for w in whens)
-    if sum(w.on_demand is not None for w in parsed) > 1:
-        raise vol.Invalid("when: one on_demand element at most")
+    # `- on_demand: 3h` (gone in 4.0) is read and dropped: every program can be started by hand
+    parsed = tuple(_when(w) for w in whens if not (isinstance(w, dict) and set(w) == {"on_demand"}))
     body = {k: v for k, v in data.items() if k in BODY_KEYS}
     fields = body.get("fields")
     if isinstance(fields, dict):
@@ -136,11 +126,11 @@ def dump_program_def(program: ProgramDef) -> str:
     lines = [f"name: {yaml.safe_dump(program.name, width=1000).splitlines()[0]}"]
     body = parse_program(yaml.safe_dump(program.body))
     lines += dump_program(body).splitlines()
+    if not program.when:
+        lines.append("when: []")
+        return "\n".join(lines) + "\n"
     lines.append("when:")
     for w in program.when:
-        if w.on_demand is not None:
-            lines.append(f"  - on_demand: {duration_text(w.on_demand)}")
-            continue
         days = f", days: [{', '.join(w.days)}]" if w.days else ""
         lines.append(f'  - {{start: "{w.start}", end: "{w.end}"{days}}}')
     return "\n".join(lines) + "\n"
@@ -186,16 +176,14 @@ def body_program(defn: ProgramDef) -> Program:
 
 
 def def_to_events(
-    puid: str, defn: ProgramDef, uids: list[str], od_uid: str | None
-) -> tuple[list[Event], list[str], str | None]:
+    defn: ProgramDef, uids: list[str]
+) -> tuple[list[Event], list[str]]:
     """The calendar entries of a program: one per timing (uids kept by position, new ones made
-    when the list grew) and, for its `on_demand`, an entry that never happens (an old one in the
-    distant past: its description carries `on_demand`). Returns them with the uids used."""
+    when the list grew). Returns them with the uids used."""
     body = body_program(defn)
     events: list[Event] = []
     used: list[str] = []
-    timings = [w for w in defn.when if w.on_demand is None]
-    for index, when in enumerate(timings):
+    for index, when in enumerate(defn.when):
         uid = uids[index] if index < len(uids) else uuid.uuid1().hex
         used.append(uid)
         sun: dict[str, Any] = {}
@@ -204,15 +192,7 @@ def def_to_events(
             if value is not None and not _CLOCK.match(value):
                 sun[key] = parse_sun_time(key, value)
         events.append(timing_event(defn, when, uid, dump_program(replace(body, **sun))))
-    od = defn.on_demand
-    od_used = None
-    if od is not None:
-        od_used = od_uid or puid
-        events.append(Event(
-            uid=od_used, summary=defn.name, dtstart=datetime(2000, 1, 1),
-            dtend=datetime(2000, 1, 1, 0, 1), description=dump_program(replace(body, on_demand=od)),
-        ))
-    return events, used, od_used
+    return events, used
 
 
 def _clock_text(value: datetime) -> str:
@@ -254,8 +234,7 @@ def events_to_defs(
     events: list[Event],
 ) -> tuple[dict[str, dict[str, Any]], list[Event]]:
     """Calendar entries -> programs (the migration): entries of a class program with the same
-    name (the part before ` \u00b7 `) are one program, the on-demand entries join the program of
-    their name. Returns {puid: {"def", "uids", "od"}} and the entries without a YAML form
+    name (the part before ` \u00b7 `) are one program. Returns {puid: {"def", "uids"}} and the entries without a YAML form
     (one-off, odd repeats, unreadable), which stay as they are."""
     groups: dict[str, dict[str, Any]] = {}
     keep: list[Event] = []
@@ -265,19 +244,14 @@ def events_to_defs(
         except vol.Invalid:
             keep.append(event)
             continue
-        if program.timeless:
+        if program.run:
             keep.append(event)  # a run
             continue
         summary = str(event.summary or "")
         name = summary.split(" \u00b7 ", 1)[0].strip() if program.klass else summary.strip()
         key = name_key(name) if program.klass else event.uid
-        body = yaml.safe_load(dump_program(replace(program, start=None, end=None, on_demand=None)))
-        group = groups.setdefault(key, {"name": name, "body": body, "when": [], "uids": [], "od": None, "puid": event.uid, "events": []})
-        if program.on_demand is not None:
-            group["od"] = event.uid
-            group["when"].append(When(on_demand=program.on_demand))
-            group["events"].append(event)
-            continue
+        body = yaml.safe_load(dump_program(replace(program, start=None, end=None)))
+        group = groups.setdefault(key, {"name": name, "body": body, "when": [], "uids": [], "puid": event.uid, "events": []})
         when = _event_when(event, program)
         if when is None:
             keep.append(event)
@@ -287,16 +261,11 @@ def events_to_defs(
         group["events"].append(event)
     result: dict[str, dict[str, Any]] = {}
     for group in groups.values():
-        timings = [w for w in group["when"] if w.on_demand is None]
-        if not timings and group["od"] is None:
+        if not group["when"]:
             continue
-        ordered = timings + [w for w in group["when"] if w.on_demand is not None]
-        if group["od"] is not None and group["uids"]:
-            group["puid"] = group["uids"][0]
-        elif group["od"] is not None:
-            group["puid"] = group["od"]
+        group["puid"] = group["uids"][0]
         result[group["puid"]] = {
-            "def": ProgramDef(group["name"], group["body"], tuple(ordered)),
-            "uids": group["uids"], "od": group["od"],
+            "def": ProgramDef(group["name"], group["body"], tuple(group["when"])),
+            "uids": group["uids"],
         }
     return result, keep

@@ -1,4 +1,4 @@
-"""Timeless programs (started and stopped on demand) and pins."""
+"""Programs started and stopped by hand (runs) and pins."""
 from __future__ import annotations
 
 from datetime import timedelta
@@ -13,15 +13,15 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.gungors.program import async_get_manager
 
-from .test_program import CALENDAR, LIGHT, add_entry, brightness, lamp, setup_all, tick
+from .test_program import CALENDAR, LIGHT, add_entry, brightness, lamp, save_body, setup_all, tick
 
 SLEEP = {"target": LIGHT, "light": {"brightness_pct": {"max": 10, "set": True}}}
 EVENING = {"target": LIGHT, "light": {"brightness_pct": {"min": 50, "set": True}}}
 
 
 def runs(manager) -> list:
-    """The entries that are runs of timeless programs (not the on-demand marker entries)."""
-    return [e for e in manager.calendar.events if "timeless:" in (e.description or "")]
+    """The entries that are runs of programs."""
+    return [e for e in manager.calendar.events if "run:" in (e.description or "")]
 
 
 async def call(hass: HomeAssistant, service: str, **data) -> None:
@@ -32,27 +32,22 @@ async def call(hass: HomeAssistant, service: str, **data) -> None:
 
 
 async def save_sleep(hass: HomeAssistant, program: dict = SLEEP) -> str:
-    await call(hass, "save_timeless_program", summary="Bebek uyku",
-               description=json.dumps(program))
-    return async_get_manager(hass).timeless_uid("bebek uyku")
+    return await save_body(hass, "Bebek uyku", json.dumps(program))
 
 
 def listed(hass: HomeAssistant) -> dict[str, dict]:
     return {p["summary"]: p for p in async_get_manager(hass).programs()}
 
 
-async def test_timeless_is_validated(hass: HomeAssistant, calls) -> None:
+async def test_program_is_validated(hass: HomeAssistant, calls) -> None:
     await setup_all(hass)
     with pytest.raises(HomeAssistantError, match="not a gungors entity"):
-        await call(hass, "save_timeless_program", summary="x",
-                   description=json.dumps({"target": "light.other", "light": {"brightness_pct": {"min": 50}}}))
-    with pytest.raises(HomeAssistantError, match="no start or end"):
-        await call(hass, "save_timeless_program", summary="x",
-                   description=json.dumps({**SLEEP, "start": "sunset"}))
+        await save_body(hass, "x", json.dumps(
+            {"target": "light.other", "light": {"brightness_pct": {"min": 50}}}))
     await save_sleep(hass)
     with pytest.raises(HomeAssistantError, match="exists already"):
         await save_sleep(hass)
-    with pytest.raises(HomeAssistantError, match="No timeless program"):
+    with pytest.raises(HomeAssistantError, match="No program"):
         await call(hass, "start_program", uid="nothing")
 
 
@@ -68,12 +63,12 @@ async def test_start_stop_and_duration(
     await call(hass, "start_program", uid="Bebek uyku")  # by name
     assert brightness(hass) == 26  # 10 %
     item = listed(hass)["Bebek uyku"]
-    assert item["state"] == "running" and item["timeless"] and item["uid"] == uid
+    assert item["state"] == "running" and item["run"] and item["uid"] == uid
     # The run is a calendar entry, but it is listed under its program only.
     assert len(runs(async_get_manager(hass))) == 1
     assert len(listed(hass)) == 1
     end = dt_util.parse_datetime(item["end"])
-    assert end - dt_util.parse_datetime(item["start"]) == timedelta(hours=24)
+    assert end - dt_util.parse_datetime(item["start"]) == timedelta(hours=3)
 
     # Starting again keeps the run.
     await call(hass, "start_program", uid=uid)
@@ -157,8 +152,7 @@ async def test_two_runs_newest_wins(
 ) -> None:
     await setup_all(hass)
     sleep = await save_sleep(hass)
-    await call(hass, "save_timeless_program", summary="Oyun", description=json.dumps(EVENING))
-    play = async_get_manager(hass).timeless_uid("Oyun")
+    play = await save_body(hass, "Oyun", json.dumps(EVENING))
     await call(hass, "start_program", uid=sleep)
     await tick(hass, freezer, timedelta(minutes=1))
     await call(hass, "start_program", uid=play)
@@ -179,11 +173,10 @@ async def test_edit_follows_running_and_delete_stops(
     await hass.async_block_till_done()
     uid = await save_sleep(hass)
     await call(hass, "start_program", uid=uid)
-    await call(hass, "save_timeless_program", uid=uid, summary="Bebek uyku",
-               description=json.dumps({"target": LIGHT,
-                                       "light": {"brightness_pct": {"min": 30, "set": True}}}))
+    await save_body(hass, "Bebek uyku", json.dumps(
+        {"target": LIGHT, "light": {"brightness_pct": {"min": 30, "set": True}}}), uid)
     assert brightness(hass) in (76, 77)  # 30 %
-    await call(hass, "delete_timeless_program", uid=uid)
+    await call(hass, "delete_program", uid=uid)
     assert listed(hass) == {}
     assert runs(async_get_manager(hass)) == []
     assert hass.states.get(LIGHT).attributes["program"] == []
@@ -219,7 +212,7 @@ async def test_pins_and_list(
     assert items["Eski"]["state"] == "done" and items["Eski"]["start"]
     assert not items["Eski"]["all_day"]
     attributes = hass.states.get(CALENDAR).attributes
-    assert attributes["pinned"] == [morning] and attributes["timeless"] == [uid]
+    assert attributes["pinned"] == [morning]
     assert not items["Bebek uyku"]["pinned"] and items["Bebek uyku"]["state"] == "idle"
 
     # A deleted entry loses its pin.
@@ -227,7 +220,7 @@ async def test_pins_and_list(
     assert manager.pinned == set()
 
 
-async def test_one_entry_per_timeless_program(
+async def test_one_run_entry_per_program(
     hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
 ) -> None:
     await setup_all(hass)
@@ -271,54 +264,3 @@ async def test_start_later_lists_and_starts_at_its_time(
     assert listed(hass)["Bebek uyku"]["state"] == "scheduled"
     await call(hass, "stop_program", uid=uid)
     assert runs(async_get_manager(hass)) == []
-
-
-async def test_conflicts_lists_what_a_run_would_pause(
-    hass: HomeAssistant, calls, hass_ws_client
-) -> None:
-    await setup_all(hass)
-    await add_entry(hass, "Akşam", EVENING, timedelta(hours=2), timedelta(hours=3))
-    await add_entry(hass, "Renk", {"target": LIGHT, "light": {"rgb_color": "red"}},
-                    timedelta(seconds=-1), timedelta(hours=3))
-    uid = await save_sleep(hass)
-    manager = async_get_manager(hass)
-    assert manager.conflicts(uid, duration=timedelta(hours=1)) == []
-    found = manager.conflicts(uid, duration=timedelta(hours=3))
-    assert [c["summary"] for c in found] == ["Akşam"] and found[0]["paused"] is False
-    later = dt_util.now() + timedelta(hours=4, minutes=30)
-    assert manager.conflicts(uid, start=later, duration=timedelta(hours=1)) == []
-
-    client = await hass_ws_client(hass)
-    await client.send_json({"id": 1, "type": "gungors/conflicts", "uid": "Bebek uyku",
-                            "duration": {"hours": 3}})
-    msg = await client.receive_json()
-    assert msg["success"] and [c["summary"] for c in msg["result"]["conflicts"]] == ["Akşam"]
-    await client.send_json({"id": 2, "type": "gungors/conflicts", "uid": "nothing"})
-    msg = await client.receive_json()
-    assert not msg["success"]
-
-
-async def test_no_resume_keeps_the_conflict_paused_after_the_run(
-    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
-) -> None:
-    await setup_all(hass)
-    await add_entry(hass, "Akşam", EVENING, timedelta(seconds=-1), timedelta(hours=3))
-    evening = next(e.uid for e in async_get_manager(hass).calendar.events if e.summary == "Akşam")
-    uid = await save_sleep(hass)
-    await call(hass, "start_program", uid=uid, duration={"minutes": 30}, no_resume=[evening])
-    assert listed(hass)["Akşam"]["state"] == "paused"
-    assert async_get_manager(hass).no_resume
-    await tick(hass, freezer, timedelta(minutes=30, seconds=2))
-    # The run ended: Akşam stays paused for this occurrence (the light is back to default).
-    items = listed(hass)
-    assert items["Akşam"]["state"] == "paused" and items["Akşam"]["paused_by"] is None
-    assert brightness(hass) != 26
-    assert async_get_manager(hass).no_resume == {}
-    # A pause by a run the user paused is still released (only the run's end keeps it).
-    await call(hass, "resume_program", uid=evening)
-    assert listed(hass)["Akşam"]["state"] == "running"
-    await call(hass, "start_program", uid=uid, no_resume=[evening])
-    assert listed(hass)["Akşam"]["state"] == "paused"
-    await call(hass, "pause_program", uid=listed(hass)["Bebek uyku"]["run"])
-    await tick(hass, freezer, timedelta(seconds=2))
-    assert listed(hass)["Akşam"]["state"] == "running"

@@ -212,6 +212,19 @@ def blind(hass: HomeAssistant, position: int) -> None:
     )
 
 
+async def save_body(
+    hass: HomeAssistant, summary: str, description: str, uid: str | None = None
+) -> str:
+    """Save a program with no timings (it only runs when started) from its body as JSON."""
+    data = {"name": summary, **json.loads(description), "when": []}
+    result = await hass.services.async_call(
+        "gungors", "save_program",
+        {"entity_id": "calendar.program", "yaml": json.dumps(data), **({"uid": uid} if uid else {})},
+        blocking=True, return_response=True)
+    await hass.async_block_till_done()
+    return result["calendar.program"]["uid"]
+
+
 async def setup_all(hass: HomeAssistant, calendar: dict | None = None) -> None:
     lamp(hass, True, 200)
     trv(hass)
@@ -695,7 +708,6 @@ async def test_old_entries_are_migrated(hass: HomeAssistant, calls, hass_storage
     ))
     old = {
         "ics": IcsCalendarStream.calendar_to_ics(calendar), "paused": [], "format": 4,
-        "timeless": {"t1": {"summary": "Film", "description": "target: x\nlight: {state: 'off'}\n"}},
     }
     hass_storage["gungors.program"] = {"version": 1, "key": "gungors.program", "data": old}
     ar.async_get(hass).async_create("bebek")
@@ -705,7 +717,6 @@ async def test_old_entries_are_migrated(hass: HomeAssistant, calls, hass_storage
         "target: [bebek]\nlight:\n  brightness_pct: {max: 30}\n  rgb_color: [red]\n"
         "climate:\n  temperature: {min: 23}\ncover:\n  current_position: {max: 15}\n"
     )
-    assert manager.timeless["t1"]["description"] == "target: [x]\non_demand: 24h\nlight:\n  enforced_presets: [\"off\"]\n"  # a marker entry now
     await hass.async_block_till_done()
     assert hass_storage["gungors.program"]["data"]["format"] == 5
     # The store as it was, for a rollback.

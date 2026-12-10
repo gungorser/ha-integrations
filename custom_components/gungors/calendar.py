@@ -16,13 +16,10 @@ programs clamp come from the default classes (defaults.py, YAML `gungors: defaul
 `defaults:` option here is ignored with a warning.
 `gungors.pause_program` / `gungors.resume_program` (field `uid`) pause and resume
 an entry's running occurrence; the `paused` attribute lists the paused entries.
-Timeless programs (no time of their own) are kept by the manager:
-`gungors.save_timeless_program` / `delete_timeless_program` change them,
-`gungors.start_program` / `stop_program` (`uid` or the name, optional `duration`,
-`start` and `no_resume`) run them. `gungors.pin_program` pins an entry or a timeless program. The
-websocket command `gungors/programs` lists them all with their state;
-websocket command `gungors/baseline` says which devices deviate from a baseline;
-`gungors/conflicts` lists what a run would pause (`uid`, optional `start`, `duration`).
+Programs are YAML (`gungors.save_program` / `delete_program`); `gungors.start_program` /
+`stop_program` (`uid` or the name, optional `duration` and `start`) are their switch.
+`gungors.pin_program` pins an entry or a program. The websocket command `gungors/programs`
+lists them all with their state; `gungors/baseline` says which devices deviate from a baseline.
 """
 from __future__ import annotations
 
@@ -103,15 +100,8 @@ async def async_setup_platform(
             **uid,
             vol.Optional("duration"): cv.positive_time_period,
             vol.Optional("start"): cv.datetime,
-            vol.Optional("no_resume"): vol.All(cv.ensure_list, [cv.string]),
         }, "async_start_program"),
         ("stop_program", uid, "async_stop_program"),
-        ("save_timeless_program", {
-            vol.Optional("uid"): cv.string,
-            vol.Required("summary"): cv.string,
-            vol.Required("description"): cv.string,
-        }, "async_save_timeless"),
-        ("delete_timeless_program", uid, "async_delete_timeless"),
         ("delete_program", uid, "async_delete_program"),
     ):
         platform.async_register_entity_service(service, schema, method)
@@ -125,7 +115,6 @@ async def async_setup_platform(
         websocket_api.async_register_command(hass, ws_programs)
         websocket_api.async_register_command(hass, ws_program_defs)
         websocket_api.async_register_command(hass, ws_program_parse)
-        websocket_api.async_register_command(hass, ws_conflicts)
         websocket_api.async_register_command(hass, ws_classes)
         websocket_api.async_register_command(hass, ws_baseline)
         hass.data[DOMAIN][DATA_WS] = True
@@ -163,7 +152,7 @@ def ws_baseline(
 def ws_programs(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
-    """Every program entry and timeless program with its state (program card)."""
+    """Every program entry and program with its state (program card)."""
     connection.send_result(msg["id"], {"programs": async_get_manager(hass).programs()})
 
 
@@ -184,9 +173,8 @@ def ws_program_parse(
     hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
 ) -> None:
     """A program's YAML as the card's form fields: {name, class, target, fields, when}
-    (`when` elements: {start, end, days} or {on_demand: "3h"}). Errors: the YAML's own."""
+    (`when` elements: {start, end, days}). Errors: the YAML's own."""
     from .programs_yaml import parse_program_def  # noqa: PLC0415
-    from .rules import duration_text  # noqa: PLC0415
 
     try:
         program = parse_program_def(msg["yaml"])
@@ -195,37 +183,13 @@ def ws_program_parse(
         return
     when: list[dict[str, Any]] = []
     for item in program.when:
-        if item.on_demand is not None:
-            when.append({"on_demand": duration_text(item.on_demand)})
-        else:
-            when.append({"start": item.start, "end": item.end, "days": list(item.days)})
+        when.append({"start": item.start, "end": item.end, "days": list(item.days)})
     body = program.body
     connection.send_result(msg["id"], {
         "name": program.name, "class": body.get("class"), "target": body.get("target"),
         "fields": body.get("fields") or {}, "when": when,
         "form": bool(body.get("class")) and set(body) <= {"class", "target", "fields"},
     })
-
-
-@websocket_api.websocket_command({
-    vol.Required("type"): "gungors/conflicts",
-    vol.Required("uid"): cv.string,
-    vol.Optional("start"): cv.datetime,
-    vol.Optional("duration"): cv.positive_time_period,
-})
-@callback
-def ws_conflicts(
-    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]
-) -> None:
-    """The entry occurrences a run of a timeless program would pause (program card)."""
-    manager = async_get_manager(hass)
-    try:
-        uid = manager.timeless_uid(msg["uid"])
-        found = manager.conflicts(uid, msg.get("start"), msg.get("duration"))
-    except HomeAssistantError as err:
-        connection.send_error(msg["id"], "invalid", str(err))
-        return
-    connection.send_result(msg["id"], {"conflicts": found})
 
 
 _READ_ONLY = (
@@ -353,7 +317,6 @@ class ProgramCalendar(CalendarEntity):
             "paused": self._manager.paused_now(),
             "preheating": sorted({k.split("|", 1)[0] for k in self._manager.preheating()}),
             "pinned": sorted(self._manager.pinned),
-            "timeless": sorted(self._manager.timeless),
             "defaults": async_get_defaults(self.hass).text,
         }
 
@@ -374,23 +337,11 @@ class ProgramCalendar(CalendarEntity):
         uid: str,
         duration: timedelta | None = None,
         start: datetime | None = None,
-        no_resume: list[str] | None = None,
     ) -> None:
-        manager = self._manager
-        await manager.async_start(manager.timeless_uid(uid), duration, start, no_resume)
+        await self._manager.async_turn_on(uid, duration, start)
 
     async def async_stop_program(self, uid: str) -> None:
-        manager = self._manager
-        await manager.async_stop(manager.timeless_uid(uid))
-
-    async def async_save_timeless(
-        self, summary: str, description: str, uid: str | None = None
-    ) -> None:
-        await self._manager.async_save_timeless(summary, description, uid)
-
-    async def async_delete_timeless(self, uid: str) -> None:
-        manager = self._manager
-        await manager.async_delete_timeless(manager.timeless_uid(uid))
+        await self._manager.async_turn_off(uid)
 
     async def async_update(self) -> None:
         instance = self._manager.next_instance(dt_util.now())

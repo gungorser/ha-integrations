@@ -20,25 +20,23 @@ are active for it now (features/program.py enforces them).
 - A running occurrence can be paused (`gungors.pause_program`): until it is
   resumed or ends it counts as not active (its limits lift as at an end), and
   resuming applies it again as at a start.
-- A timeless program (`timeless` in the store, no time of its own) is started
-  and stopped on demand (`gungors.start_program` / `stop_program`): a start adds
-  a one-off entry from now (or a later `start`) for `duration` (24 h when not
-  given) whose description names the program (`timeless: <uid>`); a stop, its
-  end or the program's deletion removes that entry again, so the calendar holds
-  at most one entry per timeless program, while it runs or waits to start. While a
-  run is active it pauses every running entry it conflicts with (on a shared
-  entity, an attribute both can't hold) and resumes them when it ends or is
-  paused itself; an entry the user pauses or resumes meanwhile is left as they
-  put it. Entries named in the start's `no_resume` are not resumed when the run
-  ends: their occurrence stays paused until its own end (ended early for that
-  day). `conflicts()` lists what a run would pause, before it starts. Runs skip
-  the conflict check on saving.
+- Every program (a YAML in the store, programs_yaml.py) can be started and stopped by hand
+  (`gungors.start_program` / `stop_program`, the program's switch): a start adds a one-off
+  entry from now (or a later `start`) for `duration` (3 h when not given) whose description
+  names the program (`run: <uid>`); a stop, its end or the program's deletion removes that
+  entry again, so the calendar holds at most one run entry per program. A start inside a
+  paused occurrence of the program resumes it instead; a stop pauses the running occurrence.
+  A run ends the moment an occurrence of its own program or of another class program in the
+  same room starts (the calendar wins). While a run is active it pauses every running rules
+  entry it conflicts with (on a shared entity, an attribute both can't hold) and resumes
+  them when it ends or is paused itself; an entry the user pauses or resumes meanwhile is
+  left as they put it. Runs skip the conflict check on saving.
 - Preheat: thermostats also get the programs starting within PREHEAT_HORIZON
   whose climate temperature `min` they should reach by the start (entries
-  with `climate: preheat: false` and timeless runs excluded); features/program.py
+  with `climate: preheat: false` and runs excluded); features/program.py
   opens the window. An occurrence being preheated can be paused like a running
   one; its pause lasts until its end.
-- Any entry or timeless program can be pinned (`gungors.pin_program`); the
+- Any entry or program can be pinned (`gungors.pin_program`); the
   program card lists the pinned ones first.
 - The values programs clamp come from the default chain (defaults.py); the
   calendar's older `defaults:` are ignored.
@@ -81,7 +79,7 @@ from .classes import RENAMES
 from .classes import Instance as ClassInstance
 from .programs_yaml import (
     ProgramDef,
-    When,
+    body_program,
     def_to_events,
     dump_program_def,
     events_to_defs,
@@ -115,8 +113,8 @@ MAX_SLEEP = datetime.timedelta(hours=1)
 # How far an occurrence's sun-relative time may lie from the entry's own time
 # (the time an entry is stored with is only a guess for sun-relative entries).
 SUN_MARGIN = datetime.timedelta(days=1)
-# A timeless program runs this long unless a duration is given.
-DEFAULT_RUN = datetime.timedelta(hours=24)
+# A run started by hand lasts this long unless a duration is given.
+DEFAULT_RUN = datetime.timedelta(hours=3)
 # Thermostats hear of programs this far ahead, to preheat for them (features/program.py).
 PREHEAT_HORIZON = datetime.timedelta(hours=36)  # plans for the card; a window opens at most `max`/`hours` (3 h) ahead
 
@@ -243,11 +241,11 @@ def instance_of(event: Event, hass: HomeAssistant | None = None) -> Instance | N
 
 
 def _run_of_event(event: Event) -> str | None:
-    """The timeless program an entry is a run of, else None."""
-    if not event.description or "timeless" not in event.description:
+    """The program an entry is a run of, else None."""
+    if not event.description or not ("run:" in event.description or "timeless:" in event.description):
         return None
     program, _ = parse_instance(event)
-    return program.timeless if program is not None else None
+    return program.run if program is not None else None
 
 
 def yaml_text(data: dict[str, Any]) -> str:
@@ -281,30 +279,21 @@ class ProgramManager:
         self._loaded = False
         # Paused occurrences: "<uid>|<start isoformat>".
         self.paused: set[str] = set()
-        # Paused by a timeless run: paused key -> the run's key.
+        # Paused by a run: paused key -> the run's key.
         self.paused_by: dict[str, str] = {}
         # Resumed by the user while a run conflicts: not paused again by runs.
         self.kept: set[str] = set()
         self.pinned: set[str] = set()
-        # Away mode (the Home/Away switch): the `skip` programs are switched off meanwhile.
+        # Away mode (the Home/Away switch): while on, the calendar starts no `away: skip`
+        # program (a run started by hand goes on or starts).
         self.on_hold = False
-        # Switched-off timed programs (their group keys, see group_of): the calendar does not
-        # start them. A program's switch off = here.
-        self.disabled: set[str] = set()
-        # Timed programs on `manual` (their on-demand run is going): off meanwhile, back on
-        # (`auto`) when the run ends. Group keys.
-        self.rearm: set[str] = set()
-        # Entries a run does not resume at its end: run entry uid -> entry uids.
-        self.no_resume: dict[str, list[str]] = {}
-        # Programs as YAML (programs_yaml.py): uid -> {"yaml", "uids" (their timing entries),
-        # "od" (the on-demand entry)}. The calendar's entries for them are made from this
-        # (`generated`); the store's own entries (runs, entries without a YAML form) stay.
+        # Programs as YAML (programs_yaml.py): uid -> {"yaml", "uids" (their timing entries)}.
+        # The calendar's entries for them are made from this (`generated`); the store's own
+        # entries (runs, entries without a YAML form) stay.
         self.defs: dict[str, dict[str, Any]] = {}
         self.generated: set[str] = set()
-        # On-demand programs (the on-demand element of a program's `when`: an entry that never
-        # happens by itself, see _marker): uid -> {"summary", "description"}. Rebuilt from the
-        # calendar, which keeps them next to the timings.
-        self.timeless: dict[str, dict[str, str]] = {}
+        # What a run of each program is made of: uid -> {"summary", "description"}.
+        self.runnable: dict[str, dict[str, str]] = {}
         # What each thermostat preheats for: entity id -> its gw_preheat_info().
         self.preheat: dict[str, dict[str, Any]] = {}
         # Preheats that opened: occurrence key -> when (the card draws them after the start too).
@@ -316,7 +305,6 @@ class ProgramManager:
         """Called by the calendar platform: load the entries and start."""
         if not self._loaded:
             data = await self._store.async_load()
-            legacy: dict[str, Any] = {}
             if data and data.get("ics"):
                 self.calendar = IcsCalendarStream.calendar_from_ics(data["ics"])
             if data:
@@ -325,15 +313,8 @@ class ProgramManager:
                 self.kept = set(data.get("kept", []))
                 self.pinned = set(data.get("pinned", []))
                 self.on_hold = bool(data.get("on_hold", False))
-                self.disabled = set(data.get("disabled", []))
-                self.rearm = set(data.get("rearm", []))
-                legacy = dict(data.get("timeless", {}))
-                self.no_resume = {k: list(v) for k, v in data.get("no_resume", {}).items()}
                 self.preheated = dict(data.get("preheated", {}))
             self._loaded = True
-            if data and legacy:
-                await self._async_legacy_timeless(data, legacy)
-            self._rebuild_timeless()
             if data and data.get("format", 1) < FORMAT:
                 old = data.get("format", 1)
                 backup: Store[dict[str, Any]] = Store(
@@ -348,8 +329,11 @@ class ProgramManager:
                 self._regenerate()
             elif data:
                 await self._async_programs_from_entries(data)
-            self._rebuild_timeless()
+            if self._drop_on_demand():
+                await self._async_save()
+            self._rebuild_runnable()
         self.configured = True
+        self._changed()  # the program switches follow the programs just loaded
         await self.async_refresh(force=True)
 
     @callback
@@ -396,25 +380,18 @@ class ProgramManager:
             instance = instance_of(event, self.hass)
             if (
                 instance is not None and instance.start < end and start < instance.end
-                and self.group_of(instance) not in self.disabled
+                and not self._held(instance)
             ):
                 result.append(instance)
         return result
 
-    @staticmethod
-    def group_of(instance: Instance | Event) -> str:
-        """The switch a timed entry belongs to: the instance name of a class program (its
-        timings are one program), else the entry's uid. A timeless run: its program's uid."""
-        if isinstance(instance, Event):
-            program, _ = parse_instance(instance)
-            summary, uid = instance.summary or "", instance.uid
-        else:
-            program, summary, uid = instance.program, instance.summary, instance.uid
-        if program is not None and program.timeless:
-            return program.timeless
-        if program is not None and program.klass:
-            return f"class:{instance_key(summary)}"
-        return uid
+    def _held(self, instance: Instance) -> bool:
+        """Whether Away mode keeps the calendar from starting this occurrence (a run started by
+        hand is not held)."""
+        return (
+            self.on_hold and instance.program is not None and instance.program.run is None
+            and self.away_of(instance.program) == "skip"
+        )
 
     def away_of(self, program: Program | None) -> str:
         """`skip` or `run`: what Away mode does to a program (its class's `away`)."""
@@ -425,136 +402,42 @@ class ProgramManager:
         cls = async_get_defaults(self.hass).config.classes.get(program.klass)
         return cls.away if cls is not None else "skip"
 
-    def timed_groups(self) -> dict[str, dict[str, Any]]:
-        """The timed programs by group key: {"summary", "away", "uids"}."""
-        groups: dict[str, dict[str, Any]] = {}
-        for event in self.calendar.events:
-            if event.recurrence_id is not None:
-                continue
-            program, _ = parse_instance(event)
-            if program is not None and (program.timeless or program.on_demand is not None):
-                continue  # a run, or the on-demand element (see timeless)
-            key = self.group_of(event)
-            item = groups.setdefault(key, {
-                "summary": str(event.summary or "").split(" · ", 1)[0] if program is not None
-                and program.klass else (event.summary or ""),
-                "away": self.away_of(program), "uids": [],
-            })
-            item["uids"].append(event.uid)
-        return groups
+    def own_uids(self, puid: str) -> set[str]:
+        """The calendar entries (timings) of program `puid`."""
+        return set(self.defs.get(puid, {}).get("uids", ()))
 
-    async def async_arm(self, group: str, armed: bool) -> None:
-        """Switch a timed program on (the calendar starts it) or off (it ends now)."""
-        if group not in self.timed_groups():
-            raise HomeAssistantError(f"No timed program '{group}'")
-        if armed == (group not in self.disabled):
-            return
-        if armed:
-            self.disabled.discard(group)
-        else:
-            self.disabled.add(group)
-        await self._async_save()
-        self._changed()
-        await self.async_refresh()
+    def is_on(self, puid: str) -> bool:
+        """The program's switch: a run is going, or one of its timings runs now (not paused)."""
+        if self._run_of(puid) is not None:
+            return True
+        return any(not self._paused(i) for i in self._own_running(puid))
 
-    def marker_of(self, group: str | None) -> str | None:
-        """The on-demand entry (uid) of the timed program `group`, else None."""
-        item = self.timed_groups().get(group) if group else None
-        if item is None:
-            return None
-        try:
-            return self.timeless_uid(item["summary"])
-        except HomeAssistantError:
-            return None
-
-    def marker_group(self, uid: str) -> str | None:
-        """The timed program group an on-demand entry belongs to, else None."""
-        item = self.timeless.get(uid)
-        return self.timed_group(item["summary"]) if item else None
-
-    def mode_of(self, group: str | None, uid: str | None) -> str:
-        """The mode of a program: `manual` (its on-demand run is going), `off`, or `auto`
-        (the calendar starts it)."""
-        if uid is not None and self.is_running(uid):
-            return "manual"
-        if group is None or group in self.disabled:
-            return "off"
-        return "auto"
-
-    def modes_of(self, group: str | None, uid: str | None) -> list[str]:
-        """The modes a program offers: `auto` needs timings, `manual` needs an on-demand."""
-        modes = ["off"]
-        if group is not None:
-            modes.append("auto")
-        if uid is not None:
-            modes.append("manual")
-        return modes
-
-    async def async_set_mode(self, group: str | None, uid: str | None, mode: str) -> None:
-        """Set a program's mode. `manual` starts its on-demand run (the calendar stays on:
-        its entry ends the run when it starts, and no run starts while it runs; a program
-        that is off stays off until the run ends, then it is auto); `auto` ends a run and
-        lets the calendar start it, `off` and `auto` each in one step; `off` ends a run and keeps the calendar from starting it."""
-        if mode not in self.modes_of(group, uid):
-            raise HomeAssistantError(f"The program has no mode '{mode}'")
-        if mode == "manual":
-            assert uid is not None
-            if group is not None:
-                self._check_calendar_free(group)
-                was = group in self.rearm
-                self._hold_for_run(group)
-                try:
-                    await self.async_start(uid)
-                except HomeAssistantError:
-                    if not was:
-                        self.rearm.discard(group)
-                    raise
-            else:
-                await self.async_start(uid)
-            return
-        if group is None:
-            if uid is not None:
-                await self.async_stop(uid)
-            return
-        if group not in self.timed_groups():
-            raise HomeAssistantError(f"No timed program '{group}'")
-        # The mode changes in one step: the group is set to its new mode before the run
-        # ends, so the select never passes through the other one (no `off` on the way
-        # from manual to auto).
-        self.rearm.discard(group)
-        armed = mode == "auto"
-        changed = armed == (group in self.disabled)
-        if armed:
-            self.disabled.discard(group)
-        else:
-            self.disabled.add(group)
-        if uid is not None and any(_run_of_event(e) == uid for e in self.calendar.events):
-            await self.async_stop(uid)
-        elif changed:
-            await self._async_save()
-            self._changed()
-            await self.async_refresh()
-
-    def _calendar_runs(self, group: str) -> bool:
-        """Whether an occurrence of the timed program `group` runs now (and is not paused)."""
+    def _own_running(self, puid: str) -> list[Instance]:
+        own = self.own_uids(puid)
         now = dt_util.now()
-        return any(
-            self.group_of(i) == group and self._key(i) not in self.paused
-            for i in self.instances(now, now + datetime.timedelta(microseconds=1))
-        )
+        return [i for i in self.instances(now, now + datetime.timedelta(microseconds=1)) if i.uid in own]
 
-    def _check_calendar_free(self, group: str) -> None:
-        """A run never starts over its own program: the calendar wins."""
-        if self._calendar_runs(group):
-            item = self.timed_groups().get(group)
-            name = item["summary"] if item else group
-            raise HomeAssistantError(f"'{name}' cannot start: its calendar entry runs now (auto wins)")
+    def _paused(self, instance: Instance) -> bool:
+        return self._key(instance) in self.paused
 
-    def _hold_for_run(self, group: str) -> None:
-        """A run of a program that is off (or held away) keeps the calendar off and puts the
-        program back to auto when it ends; the calendar of an auto program is not touched."""
-        if group in self.disabled:
-            self.rearm.add(group)
+    async def async_turn_on(self, ref: str, duration: datetime.timedelta | None = None,
+                            start: datetime.datetime | None = None) -> None:
+        """Start a program: the paused occurrence of its own timing goes on, one that runs is
+        left as it is, else a run starts (now or at `start`, 3 h or `duration`)."""
+        puid = self.program_uid(ref)
+        own = self._own_running(puid)
+        if own:
+            for uid in {i.uid for i in own if self._paused(i)}:
+                await self.async_resume(uid)
+            return
+        await self.async_start(puid, duration, start)
+
+    async def async_turn_off(self, ref: str) -> None:
+        """Stop a program: its run ends, its running timing is paused until its own end."""
+        puid = self.program_uid(ref)
+        await self.async_stop(puid)
+        for uid in {i.uid for i in self._own_running(puid) if not self._paused(i)}:
+            await self.async_pause(uid)
 
     def next_instance(self, now: datetime.datetime) -> Instance | None:
         """The running occurrence, or else the next one (the calendar entity's state)."""
@@ -608,14 +491,14 @@ class ProgramManager:
         if event is None:
             return
         program, _ = parse_instance(event)
-        if program is None or program.klass is None or program.timeless is not None:
+        if program is None or program.klass is None or program.run is not None:
             return
         key = instance_key(event.summary or "")
         for other in calendar.events:
             if other.uid == uid or instance_key(other.summary or "") != key:
                 continue
             theirs, _ = parse_instance(other)
-            if theirs is None or theirs.klass is None or theirs.timeless is not None:
+            if theirs is None or theirs.klass is None or theirs.run is not None:
                 continue
             synced = replace(theirs, klass=program.klass, target=program.target, fields=program.fields)
             if synced != theirs:
@@ -636,16 +519,13 @@ class ProgramManager:
             "kept": sorted(self.kept),
             "pinned": sorted(self.pinned),
             "on_hold": self.on_hold,
-            "disabled": sorted(self.disabled),
-            "rearm": sorted(self.rearm),
-            "no_resume": dict(sorted(self.no_resume.items())),
             "preheated": dict(sorted(self.preheated.items())),
             "format": FORMAT,
         }
         await self._store.async_save(data)
 
     def _migrate(self, old: int) -> None:
-        """Rewrite the entries and timeless programs in the current format (rules.py
+        """Rewrite the entries in the current format (rules.py
         reads every older one); what an entry loses is logged."""
         for event in self.calendar.events:
             try:
@@ -670,7 +550,7 @@ class ProgramManager:
             except vol.Invalid as err:
                 _LOGGER.warning("program %s can't be read, skipped: %s", puid, err)
                 continue
-            made, rec["uids"], rec["od"] = def_to_events(puid, defn, rec.get("uids", []), rec.get("od"))
+            made, rec["uids"] = def_to_events(defn, rec.get("uids", []))
             new += made
         self.calendar.events = events + new
         self.generated = {e.uid for e in new}
@@ -684,10 +564,10 @@ class ProgramManager:
             await backup.async_save(data)
         found, keep = events_to_defs(list(self.calendar.events))
         self.defs = {
-            puid: {"yaml": dump_program_def(item["def"]), "uids": item["uids"], "od": item["od"]}
+            puid: {"yaml": dump_program_def(item["def"]), "uids": item["uids"]}
             for puid, item in found.items()
         }
-        converted = {u for item in found.values() for u in [*item["uids"], item["od"]] if u}
+        converted = {u for item in found.values() for u in item["uids"]}
         self.generated = converted
         self.calendar.events = [e for e in self.calendar.events if e.uid not in converted]
         for event in keep:
@@ -696,146 +576,84 @@ class ProgramManager:
         _LOGGER.info("%s programs made from the calendar entries", len(self.defs))
         await self._async_save()
 
-    def _rebuild_timeless(self) -> None:
-        """The on-demand programs: the marker entries of the calendar."""
+    def _rebuild_runnable(self) -> None:
+        """What a run of each program is made of: its body, without times."""
         found: dict[str, dict[str, str]] = {}
-        for event in self.calendar.events:
-            program, _ = parse_instance(event)
-            if program is not None and program.on_demand is not None and program.timeless is None:
-                found[event.uid] = {
-                    "summary": event.summary or "", "description": event.description or "",
-                }
-        self.timeless = found
-
-    @staticmethod
-    def _marker(uid: str, summary: str, program: Program) -> Event:
-        """The on-demand element of a program's `when`: an entry in the distant past, which
-        never happens; its description holds the program and `on_demand: <duration>`."""
-        return Event(
-            uid=uid,
-            summary=summary,
-            dtstart=datetime.datetime(2000, 1, 1),
-            dtend=datetime.datetime(2000, 1, 1, 0, 1),
-            description=dump_program(program),
-        )
-
-    async def _async_legacy_timeless(self, data: dict[str, Any], legacy: dict[str, Any]) -> None:
-        """Gungors before 3.18 kept timeless programs in the store: they become marker entries
-        (same uid, so pins and runs stay), run for the old default 24 h."""
-        backup: Store[dict[str, Any]] = Store(self.hass, STORAGE_VERSION, f"{STORAGE_KEY}.timeless")
-        if await backup.async_load() is None:
-            await backup.async_save(data)
-        have = {e.uid for e in self.calendar.events}
-        for uid, item in legacy.items():
-            if uid in have:
-                continue
+        for puid, rec in self.defs.items():
             try:
-                program = parse_program(item["description"])
-            except vol.Invalid as err:
-                _LOGGER.warning("timeless program '%s' can't be read, dropped: %s", item["summary"], err)
+                defn = parse_program_def(rec["yaml"])
+            except vol.Invalid:
                 continue
-            self.calendar.events.append(
-                self._marker(uid, item["summary"], replace(program, on_demand=DEFAULT_RUN))
-            )
-        self._rebuild_timeless()
-        await self._async_save()
+            found[puid] = {
+                "summary": defn.name, "description": dump_program(body_program(defn)),
+            }
+        self.runnable = found
+
+    def _drop_on_demand(self) -> bool:
+        """Gungors before 4.0 kept the on-demand element of a program as an entry in the distant
+        past (its own uid) and named it in the runs: the program's uid names them now.
+        True when anything changed."""
+        changed = False
+        for puid, rec in self.defs.items():
+            od = rec.pop("od", None)
+            if od is None:
+                changed = changed or "od" in rec
+                continue
+            changed = True
+            if od != puid:
+                for event in self.calendar.events:
+                    if _run_of_event(event) == od:
+                        program, _ = parse_instance(event)
+                        if program is not None:
+                            event.description = dump_program(replace(program, run=puid))
+                if od in self.pinned:
+                    self.pinned.discard(od)
+                    self.pinned.add(puid)
+            gone = {e.uid for e in self.calendar.events if e.uid == od and e.uid in self.generated}
+            self.calendar.events = [e for e in self.calendar.events if e.uid not in gone]
+            self.generated -= gone
+        return changed
 
     def _changed(self) -> None:
-        self._rebuild_timeless()
+        self._rebuild_runnable()
         for listener in list(self._listeners):
             listener()
 
-    # --- timeless programs -----------------------------------------------------
+    # --- start and stop by hand -----------------------------------------------
 
-    def timeless_uid(self, ref: str) -> str:
-        """The uid of a timeless program given by uid or name."""
-        if ref in self.timeless:
-            return ref
-        name = name_key(ref)
-        for uid, item in self.timeless.items():
-            if name_key(item["summary"]) == name:
-                return uid
-        raise HomeAssistantError(f"No timeless program '{ref}'")
+    def program_uid(self, ref: str) -> str:
+        """The uid of a program given by uid or name."""
+        puid = self.program_of(ref)
+        if puid is None:
+            raise HomeAssistantError(f"No program '{ref}'")
+        return puid
 
-    def timed_group(self, ref: str) -> str | None:
-        """The group key of a timed program given by its name (or key), else None."""
-        groups = self.timed_groups()
-        if ref in groups:
-            return ref
-        name = name_key(ref)
-        for key, item in groups.items():
-            if name_key(item["summary"]) == name:
-                return key
-        return None
+    def puid_of_entry(self, uid: str) -> str | None:
+        """The program a timing entry belongs to."""
+        return next((p for p, rec in self.defs.items() if uid in rec.get("uids", ())), None)
 
     async def async_press(
         self, refs: list[str], duration: datetime.timedelta | None = None
     ) -> str:
-        """A pushbutton's program press on the programs of a room (timed names and/or timeless
-        ones, see `program` in features/button.py). Inside a timed program's window the press
-        is the timed program's: this occurrence is paused ("stopped"), or resumed ("started").
-        Outside every timed window a timeless program is started or stopped. Timed and
-        timeless exclude each other (one program per room).
+        """A pushbutton's program press (`program` in features/button.py): the switch of the
+        room's program. A program that is on is turned off ("stopped"); else a program whose
+        occurrence is paused goes on again, else the first one starts ("started").
         Raises HomeAssistantError for a name that matches nothing, "nothing" for no effect."""
-        timeless: list[str] = []
-        timed: list[str] = []
-        for ref in refs:
-            found = False
-            try:
-                timeless.append(self.timeless_uid(ref))
-                found = True
-            except HomeAssistantError:
-                pass
-            key = self.timed_group(ref)
-            if key is not None:
-                timed.append(key)
-                found = True
-            if not found:
-                raise HomeAssistantError(f"No program '{ref}'")
-        groups = self.timed_groups()
-        uids = [
-            u for key in timed if key not in self.disabled for u in groups[key]["uids"]
-        ]
-        now = dt_util.now()
-        # Inside a timed program's window the press is the timed program's: pause this
-        # occurrence, or resume it.
-        inside = [
-            i for i in self.instances(now, now + datetime.timedelta(microseconds=1))
-            if i.uid in uids
-        ]
-        if inside:
-            if any(self._key(i) not in self.paused for i in inside):
-                for uid in {i.uid for i in inside if self._key(i) not in self.paused}:
-                    await self.async_pause(uid)
-                return "stopped"
-            for uid in {i.uid for i in inside}:
-                await self.async_resume(uid)
-            return "started"
-        if timeless:
-            uid = timeless[0]
-            if self.is_running(uid):
-                await self.async_stop(uid)
-                return "stopped"
-            group = self.marker_group(uid)
-            if group is not None and duration is None:
-                await self.async_set_mode(group, uid, "manual")
-            else:
-                if group is not None:
-                    self._check_calendar_free(group)
-                    self._hold_for_run(group)
-                await self.async_start(uid, duration)
-            return "started"
-        return "nothing"
+        puids = [self.program_uid(ref) for ref in refs]
+        on = [p for p in puids if self.is_on(p)]
+        if on:
+            for puid in on:
+                await self.async_turn_off(puid)
+            return "stopped"
+        paused = [p for p in puids if self._own_running(p)]
+        await self.async_turn_on((paused or puids)[0], duration)
+        return "started"
 
-    def _parse_timeless(self, summary: str, description: str) -> Program:
-        if not summary.strip():
-            raise HomeAssistantError("A timeless program needs a name")
+    def _parse_run_body(self, summary: str, description: str) -> Program:
         try:
             program = parse_program(description)
         except vol.Invalid as err:
             raise HomeAssistantError(f"'{summary}': {err}") from err
-        if program.start is not None or program.end is not None or program.timeless:
-            raise HomeAssistantError(f"'{summary}': a timeless program has no start or end")
         self._check_targets(summary, program)
         return program
 
@@ -848,25 +666,19 @@ class ProgramManager:
                 name = parse_program_def(rec["yaml"]).name
             except vol.Invalid:
                 continue
-            group = next((k for k, g in self.timed_groups().items() if set(rec["uids"]) & set(g["uids"])), None)
             states = [listing[u]["state"] for u in rec["uids"] if u in listing]
             result.append({
                 "uid": puid, "name": name, "yaml": rec["yaml"],
-                "on_demand": rec.get("od"),
-                "enabled": group is None or group not in self.disabled,
-                "mode": self.mode_of(group, rec.get("od")),
-                "state": next((s for s in ("running", "paused", "preheating", "scheduled", "off") if s in states), states[0] if states else "idle"),
+                "on": self.is_on(puid),
+                "state": next((s for s in ("running", "paused", "preheating", "scheduled") if s in states), states[0] if states else "idle"),
                 "pinned": puid in self.pinned,
             })
         return result
 
     def program_of(self, ref: str) -> str | None:
-        """The uid of the program `ref` names: its uid, its on-demand entry's uid or its name."""
+        """The uid of the program `ref` names: its uid or its name."""
         if ref in self.defs:
             return ref
-        for puid, rec in self.defs.items():
-            if rec.get("od") == ref:
-                return puid
         key = name_key(ref)
         for puid, rec in self.defs.items():
             try:
@@ -891,10 +703,11 @@ class ProgramManager:
             raise HomeAssistantError(f"A program named '{defn.name}' exists already")
         old = self.defs.get(puid, {})
         body = parse_program(yaml_text(defn.body))
-        events, uids, od = def_to_events(puid, defn, list(old.get("uids", [])), old.get("od"))
-        gone = {*old.get("uids", []), old.get("od")} - {None}
-        run = self._run_of(old["od"]) if old.get("od") else None
-        run_text = dump_program(replace(body, timeless=od, on_demand=None)) if od else None
+        self._check_targets(defn.name, body)
+        events, uids = def_to_events(defn, list(old.get("uids", [])))
+        gone = set(old.get("uids", []))
+        run = self._run_of(puid) if old else None
+        run_text = dump_program(replace(body, run=puid))
 
         def edit(calendar: Calendar) -> list[str]:
             kept = []
@@ -902,15 +715,13 @@ class ProgramManager:
                 if e.uid in gone:
                     continue
                 if run is not None and e.uid == run.uid:
-                    if run_text is None:
-                        continue  # the on-demand element went: its run ends
                     e = e.model_copy(update={"summary": defn.name, "description": run_text})
                 kept.append(e)
             calendar.events = kept + events
             return [e.uid for e in events]
 
         def commit() -> None:
-            self.defs[puid] = {"yaml": dump_program_def(defn), "uids": uids, "od": od}
+            self.defs[puid] = {"yaml": dump_program_def(defn), "uids": uids}
             self.generated = (self.generated - gone) | {e.uid for e in events}
 
         await self.async_change(edit, commit)
@@ -929,9 +740,8 @@ class ProgramManager:
         if puid is None:
             raise HomeAssistantError(f"No program '{uid}'")
         rec = self.defs[puid]
-        if rec.get("od"):
-            await self.async_stop(rec["od"])
-        gone = {*rec.get("uids", []), rec.get("od")} - {None}
+        await self.async_stop(puid)
+        gone = set(rec.get("uids", []))
 
         def remove(calendar: Calendar) -> None:
             calendar.events = [e for e in calendar.events if e.uid not in gone]
@@ -943,48 +753,11 @@ class ProgramManager:
 
         await self.async_change(remove, commit)
 
-    async def async_save_timeless(
-        self, summary: str, description: str, uid: str | None = None
-    ) -> str:
-        """The on-demand element of a program (the card's "zamansiz" editor and older callers):
-        the program named `summary` gets its body from `description` and `on_demand` (24 h when
-        none); its timings stay. A new name makes a program with only that element."""
-        program = self._parse_timeless(summary, description)
-        puid = self.program_of(uid) if uid else self.program_of(summary)
-        if uid and puid is None:
-            raise HomeAssistantError(f"No timeless program '{uid}'")
-        if not uid and puid is not None and self.defs[puid].get("od"):
-            raise HomeAssistantError(f"A timeless program named '{summary}' exists already")
-        body = yaml.safe_load(dump_program(replace(program, on_demand=None)))
-        timings: tuple[When, ...] = ()
-        if puid is not None:
-            old = parse_program_def(self.defs[puid]["yaml"])
-            timings = tuple(w for w in old.when if w.on_demand is None)
-        defn = ProgramDef(summary.strip(), body, (*timings, When(on_demand=program.on_demand or DEFAULT_RUN)))
-        puid = await self.async_save_program(dump_program_def(defn), puid)
-        return self.defs[puid]["od"] or puid
-
-    async def async_delete_timeless(self, uid: str) -> None:
-        """Remove the on-demand element of a program; a program with no timings goes."""
-        puid = self.program_of(uid)
-        if puid is None or not self.defs[puid].get("od"):
-            raise HomeAssistantError(f"No timeless program '{uid}'")
-        old = parse_program_def(self.defs[puid]["yaml"])
-        timings = tuple(w for w in old.when if w.on_demand is None)
-        if not timings:
-            await self.async_delete_program(puid)
-            return
-        await self.async_save_program(dump_program_def(ProgramDef(old.name, old.body, timings)), puid)
-
-    def is_running(self, uid: str) -> bool:
-        """Whether a timeless program has a run now (also a paused one)."""
-        return self._run_of(uid) is not None
-
     def _run_of(self, uid: str) -> Instance | None:
-        """The running (maybe paused) run of a timeless program."""
+        """The running (maybe paused) run of a program."""
         now = dt_util.now()
         for instance in self.instances(now, now + datetime.timedelta(microseconds=1)):
-            if instance.program is not None and instance.program.timeless == uid:
+            if instance.program is not None and instance.program.run == uid:
                 return instance
         return None
 
@@ -1004,27 +777,23 @@ class ProgramManager:
         uid: str,
         duration: datetime.timedelta | None = None,
         start: datetime.datetime | None = None,
-        no_resume: list[str] | None = None,
     ) -> None:
-        """Run a timeless program from now or `start`; a running one is left as it is.
-
-        A run waiting to start is replaced. `no_resume`: entries the run pauses that
-        stay paused when it ends.
-        """
-        if uid not in self.timeless:
-            raise HomeAssistantError(f"No timeless program '{uid}'")
+        """Run a program from now or `start`; a running one is left as it is. A run waiting
+        to start is replaced."""
+        if uid not in self.runnable:
+            raise HomeAssistantError(f"No program '{uid}'")
         if self._run_of(uid) is not None:
             return
-        item = self.timeless[uid]
-        program = self._parse_timeless(item["summary"], item["description"])
-        start, end = self._run_window(start, duration or program.on_demand)
+        item = self.runnable[uid]
+        program = self._parse_run_body(item["summary"], item["description"])
+        start, end = self._run_window(start, duration)
         if program.klass:
             now = dt_util.now()
             devices = self.resolve(program)
             for other in self.instances(now, now + datetime.timedelta(microseconds=1)):
                 if (
                     other.program is not None and other.program.klass
-                    and other.program.timeless is None and self._key(other) not in self.paused
+                    and other.program.run is None and self._key(other) not in self.paused
                     and start <= now and devices & self.resolve(other.program)
                 ):
                     raise HomeAssistantError(
@@ -1035,47 +804,19 @@ class ProgramManager:
             summary=item["summary"],
             dtstart=start.replace(tzinfo=None),
             dtend=end.replace(tzinfo=None),
-            description=dump_program(replace(program, timeless=uid, on_demand=None)),
+            description=dump_program(replace(program, run=uid)),
         )
 
         def add(calendar: Calendar) -> Event:
-            # One entry per timeless program: any leftover of an earlier run goes.
+            # One entry per program: any leftover of an earlier run goes.
             calendar.events = [e for e in calendar.events if _run_of_event(e) != uid]
             calendar.events.append(event)
             return event
 
-        if no_resume:
-            self.no_resume[event.uid] = sorted(set(no_resume))
         await self.async_change(add)
 
-    def conflicts(
-        self,
-        uid: str,
-        start: datetime.datetime | None = None,
-        duration: datetime.timedelta | None = None,
-    ) -> list[dict[str, Any]]:
-        """The entry occurrences a run of timeless program `uid` would pause."""
-        if uid not in self.timeless:
-            raise HomeAssistantError(f"No timeless program '{uid}'")
-        item = self.timeless[uid]
-        program = self._parse_timeless(item["summary"], item["description"])
-        start, end = self._run_window(start, duration or program.on_demand)
-        run = Instance("", None, item["summary"], start, end, replace(program, timeless=uid))
-        return [
-            {
-                "uid": other.uid,
-                "summary": other.summary,
-                "start": other.start.isoformat(),
-                "end": other.end.isoformat(),
-                "paused": self._key(other) in self.paused,
-            }
-            for other in sorted(self.instances(start, end), key=lambda i: (i.start, i.uid))
-            if other.program is not None and other.program.timeless is None
-            and self._instances_conflict(run, other)
-        ]
-
     async def async_stop(self, uid: str) -> None:
-        """End the run of a timeless program now: its entry leaves the calendar."""
+        """End the run of a program now: its entry leaves the calendar."""
         if not any(_run_of_event(e) == uid for e in self.calendar.events):
             return
 
@@ -1086,23 +827,22 @@ class ProgramManager:
 
     def _override_runs(self, running: list[Instance]) -> set[str]:
         """One program per room, the timed one first: a running timed class program that
-        shares a device with a timeless run ends the run the moment they meet (its entry
+        shares a device with a run ends the run the moment they meet (its entry
         leaves the calendar), whichever started first. The uids of the ended runs."""
         timed = [
             i for i in running
-            if i.program is not None and i.program.klass and i.program.timeless is None
+            if i.program is not None and i.program.klass and i.program.run is None
             and self._key(i) not in self.paused
         ]
         own = {
-            self.group_of(i) for i in running
-            if i.program is not None and i.program.timeless is None and self._key(i) not in self.paused
+            self.puid_of_entry(i.uid) for i in running
+            if i.program is not None and i.program.run is None and self._key(i) not in self.paused
         }
         ended: set[str] = set()
         for run in running:
-            if run.program is None or run.program.timeless is None:
+            if run.program is None or run.program.run is None:
                 continue
-            group = self.marker_group(run.program.timeless)
-            if group is not None and group in own:
+            if run.program.run in own:
                 ended.add(run.uid)
                 _LOGGER.info("Run '%s' ended by its own program (auto wins)", run.summary)
                 continue
@@ -1130,7 +870,7 @@ class ProgramManager:
     # --- pins and the list -------------------------------------------------------
 
     async def async_pin(self, uid: str, pinned: bool = True) -> None:
-        if uid not in self.timeless and not any(e.uid == uid for e in self.calendar.events):
+        if uid not in self.defs and not any(e.uid == uid for e in self.calendar.events):
             raise HomeAssistantError(f"No program '{uid}'")
         if pinned:
             self.pinned.add(uid)
@@ -1140,13 +880,13 @@ class ProgramManager:
         self._changed()
 
     def programs(self) -> list[dict[str, Any]]:
-        """Every entry and timeless program with its state (the program card's list).
+        """Every entry and program with its state (the program card's list).
 
         state: running, paused, scheduled (its next occurrence follows), preheating
         (a thermostat heats for its next occurrence already), done (no more
-        occurrences within a year), idle (a timeless program not running) or
-        invalid (an unreadable entry). Runs of timeless programs are not listed
-        on their own; their program carries them. `preheat`: the earliest planned or
+        occurrences within a year), idle (a program without timings, not running) or
+        invalid (an unreadable entry). Runs are not listed on their own; their program
+        carries them (`run`: its entry's uid). `preheat`: the earliest planned or
         started preheat for the next occurrence (`start`, `active`), else None.
         """
         now = dt_util.now()
@@ -1173,8 +913,8 @@ class ProgramManager:
                 continue
             found[event.uid] = instance
         for instance in found.values():
-            if instance.program is not None and instance.program.timeless:
-                runs[instance.program.timeless] = instance  # running, or waiting to start
+            if instance.program is not None and instance.program.run:
+                runs[instance.program.run] = instance  # running, or waiting to start
 
         preheating = self.preheating()
 
@@ -1200,7 +940,7 @@ class ProgramManager:
         result: list[dict[str, Any]] = []
         for uid, event in masters.items():
             program, error = parse_instance(event)
-            if program is not None and (program.timeless or program.on_demand is not None):
+            if program is not None and program.run:
                 continue
             instance = found.get(uid)
             if instance is None and event.rrule is None:
@@ -1214,37 +954,34 @@ class ProgramManager:
                 "description": event.description or "",
                 "rrule": event.rrule.as_rrule_str() if event.rrule else None,
                 "recurrence_id": instance.recurrence_id if instance is not None else None,
-                "timeless": False,
                 "all_day": not isinstance(event.dtstart, datetime.datetime),
                 "pinned": uid in self.pinned,
-                "enabled": self.group_of(event) not in self.disabled,
-                "state": (
-                    "invalid" if program is None
-                    else "off" if self.group_of(event) in self.disabled else state(instance)
-                ),
+                "state": "invalid" if program is None else state(instance),
                 "paused_by": paused_by(instance),
                 "preheat": self._preheat_of(self._key(instance)) if instance is not None else None,
                 "error": error,
                 **when,
             })
-        for uid, item in self.timeless.items():
-            run = runs.get(uid)
+        for puid, rec in self.defs.items():
+            if rec.get("uids") or puid not in self.runnable:
+                continue  # its timings are listed above
+            item = self.runnable[puid]
+            run = runs.get(puid)
             result.append({
-                "uid": uid,
+                "uid": puid,
                 "summary": item["summary"],
                 "description": item["description"],
                 "rrule": None,
                 "recurrence_id": None,
-                "timeless": True,
                 "all_day": False,
-                "pinned": uid in self.pinned,
+                "pinned": puid in self.pinned,
                 "state": state(run) if run is not None else "idle",
                 "paused_by": paused_by(run),
                 "run": run.uid if run is not None else None,
                 "error": None,
                 **times(run),
             })
-        # paused_by names a run (its uid); show the timeless program's uid instead.
+        # paused_by names a run (its uid); show the program's uid instead.
         run_owner = {r.uid: uid for uid, r in runs.items()}
         for item in result:
             if item["paused_by"] is not None:
@@ -1324,25 +1061,15 @@ class ProgramManager:
         }
 
     async def async_set_hold(self, hold: bool) -> None:
-        """Away mode without the house sync (the calendar itself never stops): going away
-        switches off every program whose class says `away: skip` (the default; timed ones
-        end at once, timeless runs stop); `away: run` programs are left alone. Coming home
-        switches every timed program on again, also one that was off before, so an
-        occurrence whose start was missed starts now; timeless programs stay off until
-        started. A program switched on while away stays on."""
-        if hold:
-            for key, item in self.timed_groups().items():
-                if item["away"] == "skip":
-                    self.disabled.add(key)
-                    self.rearm.discard(key)
-            for uid, item in self.timeless.items():
-                program = self._parse_timeless(item["summary"], item["description"])
-                if self.away_of(program) == "skip":
-                    await self.async_stop(uid)
-        else:
-            # a program on manual (started while away) stays as it is
-            self.disabled &= self.rearm
+        """Away mode without the house sync: while it is on the calendar starts no program
+        whose class says `away: skip` (the default; running ones end at once, runs stop);
+        `away: run` programs are left alone. Coming home, an occurrence whose start was
+        missed starts now. A run started while away goes on."""
         self.on_hold = hold
+        if hold:
+            for puid, item in self.runnable.items():
+                if self.away_of(self._parse_run_body(item["summary"], item["description"])) == "skip":
+                    await self.async_stop(puid)
         await self._async_save()
         self._changed()
         await self.async_refresh()
@@ -1465,13 +1192,13 @@ class ProgramManager:
             if program is None:
                 raise HomeAssistantError(f"'{event.summary or ''}': {error}")
             self._check_targets(event.summary or "", program)
-        if any(p.timeless for e in changed_any if (p := parse_instance(e)[0]) is not None):
+        if any(p.run for e in changed_any if (p := parse_instance(e)[0]) is not None):
             return  # a run: conflicts pause the other entry instead (async_refresh)
         instances = self.instances(now, now + CHECK_HORIZON, calendar)
         mine = [i for i in instances if i.uid == uid]
         others = [
             i for i in instances
-            if i.uid != uid and i.program is not None and i.program.timeless is None
+            if i.uid != uid and i.program is not None and i.program.run is None
         ]
         for instance in mine:
             assert instance.program is not None
@@ -1584,20 +1311,11 @@ class ProgramManager:
             return
         self._cancel_timer()
         now = dt_util.now()
-        back = {
-            g for g in self.rearm
-            if (u := self.marker_of(g)) is None or not self.is_running(u)
-        }
-        if back:  # a manual run ended: the program is auto again
-            self.rearm -= back
-            self.disabled -= back
-            await self._async_save()
-            self._changed()
         running = self.instances(now, now + datetime.timedelta(microseconds=1))
         coming = [
             i for i in self.instances(now, now + PREHEAT_HORIZON)
             if i.start > now and i.program is not None and i.program.preheat
-            and i.program.timeless is None
+            and i.program.run is None
         ]
         dropped = self._drop_ended_runs(now)
         overridden = self._override_runs(running)
@@ -1683,12 +1401,12 @@ class ProgramManager:
         self._schedule(now)
 
     def _update_run_pauses(self, running: list[Instance], coming: list[Instance] = ()) -> bool:
-        """Pause what the active timeless runs conflict with, resume what they no longer do.
+        """Pause what the active runs conflict with, resume what they no longer do.
 
         Also ends the pauses of occurrences that ended. True when anything changed.
         """
         keys = {self._key(i) for i in running}
-        before = (set(self.paused), dict(self.paused_by), set(self.kept), dict(self.no_resume))
+        before = (set(self.paused), dict(self.paused_by), set(self.kept))
         # A pause ends with its occurrence (one paused while preheating lasts until its end).
         self.paused &= keys | {self._key(i) for i in coming}
         self.kept &= keys
@@ -1697,15 +1415,13 @@ class ProgramManager:
 
         def pausing(key: str) -> bool:
             run = by_key.get(key)
-            return run is not None and run.program.timeless is not None and key not in self.paused
+            return run is not None and run.program.run is not None and key not in self.paused
 
         # A run paused in a pass releases what it paused in the next one.
         for _ in range(5):
             if not self._run_pause_pass(by_key, pausing):
                 break
-        runs = {e.uid for e in self.calendar.events}
-        self.no_resume = {k: v for k, v in self.no_resume.items() if k in runs}
-        return before != (self.paused, self.paused_by, self.kept, self.no_resume)
+        return before != (self.paused, self.paused_by, self.kept)
 
     def _run_pause_pass(
         self, by_key: dict[str, Instance], pausing: Callable[[str], bool]
@@ -1720,11 +1436,6 @@ class ProgramManager:
                 if not pausing(by):
                     del self.paused_by[key]
                     changed = changed_any = True
-                    run_uid = by.split("|", 1)[0]
-                    if by not in by_key and key.split("|", 1)[0] in self.no_resume.get(run_uid, ()):
-                        # The run ended and the user chose not to get this one back:
-                        # it stays paused, as if paused by them, until its own end.
-                        continue
                     self.paused.discard(key)
         # Pause: the newest run wins over every other occurrence it conflicts with.
         runs = sorted(
@@ -1738,7 +1449,7 @@ class ProgramManager:
                 key = self._key(other)
                 if key == run_key or key in self.paused or key in self.kept:
                     continue
-                if other.program.timeless is not None and other.start > run.start:
+                if other.program.run is not None and other.start > run.start:
                     continue  # a newer run wins
                 if self._instances_conflict(run, other):
                     self.paused.add(key)

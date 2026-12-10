@@ -8,6 +8,7 @@ from freezegun.api import FrozenDateTimeFactory
 import pytest
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import area_registry as ar, entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import color as color_util, dt as dt_util
@@ -16,7 +17,7 @@ from custom_components.gungors.features import button as button_mod, link_light
 from custom_components.gungors.program import async_get_manager
 
 from .conftest import setup_platform
-from .test_program import LAMP, LIGHT, THERMOSTAT, TRV, add_entry, lamp, setup_all, trv
+from .test_program import LAMP, LIGHT, THERMOSTAT, TRV, add_entry, lamp, save_body, setup_all, trv
 
 EVT = "event.salon_pushbutton_action"
 WRAPPER = "event.salon_pushbutton"
@@ -154,12 +155,7 @@ def test_location_rule_errors(buttons, keys, door) -> None:
 
 async def test_keys_and_door(hass: HomeAssistant, calls) -> None:
     await setup_all(hass)
-    await hass.services.async_call(
-        "gungors", "save_timeless_program",
-        {"entity_id": "calendar.program", "summary": "Bebek uyku",
-         "description": json.dumps({"target": THERMOSTAT, "climate": {"temperature": {"max": 20}}})},
-        blocking=True,
-    )
+    await save_body(hass, "Bebek uyku", json.dumps({"target": THERMOSTAT, "climate": {"temperature": {"max": 20}}}))
     original(hass, None, state="2026-01-01T00:00:00.000+00:00")
     features = [{"buttons": ["light", "climate", {"program": "Bebek uyku"}]}, {"link": EVT}]
     bad = [{"buttons": ["climate"]}, {"link": EVT}]  # two keys: no middle for climate
@@ -175,7 +171,7 @@ async def test_keys_and_door(hass: HomeAssistant, calls) -> None:
     await press(hass, "3_single")  # near the door on the right: light (lit at none: off)
     assert lamp_calls(calls, "turn_off")
     await press(hass, "2_double")  # middle double: program
-    assert async_get_manager(hass).is_running(async_get_manager(hass).timeless_uid("Bebek uyku"))
+    assert async_get_manager(hass).is_on(async_get_manager(hass).program_uid("Bebek uyku"))
     calls.clear()
     await press(hass, "1_single")  # far: nothing configured
     assert not calls.of("light", "turn_on", LAMP) and not calls.of("light", "turn_off", LAMP)
@@ -403,68 +399,54 @@ async def test_climate_toggle_blinks(hass: HomeAssistant, calls) -> None:
 
 async def test_climate_program(hass: HomeAssistant, calls) -> None:
     await setup_all(hass)
-    await hass.services.async_call(
-        "gungors", "save_timeless_program",
-        {"entity_id": "calendar.program", "summary": "Bebek uyku",
-         "description": json.dumps({"target": THERMOSTAT, "climate": {"temperature": {"max": 20}}})},
-        blocking=True,
-    )
+    await save_body(hass, "Bebek uyku", json.dumps({"target": THERMOSTAT, "climate": {"temperature": {"max": 20}}}))
     await setup_button(hass, {"buttons": {2: {"climate": {"program": "bebek uyku"}}}})
     manager = async_get_manager(hass)
-    uid = manager.timeless_uid("Bebek uyku")
+    uid = manager.program_uid("Bebek uyku")
     calls.clear()
     await press(hass, "2_double")
-    assert manager.is_running(uid)
+    assert manager.is_on(uid)
     greens = [d for d in lamp_calls(calls, "turn_on") if tuple(d.get("rgb_color") or ()) == (0, 255, 0)]
     assert len(greens) == 2
     await press(hass, "2_double")
     await hass.async_block_till_done()
-    assert not manager.is_running(uid)
+    assert not manager.is_on(uid)
 
 
-async def test_program_press_timed_and_timeless(
+async def test_program_press_toggles_the_switch(
     hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
 ) -> None:
-    """A room with a timed and a timeless program: outside the timed window the press starts /
-    stops the timeless one; inside it the press pauses / resumes the timed one."""
+    """The press is the program's switch: outside its window it starts a run / stops it,
+    inside it pauses / resumes the timing."""
     from .test_program import tick  # noqa: PLC0415
 
     await setup_all(hass)
+    now = dt_util.now()
+    hhmm = lambda delta: (now + delta).strftime("%H:%M")  # noqa: E731
     await hass.services.async_call(
-        "gungors", "save_timeless_program",
-        {"entity_id": "calendar.program", "summary": "Bebek uyku",
-         "description": json.dumps({"target": THERMOSTAT, "climate": {"temperature": {"max": 20}}})},
-        blocking=True,
-    )
-    await add_entry(hass, "Gece", {"target": THERMOSTAT, "climate": {"temperature": {"min": 22}}},
-                    timedelta(hours=1), timedelta(hours=5))
-    await setup_button(hass, {"buttons": {2: {"climate": {"program": ["Gece", "bebek uyku"]}}}})
+        "gungors", "save_program",
+        {"entity_id": "calendar.program", "yaml": json.dumps({
+            "name": "Gece", "target": THERMOSTAT, "climate": {"temperature": {"min": 22}},
+            "when": [{"start": hhmm(timedelta(hours=1)), "end": hhmm(timedelta(hours=5))}]})},
+        blocking=True)
+    await setup_button(hass, {"buttons": {2: {"climate": {"program": ["gece"]}}}})
     manager = async_get_manager(hass)
-    uid = manager.timeless_uid("Bebek uyku")
-    timed = next(iter(manager.timed_groups()))
-    await press(hass, "2_double")  # the timed program is not running: the timeless one starts
-    assert manager.is_running(uid)
+    uid = manager.program_uid("Gece")
+    await press(hass, "2_double")  # outside the window: a run starts
+    assert manager.is_on(uid)
     await press(hass, "2_double")
     await hass.async_block_till_done()
-    assert not manager.is_running(uid)
+    assert not manager.is_on(uid)
     await tick(hass, freezer, timedelta(hours=1, minutes=1))
-    assert manager.paused_now() == []
-    await press(hass, "2_double")  # the timed program runs: this occurrence is paused
+    assert manager.is_on(uid) and manager.paused_now() == []
+    await press(hass, "2_double")  # the timing runs: this occurrence is paused
     await hass.async_block_till_done()
-    assert manager.paused_now() != [] and not manager.is_running(uid)
-    assert timed not in manager.disabled  # the program itself stays on
-    await press(hass, "2_double")  # still inside the window: the timed program resumes
+    assert manager.paused_now() != [] and not manager.is_on(uid)
+    await press(hass, "2_double")  # still inside the window: it resumes
     await hass.async_block_till_done()
-    assert manager.paused_now() == [] and not manager.is_running(uid)
-    await tick(hass, freezer, timedelta(hours=5))  # outside the window again
-    await press(hass, "2_double")
-    assert manager.is_running(uid)
-    await press(hass, "2_double")
-    await hass.async_block_till_done()
-    assert not manager.is_running(uid)
-    await tick(hass, freezer, timedelta(hours=20))
-    # a timed program alone: paused -> resumed
-    assert await manager.async_press(["Gece"]) == "nothing"  # outside its window, no timeless
+    assert manager.paused_now() == [] and manager.is_on(uid)
+    with pytest.raises(HomeAssistantError, match="No program"):
+        await manager.async_press(["nothing"])
 
 
 # --- cover -----------------------------------------------------------------------
@@ -603,20 +585,15 @@ async def test_light_hold_back_with_a_white_only_light(hass: HomeAssistant, call
 async def test_program_name_ignores_accents(hass: HomeAssistant, calls) -> None:
     """`Kaan gündüz uyku` on the button starts the stored `kaan gunduz uyku`."""
     await setup_all(hass)
-    await hass.services.async_call(
-        "gungors", "save_timeless_program",
-        {"entity_id": "calendar.program", "summary": "kaan gunduz uyku",
-         "description": json.dumps({"target": THERMOSTAT, "climate": {"temperature": {"max": 20}}})},
-        blocking=True,
-    )
+    await save_body(hass, "kaan gunduz uyku", json.dumps({"target": THERMOSTAT, "climate": {"temperature": {"max": 20}}}))
     await setup_button(hass, {"buttons": [
         {"program": {"program": "Kaan Gündüz Uyku", "button": 1}},
         {"program": {"program": "Yok böyle", "button": 2}},
     ]})
     manager = async_get_manager(hass)
-    uid = manager.timeless_uid("KAAN GÜNDÜZ UYKU")
+    uid = manager.program_uid("KAAN GÜNDÜZ UYKU")
     await press(hass, "1_double")
-    assert manager.is_running(uid)
+    assert manager.is_on(uid)
     # A name that matches nothing: the lights warn (two red blinks), nothing starts.
     lamp(hass, True, 255, rgb=(255, 255, 255))
     await hass.async_block_till_done()
