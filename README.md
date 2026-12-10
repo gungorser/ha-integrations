@@ -484,8 +484,9 @@ cover:
 - Websocket `gungors/programs`: every entry (a series once) and every program without timings
   with `state` (`running`, `paused`, `scheduled`, `preheating`, `done`, `idle`, `invalid`), the
   current or next `start`/`end`, `all_day`, `pinned`, `preheat`, `paused_by` (the program whose run
-  paused it) and, for a program without timings, `run` (its running entry's uid, for
-  pause/resume). A run waiting to start is `scheduled` with its `start`/`end`.
+  paused it), `timings` (false for a program without timings: its row is `idle` or its run) and
+  `run` (the uid of the program's run entry, else null; for pause/resume). A run waiting to start
+  is `scheduled` with its `start`/`end`.
 
 `rules.py` (format, conflicts), `program.py` (the manager) and `features/program.py`
 (enforcement) are the full reference.

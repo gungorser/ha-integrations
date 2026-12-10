@@ -604,6 +604,8 @@ async def test_run_lasts_three_hours_and_its_own_timing_takes_over(
     assert not manager.is_on(uid)
     # the timing starts in 1 h while the 3 h run goes: the run ends, the switch stays on
     await turn(hass, switch, True)
+    row = next(p for p in manager.programs() if p["summary"].startswith("Kaan uyku"))
+    assert row["timings"] is True and row["run"] is not None  # the card shows it runs by hand
     await tick(hass, freezer, timedelta(hours=1, minutes=1))
     assert hass.states.get(switch).state == "on"
     assert manager._run_of(uid) is None
