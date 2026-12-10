@@ -886,7 +886,7 @@ class ProgramManager:
         (a thermostat heats for its next occurrence already), done (no more
         occurrences within a year), idle (a program without timings, not running) or
         invalid (an unreadable entry). Runs are not listed on their own; their program
-        carries them (`run`: its entry's uid). `preheat`: the earliest planned or
+        carries them (`run`: its entry's uid; `timings`: whether the program has any). `preheat`: the earliest planned or
         started preheat for the next occurrence (`start`, `active`), else None.
         """
         now = dt_util.now()
@@ -937,6 +937,12 @@ class ProgramManager:
             by = self.paused_by.get(self._key(instance)) if instance is not None else None
             return by.split("|", 1)[0] if by else None
 
+        def run_of(uid: str) -> str | None:
+            """The run entry (by hand) of the program a timing entry belongs to."""
+            puid = self.puid_of_entry(uid)
+            run = runs.get(puid) if puid else None
+            return run.uid if run is not None else None
+
         result: list[dict[str, Any]] = []
         for uid, event in masters.items():
             program, error = parse_instance(event)
@@ -956,6 +962,8 @@ class ProgramManager:
                 "recurrence_id": instance.recurrence_id if instance is not None else None,
                 "all_day": not isinstance(event.dtstart, datetime.datetime),
                 "pinned": uid in self.pinned,
+                "timings": True,
+                "run": run_of(uid),
                 "state": "invalid" if program is None else state(instance),
                 "paused_by": paused_by(instance),
                 "preheat": self._preheat_of(self._key(instance)) if instance is not None else None,
@@ -975,6 +983,7 @@ class ProgramManager:
                 "recurrence_id": None,
                 "all_day": False,
                 "pinned": puid in self.pinned,
+                "timings": False,
                 "state": state(run) if run is not None else "idle",
                 "paused_by": paused_by(run),
                 "run": run.uid if run is not None else None,
