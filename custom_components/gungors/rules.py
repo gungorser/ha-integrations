@@ -35,6 +35,8 @@ integration the attributes keep short keys (`brightness`, `color`, ...).
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 from dataclasses import dataclass, field
 from datetime import timedelta
 import re
@@ -365,8 +367,12 @@ def _legacy_state(domain: str, constraint: Constraint) -> tuple[str, ...] | None
     return ("heat",) if constraint.eq == "heat" else ("off",)
 
 
+@lru_cache(maxsize=512)
 def parse_program(description: str | None) -> Program:
-    """Parse an entry description; raise vol.Invalid with a readable message."""
+    """Parse an entry description; raise vol.Invalid with a readable message.
+
+    Cached by text (a pure function; Programs are never changed in place): the calendar is
+    read again for every switch and every refresh, and YAML parsing is the slow part."""
     if not description or not description.strip():
         raise vol.Invalid("the description must hold the program (target and rules)")
     try:
