@@ -117,7 +117,7 @@ class ProgramSwitch(SwitchEntity):
         manager = async_get_manager(self.hass)
         rec = manager.defs.get(self._uid, {})
         uids = list(rec.get("uids", ()))
-        states = [p["state"] for p in manager.programs() if p["uid"] in (*uids, self._uid)]
+        states = [p["state"] for p in manager.programs_cached() if p["uid"] in (*uids, self._uid)]
         order = ("running", "paused", "preheating", "scheduled")
         state = next((s for s in order if s in states), states[0] if states else None)
         item = manager.runnable.get(self._uid)

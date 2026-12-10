@@ -46,6 +46,7 @@ are active for it now (features/program.py enforces them).
 """
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 import datetime
@@ -287,6 +288,10 @@ class ProgramManager:
         # Away mode (the Home/Away switch): while on, the calendar starts no `away: skip`
         # program (a run started by hand goes on or starts).
         self.on_hold = False
+        self._rev = 0
+        self._defer_refresh = False
+        self._refresh_lock = asyncio.Lock()
+        self._cache: dict[str, tuple[Any, Any]] = {}
         # Programs as YAML (programs_yaml.py): uid -> {"yaml", "uids" (their timing entries)}.
         # The calendar's entries for them are made from this (`generated`); the store's own
         # entries (runs, entries without a YAML form) stay.
@@ -412,10 +417,31 @@ class ProgramManager:
             return True
         return any(not self._paused(i) for i in self._own_running(puid))
 
+    def _memo(self, name: str, build: Callable[[], Any]) -> Any:
+        """`build()` once per change of the entries, the pauses or the second: the program
+        switches read the same state again for every switch of every change."""
+        key = (self._rev, int(dt_util.now().timestamp()), self.on_hold,
+               frozenset(self.paused), frozenset(self.preheating()))
+        hit = self._cache.get(name)
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        value = build()
+        self._cache[name] = (key, value)
+        return value
+
+    def running_now(self) -> list[Instance]:
+        """The occurrences running now (cached, see `_memo`)."""
+        def build() -> list[Instance]:
+            now = dt_util.now()
+            return self.instances(now, now + datetime.timedelta(microseconds=1))
+        return self._memo("running", build)
+
+    def programs_cached(self) -> list[dict[str, Any]]:
+        return self._memo("programs", self.programs)
+
     def _own_running(self, puid: str) -> list[Instance]:
         own = self.own_uids(puid)
-        now = dt_util.now()
-        return [i for i in self.instances(now, now + datetime.timedelta(microseconds=1)) if i.uid in own]
+        return [i for i in self.running_now() if i.uid in own]
 
     def _paused(self, instance: Instance) -> bool:
         return self._key(instance) in self.paused
@@ -426,18 +452,26 @@ class ProgramManager:
         left as it is, else a run starts (now or at `start`, 3 h or `duration`)."""
         puid = self.program_uid(ref)
         own = self._own_running(puid)
-        if own:
-            for uid in {i.uid for i in own if self._paused(i)}:
-                await self.async_resume(uid)
-            return
-        await self.async_start(puid, duration, start)
+        self._defer_refresh = True
+        try:
+            if own:
+                for uid in {i.uid for i in own if self._paused(i)}:
+                    await self.async_resume(uid)
+                return
+            await self.async_start(puid, duration, start)
+        finally:
+            self._defer_refresh = False
 
     async def async_turn_off(self, ref: str) -> None:
         """Stop a program: its run ends, its running timing is paused until its own end."""
         puid = self.program_uid(ref)
-        await self.async_stop(puid)
-        for uid in {i.uid for i in self._own_running(puid) if not self._paused(i)}:
-            await self.async_pause(uid)
+        self._defer_refresh = True
+        try:
+            await self.async_stop(puid)
+            for uid in {i.uid for i in self._own_running(puid) if not self._paused(i)}:
+                await self.async_pause(uid)
+        finally:
+            self._defer_refresh = False
 
     def next_instance(self, now: datetime.datetime) -> Instance | None:
         """The running occurrence, or else the next one (the calendar entity's state)."""
@@ -480,7 +514,7 @@ class ProgramManager:
         self.pinned &= {e.uid for e in candidate.events}
         await self._async_save()
         self._changed()
-        await self.async_refresh()
+        await self._refresh_soon()
 
     @staticmethod
     def _sync_instance(calendar: Calendar, uid: str) -> None:
@@ -615,6 +649,7 @@ class ProgramManager:
         return changed
 
     def _changed(self) -> None:
+        self._rev += 1
         self._rebuild_runnable()
         for listener in list(self._listeners):
             listener()
@@ -755,8 +790,7 @@ class ProgramManager:
 
     def _run_of(self, uid: str) -> Instance | None:
         """The running (maybe paused) run of a program."""
-        now = dt_util.now()
-        for instance in self.instances(now, now + datetime.timedelta(microseconds=1)):
+        for instance in self.running_now():
             if instance.program is not None and instance.program.run == uid:
                 return instance
         return None
@@ -1081,7 +1115,7 @@ class ProgramManager:
                     await self.async_stop(puid)
         await self._async_save()
         self._changed()
-        await self.async_refresh()
+        await self._refresh_soon()
 
     async def async_set_away(self, away: bool) -> None:
         """Home/Away: the programs are switched (async_set_hold), then the house is synced
@@ -1101,7 +1135,7 @@ class ProgramManager:
             self.kept.discard(key)
         await self._async_save()
         self._changed()
-        await self.async_refresh()
+        await self._refresh_soon()
 
     async def async_sync(self, uid: str) -> None:
         """Bring every device of the running class program `uid` to its `on_sync` defaults
@@ -1187,7 +1221,7 @@ class ProgramManager:
                 self.kept.add(key)
         await self._async_save()
         self._changed()
-        await self.async_refresh()
+        await self._refresh_soon()
 
     def check(self, calendar: Calendar, uid: str) -> None:
         """Raise HomeAssistantError if the entry `uid` is invalid or conflicts."""
@@ -1316,6 +1350,18 @@ class ProgramManager:
 
     async def async_refresh(self, force: bool = False) -> None:
         """Hand every entity its active programs; plan the next refresh."""
+        async with self._refresh_lock:
+            await self._async_refresh(force)
+
+    async def _refresh_soon(self) -> None:
+        """After a change by hand: the switch already shows it, the devices follow in the
+        background instead of holding the caller (a blind that does not answer waits a retry)."""
+        if self._defer_refresh:
+            self.hass.async_create_task(self.async_refresh())
+        else:
+            await self.async_refresh()
+
+    async def _async_refresh(self, force: bool = False) -> None:
         if not self.configured:
             return
         self._cancel_timer()
@@ -1388,6 +1434,13 @@ class ProgramManager:
                 for i, rules in pairs
             ]
 
+        async def apply(entity_id: str, entity: Any, assigned: list, coming_here: list) -> None:
+            try:
+                await entity.gw_program_set(listed(assigned), listed(coming_here))
+            except Exception:  # noqa: BLE001  (one entity must not stop the others)
+                _LOGGER.exception("%s: applying programs failed", entity_id)
+
+        jobs = []
         for entity_id, entity in list(self.entities.items()):
             assigned = per_entity.get(entity_id, [])
             coming_here = upcoming.get(entity_id, [])
@@ -1402,10 +1455,9 @@ class ProgramManager:
             if not force and self._assigned.get(entity_id) == key:
                 continue
             self._assigned[entity_id] = key
-            try:
-                await entity.gw_program_set(listed(assigned), listed(coming_here))
-            except Exception:  # noqa: BLE001  (one entity must not stop the others)
-                _LOGGER.exception("%s: applying programs failed", entity_id)
+            jobs.append(apply(entity_id, entity, assigned, coming_here))
+        if jobs:  # the devices in parallel: a slow one does not hold the others
+            await asyncio.gather(*jobs)
 
         self._schedule(now)
 
