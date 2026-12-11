@@ -983,6 +983,8 @@ class ProgramManager:
             if program is not None and program.run:
                 continue
             instance = found.get(uid)
+            puid_of = self.puid_of_entry(uid)
+            own_run = runs.get(puid_of) if puid_of else None
             if instance is None and event.rrule is None:
                 instance_done = instance_of(event, self.hass)
                 when = times(instance_done)
@@ -998,6 +1000,11 @@ class ProgramManager:
                 "pinned": uid in self.pinned,
                 "timings": True,
                 "run": run_of(uid),
+                "program_uid": puid_of,
+                # the run by hand of this program: it is what the program does now
+                "run_state": state(own_run) if own_run is not None else None,
+                "run_start": own_run.start.isoformat() if own_run is not None else None,
+                "run_end": own_run.end.isoformat() if own_run is not None else None,
                 "state": "invalid" if program is None else state(instance),
                 "paused_by": paused_by(instance),
                 "preheat": self._preheat_of(self._key(instance)) if instance is not None else None,
@@ -1018,6 +1025,10 @@ class ProgramManager:
                 "all_day": False,
                 "pinned": puid in self.pinned,
                 "timings": False,
+                "program_uid": puid,
+                "run_state": state(run) if run is not None else None,
+                "run_start": run.start.isoformat() if run is not None else None,
+                "run_end": run.end.isoformat() if run is not None else None,
                 "state": state(run) if run is not None else "idle",
                 "paused_by": paused_by(run),
                 "run": run.uid if run is not None else None,

@@ -485,7 +485,8 @@ cover:
   with `state` (`running`, `paused`, `scheduled`, `preheating`, `done`, `idle`, `invalid`), the
   current or next `start`/`end`, `all_day`, `pinned`, `preheat`, `paused_by` (the program whose run
   paused it), `timings` (false for a program without timings: its row is `idle` or its run) and
-  `run` (the uid of the program's run entry, else null; for pause/resume). A run waiting to start
+  `run` (the uid of the program's run entry, else null; for pause/resume). `program_uid`, and `run_state` / `run_start` / `run_end` when the program runs by hand (a run
+  is what the program does now; the switch attribute `program_state` follows it). A run waiting to start
   is `scheduled` with its `start`/`end`.
 
 `rules.py` (format, conflicts), `program.py` (the manager) and `features/program.py`
