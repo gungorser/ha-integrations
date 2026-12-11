@@ -252,3 +252,30 @@ async def test_store_before_4_0_loses_its_on_demand_entry(hass: HomeAssistant, c
     assert "disabled" not in stored and "rearm" not in stored and "no_resume" not in stored
     assert "od" not in stored["programs"]["p1"]
     assert hass.states.get("switch.gungor_customizations_kaan_uyku").state == "on"
+
+
+async def test_run_by_hand_of_a_timed_program_is_listed_as_running(
+    hass: HomeAssistant, calls, freezer: FrozenDateTimeFactory
+) -> None:
+    """The timings of a program that runs by hand carry the run's state and times, so the
+    card and the switch show the program as running (not as its next timing)."""
+    from .test_class_programs import COVER, LIGHT, THERMOSTAT  # noqa: PLC0415
+
+    await setup_all(hass)
+    other = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"][(dt_util.now().weekday() + 3) % 7]
+    text = (
+        f"name: Salon\nclass: bedroom\ntarget: [{LIGHT}, {THERMOSTAT}, {COVER}]\n"
+        f"when:\n  - {{start: \"08:00\", end: \"09:00\", days: [{other}]}}\n"
+        f"  - {{start: \"10:00\", end: \"11:00\", days: [{other}]}}\n"
+    )
+    uid = await save(hass, text)
+    manager = async_get_manager(hass)
+    assert all(p["run_state"] is None and p["state"] == "scheduled" for p in manager.programs())
+    await manager.async_start(uid)
+    await hass.async_block_till_done()
+    items = manager.programs()
+    assert len(items) == 2
+    assert all(p["run_state"] == "running" and p["program_uid"] == uid for p in items)
+    assert all(p["run_start"] and p["run_end"] for p in items)
+    switch = hass.states.get("switch.gungor_customizations_salon")
+    assert switch.state == "on" and switch.attributes["program_state"] == "running"
