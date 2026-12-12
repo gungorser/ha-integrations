@@ -1084,7 +1084,13 @@ async def test_rule_run_tags_new_images_once(rules_setup) -> None:
     await manager._ensure_users()
     assert await run_rules(manager) == {"face": {"rule/face/ok": 1, "rule/face/manual": 2}}
     assert TagApi.tags == {"rule/face/ok": {"a1"}, "rule/face/manual": {"a2", "a3"}}
-    assert await run_rules(manager) == {"face": {"rule/face/ok": 0, "rule/face/manual": 0}}  # tagged ones are skipped
+    # tagged ones are skipped; the `manual` ones are looked at again (still no face)
+    assert await run_rules(manager) == {"face": {"hala yok": 2}}
+    # Immich knows a face of a `manual` image by now (also only on the asset): it moves to `ok`
+    server.faces["a2"] = 1
+    server.assets["a3"]["unassignedFaces"] = [{"id": "f"}]
+    assert await run_rules(manager) == {"face": {"yeniden bulundu": 2}}
+    assert TagApi.tags == {"rule/face/ok": {"a1", "a2", "a3"}, "rule/face/manual": set()}
 
 
 async def test_rule_run_waits_for_the_face_queue(rules_setup, monkeypatch) -> None:

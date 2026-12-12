@@ -503,7 +503,7 @@ own checks. Rules live in `gungors/immich_rules.yaml` of the HA config folder (h
 = Immich trash, restorable; a button without `action` is disabled) and `run`: `check: face`, `found`
 and `missing` tags. `run` is applied by every gungors Immich run (after an upload through the Immich
 workflow, on `button.immich_sync` and on the timer) to every image of each user that has neither tag
-yet, once Immich's face detection queue is empty; videos are not checked. Tags are written with the
+yet, once Immich's face detection queue is empty (a face = `GET /faces`, else a person or unassigned face on the asset); an image tagged `missing` is checked again on every run and moves to `found` when a face shows up; videos are not checked. Tags are written with the
 owner's key (`PUT /tags`, `PUT /tags/assets`); the tag search uses `tagIds` (deprecated in Immich 3.2).
 Websocket `gungors/immich_rules`, `immich_items` (`rule`, `list`), `immich_count` (`rule`: listed and
 total), `immich_action` (`rule`, `button`, `asset`), `immich_asset` (`asset`); media at
