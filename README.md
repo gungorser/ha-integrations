@@ -500,7 +500,9 @@ own checks. Rules live in `gungors/immich_rules.yaml` of the HA config folder (h
 `description`, `icon` (tile), `title`, `explanation`, `photos` (one of `tag`, `album`, `trips: true`
 = one list per trip album), `progress: {of: [tags]}` (the "(24/155)"), `buttons` (`id`, `text`, `icon`,
 `style` primary / success / danger / plain, `confirm`, `action`: `remove_tag`, `add_tag`, `trash: true`
-= Immich trash, restorable; a button without `action` is disabled) and `run`: `check: face`, `found`
+= Immich trash, restorable; a button without `action` is disabled), `settings` (HA field schema like the class
+fields: `name`, `description`, `default`, `selector`; asked in Configure > Services > Kural ayarları, one page per rule,
+saved under the entry's `immich_rules`) and `run`: `check: face`, `found`
 and `missing` tags. `run` is applied by every gungors Immich run (after an upload through the Immich
 workflow, on `button.immich_sync` and on the timer) to every image of each user that has neither tag
 yet, once Immich's face detection queue is empty (a face = `GET /faces`, else a person or unassigned face on the asset); an image tagged `missing` is checked again on every run and moves to `found` when a face shows up; videos are not checked. Tags are written with the

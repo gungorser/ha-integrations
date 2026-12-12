@@ -70,6 +70,14 @@ RULE_SCHEMA = vol.Schema({
     ),
     # progress "(listed / of)": `of` = tags whose photos together are the whole (e.g. ok + manual)
     vol.Optional("progress"): vol.Schema({vol.Required("of"): [TAG]}),
+    # settings of the rule, asked in Configure > Services > Kural ayarları (HA field schema like the
+    # class fields: name, description, default, selector); saved under the entry's `immich_rules`
+    vol.Optional("settings", default={}): {cv.slug: vol.Schema({
+        vol.Required("name"): cv.string,
+        vol.Optional("description", default=""): cv.string,
+        vol.Optional("default"): object,
+        vol.Required("selector"): dict,
+    })},
     vol.Required("buttons"): [BUTTON_SCHEMA],
     # the rule itself, applied to every new image (Immich workflow) and on the sync button:
     # an image without a tag of `found` or `missing` is checked and gets one of them
