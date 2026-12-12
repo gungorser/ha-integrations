@@ -1239,6 +1239,7 @@ async def test_recognition_page_candidates_and_yes(rules_setup, hass) -> None:
     assert TagApi.tags["rule/face/manual"] == {"p2"}   # not seen by the user: not on the recognition page
     assert TagApi.tags["rule/face/manual_ok"] == {"p1"}  # kept stays kept
     assert "v1" in album_named(server, "Kaan")["_assets"]
+    assert manager._state["recognized"]["v1"]["people"] == ["Kaan"]  # gungors' own record
     # the answered one does not come back
     assert (await run_rules(manager))["recognize"]["aday"] == 1
     with pytest.raises(ValueError):

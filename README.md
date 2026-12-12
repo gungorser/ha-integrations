@@ -717,3 +717,7 @@ Face tags (4.12.1): `rule/face/ok` = Immich found a face; `rule/face/manual` = n
 user's decision (the face page lists these); Sakla moves it to `rule/face/manual_ok` (`run: kept:`, never
 checked again). The recognition rule reads `manual_ok` (its `manual:` key), not `manual`, plus videos in a
 person's score band; its Evet only adds `rule/recognize/ok` and the person albums.
+
+Recognized people (4.13.0): an Evet on the recognition page also records the picked people in gungors'
+own store (`.storage/gungors.immich`, `recognized: {asset: {people, u, at}}`; Immich gets no faces),
+besides the person albums and the `rule/recognize/ok` tag. The run summary shows `kayıtlı` (records).
