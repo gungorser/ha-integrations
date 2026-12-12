@@ -136,6 +136,31 @@ def _duration_selector() -> selector.DurationSelector:
     return selector.DurationSelector(selector.DurationSelectorConfig())
 
 
+# Settings of the `face` rule that drive the multi-frame video scan (video_faces.py): rule setting -> `videos:` key
+VIDEO_FACE_SETTINGS = {
+    "video_ml_url": "ml_url", "video_every": "every", "video_frames": "frames",
+    "video_match": "match", "video_maybe": "maybe",
+}
+
+
+def _video_values_from_conf(videos: dict[str, Any]) -> dict[str, Any]:
+    """Stored `videos:` -> the face rule's video settings (the old form section moved there)."""
+    return {name: videos[key] for name, key in VIDEO_FACE_SETTINGS.items() if key in videos}
+
+
+def _videos_from_rule(old: dict[str, Any], values: dict[str, Any]) -> dict[str, Any] | None:
+    """The face rule's video settings -> `videos:`; None when the ML address is empty (scan off)."""
+    ml_url = (values.get("video_ml_url") or "").strip()
+    if not ml_url:
+        return None
+    videos = {k: v for k, v in (old.get("videos") or {}).items() if k != "per_run"}
+    videos["ml_url"] = ml_url
+    for name, key in VIDEO_FACE_SETTINGS.items():
+        if name != "video_ml_url" and values.get(name) is not None:
+            videos[key] = values[name]
+    return videos
+
+
 def _rule_sections(rules: dict[str, dict[str, Any]]) -> dict[Any, Any]:
     """One closed section per rule that has `settings` (immich_rules.yaml), under the users."""
     out: dict[Any, Any] = {}
@@ -210,26 +235,6 @@ def _immich_schema(conf: dict[str, Any], rules: dict[str, dict[str, Any]] | None
                 ),
                 {"collapsed": True},
             ),
-            vol.Required("videos"): section(
-                vol.Schema(
-                    {
-                        vol.Optional("ml_url"): selector.TextSelector(
-                            selector.TextSelectorConfig(type=selector.TextSelectorType.URL)
-                        ),
-                        vol.Optional("match", default=0.5): selector.NumberSelector(
-                            selector.NumberSelectorConfig(
-                                min=0, max=1, step=0.01, mode=selector.NumberSelectorMode.BOX,
-                            )
-                        ),
-                        vol.Optional("maybe", default=0): selector.NumberSelector(
-                            selector.NumberSelectorConfig(
-                                min=0, max=1, step=0.01, mode=selector.NumberSelectorMode.BOX,
-                            )
-                        ),
-                    }
-                ),
-                {"collapsed": True},
-            ),
             vol.Required("partou"): section(
                 vol.Schema(
                     {
@@ -263,10 +268,6 @@ def _immich_form_values(conf: dict[str, Any]) -> dict[str, Any]:
         "trips": {
             **({"distance_km": trips["distance_km"]} if "distance_km" in trips else {}),
             "advanced": {k: trips[k] for k in IMMICH_TRIPS_ADVANCED if k in trips},
-        },
-        "videos": {
-            k: v for k, v in (conf.get("videos") or {}).items()
-            if k in ("ml_url", "match", "maybe")
         },
         "partou": {
             **{k: partou[k] for k in ("username", "after") if k in partou},
@@ -311,16 +312,6 @@ def _immich_from_form(old: dict[str, Any], user_input: dict[str, Any]) -> dict[s
     if not isinstance(advanced, dict):
         raise vol.Invalid("trips")
     conf["trips"] = {**advanced, "distance_km": float(trips_in.get("distance_km", 50))}
-    videos_in = user_input.get("videos") or {}
-    ml_url = (videos_in.get("ml_url") or "").strip()
-    if ml_url:
-        conf["videos"] = {
-            # keys without a form field (frames, every, ref_per_month, ...) are kept
-            **{k: v for k, v in (old.get("videos") or {}).items() if k != "per_run"},
-            "ml_url": ml_url,
-            "match": float(videos_in.get("match", 0.5)),
-            "maybe": float(videos_in.get("maybe", 0)),
-        }
     partou_in = user_input.get("partou") or {}
     username = (partou_in.get("username") or "").strip()
     if username:
@@ -494,6 +485,17 @@ class GungorsOptionsFlow(OptionsFlow):
                 else:
                     options["immich"] = conf
                 self._save_rule_settings(options, rules, user_input)
+                face_in = (
+                    user_input.get("rule_face") or {}
+                    if "video_ml_url" in (rules.get("face") or {}).get("settings", {}) else None
+                )
+                if face_in is not None and conf is not None:
+                    videos = _videos_from_rule(immich, face_in)
+                    if videos is None:
+                        conf.pop("videos", None)
+                    else:
+                        conf["videos"] = videos
+                    options["immich"] = conf
                 if user_input.get("sync_now") and conf is not None:
                     self._sync_after_save()
                 return self.async_create_entry(data=options)
@@ -501,6 +503,8 @@ class GungorsOptionsFlow(OptionsFlow):
         for rule_id, rule in rules.items():
             if rule.get("settings"):
                 saved = (options.get("immich_rules") or {}).get(rule_id) or {}
+                if rule_id == "face":  # until saved here, the old `videos:` values show
+                    saved = {**_video_values_from_conf(immich.get("videos") or {}), **saved}
                 values[f"rule_{rule_id}"] = {
                     k: saved[k] for k in rule["settings"] if k in saved
                 }

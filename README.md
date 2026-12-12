@@ -536,7 +536,7 @@ through the Immich API, with one API key per Immich user (faces and photos are p
   in that country that spans fewer calendar days is not a trip. A trip's album opens with its
   first photo and is renamed once at its end if the name changed and nobody renamed it.
 - The old faceless rule (`faceless:`, 1.25.0-4.4.0) is gone since 4.5.0: the `face` rule of `immich_rules.yaml` replaces it. A stored `faceless:` is ignored.
-- Faces in videos (`videos:` with `ml_url`, Configure > Immich > Videolarda yüz; `video_faces.py`):
+- Faces in videos (`videos:` with `ml_url`, since 4.6.0 the settings are the `video_*` settings of the `face` rule, Configure > Services > Immich > "Kural: Yüz" (before: its own "Videolarda yüz" section; stored values show there until saved); `video_faces.py`):
   Immich looks for faces on one preview frame of a video, so a video without the person in that
   frame never reaches the person album. gungors takes up to `frames` (10) frames per video, one
   every `every` (3) seconds or spread evenly (ffmpeg in HA, `nice -n 19`, one thread), sends them

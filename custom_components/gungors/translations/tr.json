@@ -63,11 +63,21 @@
             "description": "Yüz kuralının ayarları.",
             "data": {
               "delete_mode": "Silinen fotoğraflar nereye gitsin",
-              "detect_faces": "Immich yüz algılamayı başlat"
+              "detect_faces": "Immich yüz algılamayı başlat",
+              "video_ml_url": "Videolarda yüz: Immich makine öğrenmesi adresi",
+              "video_every": "Videoda kare sıklığı (saniye)",
+              "video_frames": "Videodan en çok kaç kare",
+              "video_match": "Kişi eşleşme skoru (albüme girer)",
+              "video_maybe": "Aday skoru (aday albüme girer, 0 = kapalı)"
             },
             "data_description": {
               "delete_mode": "Sil butonuna basılınca fotoğraf: çöp kutusuna gider (Immich'te ayarlı süre içinde geri alınır) ya da kalıcı silinir (geri alınamaz).",
-              "detect_faces": "Kaydedince Immich'te Face Detection işi \"Missing\" modunda başlar: sadece henüz taranmamış fotoğraflar. Bittikten sonra Sync'e bas."
+              "detect_faces": "Kaydedince Immich'te Face Detection işi \"Missing\" modunda başlar: sadece henüz taranmamış fotoğraflar. Bittikten sonra Sync'e bas.",
+              "video_ml_url": "Immich videoda yüzü tek karede arar. Dolu olursa gungors her videodan birkaç kare alıp Immich'in kendi yüz modeline sorar (dışarıya bir şey gitmez). Boş = video taraması kapalı.",
+              "video_every": "Kaç saniyede bir kare alınsın (varsayılan 3). Düşürmek taramayı yavaşlatır ve işlemciyi yorar. Değişiklik sadece henüz taranmamış videolarda geçerli; taranmış videolar yeniden taranmaz.",
+              "video_frames": "Bir videodan alınacak en çok kare sayısı (varsayılan 10).",
+              "video_match": "Bu skor ve üstü: video kişinin albümüne girer (varsayılan 0.5). Skorlar videoyla birlikte saklanır, değiştirince yeniden taranmaz.",
+              "video_maybe": "Bu skor ile eşleşme skoru arasındaki videolar kişi_aday albümüne girer; 0 kapatır."
             }
           },
           "people": {
@@ -88,20 +98,6 @@
             "data_description": {
               "distance_km": "Evden bu kadar uzakta çekilen ilk fotoğraf bir tatil başlatır, evde çekilen ilk fotoğraf bitirir. Her tatil için ayrı bir albüm açılır (ör. antalya_2025).",
               "advanced": "İsteğe bağlı. min_days: bir ülkedeki en kısa tatil (ör. netherlands: 2 = Hollanda içinde günübirlik gezi tatil sayılmaz); detail: hangi ülkede il ya da şehir adı kullanılsın; names: ülke adlarının albümdeki yazımı."
-            }
-          },
-          "videos": {
-            "name": "Videolarda yüz",
-            "description": "Immich videoda yüzü tek bir karede arar; o karede kişi yoksa video kişi albümüne girmez. Bu tarama her videodan birkaç kare alıp Immich'in kendi yüz modeline sorar (dışarıya bir şey gitmez). Yeni videolar arka planda, sırayla ve düşük öncelikle taranır.",
-            "data": {
-              "ml_url": "Immich makine öğrenmesi adresi",
-              "match": "Kişi sayılması için benzerlik",
-              "maybe": "Aday albümü için benzerlik"
-            },
-            "data_description": {
-              "ml_url": "Ör. https://immich-ml.gungors.duckdns.org. Boş bırakırsan video taraması kapalı.",
-              "match": "0 ile 1 arası. Bunun üstündeki videolar kişinin albümüne girer.",
-              "maybe": "Bunun üstünde ama eşiğin altında kalan videolar <albüm>_aday albümüne girer, sen bakarsın. 0: aday albümü yok."
             }
           },
           "partou": {
