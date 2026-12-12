@@ -500,7 +500,7 @@ own checks. Rules live in `gungors/immich_rules.yaml` of the HA config folder (h
 `description`, `icon` (tile), `title`, `explanation`, `photos` (one of `tag`, `album`, `trips: true`
 = one list per trip album), `progress: {of: [tags]}` (the "(24/155)"), `buttons` (`id`, `text`, `icon`,
 `style` primary / success / danger / plain, `confirm`, `action`: `remove_tag`, `add_tag`, `trash: true`
-= Immich trash, restorable; `run.videos: true` (4.7.0) also decides videos from the multi-frame scan record (`faces` > 0 -> `found`, 0 -> `missing`; an unscanned video is left alone; the rules run again when the scan finishes); `trash: <setting slug>` lets a rule setting choose `trash` or `delete` (permanent, `force`); a button without `action` is disabled), `settings` (HA field schema like the class
+= Immich trash, restorable; `ui: false` (4.8.0: no tile or page on the Foto tab, no `photos` or `buttons` needed; the `trip` rule is one: its settings `distance_km` and `advanced` are the old `trips:` section), `run.videos: true` (4.7.0) also decides videos from the multi-frame scan record (`faces` > 0 -> `found`, 0 -> `missing`; an unscanned video is left alone; the rules run again when the scan finishes); `trash: <setting slug>` lets a rule setting choose `trash` or `delete` (permanent, `force`); a button without `action` is disabled), `settings` (HA field schema like the class
 fields: `name`, `description`, `default`, `selector`; asked in Configure > Services > Immich, in one closed "Kurallar" section right under Users (4.7.1) with the fields `<rule>__<setting>` in file order,
 saved under the entry's `immich_rules`) and `run`: `check: face`, `found`
 and `missing` tags. `run` is applied by every gungors Immich run (after an upload through the Immich

@@ -147,7 +147,6 @@ def _immich_input(**changes) -> dict:
                     "share_albums": True},
         "users": {"users": [{"name": "sercan", "key": ""}, {"name": "melike", "key": ""}]},
         "people": {"people": {"Kaan": "Kaan"}},
-        "trips": {"distance_km": 60, "advanced": {"min_days": {"netherlands": 2}}},
         "partou": {"username": "a@b.c", "password": "********", "after": "18:00:00"},
     }
     for key, value in changes.items():
@@ -170,7 +169,7 @@ async def test_immich_form_keeps_secrets_and_adds_a_user(hass: HomeAssistant) ->
     assert immich["users"] == {"sercan": "k1", "melike": "new2", "kaan": "k3"}
     assert immich["partou"]["password"] == "pw"
     assert immich["partou"]["after"] == "18:00"
-    assert immich["trips"] == {"min_days": {"netherlands": 2}, "distance_km": 60.0}
+    assert immich["trips"] == IMMICH["trips"]  # kept: the trip rule sets them
     assert immich["share_albums"] is True
 
 
@@ -191,14 +190,38 @@ async def test_immich_form_removes_a_user_and_turns_off(hass: HomeAssistant) -> 
     assert "immich" not in entry.options
 
 
-async def test_immich_form_bad_advanced(hass: HomeAssistant) -> None:
+TRIP_RULES = """
+rules:
+  trip:
+    name: Gezi
+    ui: false
+    settings:
+      distance_km: {name: Uzaklık, default: 50, selector: {number: {min: 0, max: 10000}}}
+      advanced: {name: Gelişmiş, selector: {object: {}}}
+"""
+
+
+async def test_trip_rule_settings_without_a_page(hass: HomeAssistant, tmp_path) -> None:
+    from custom_components.gungors.immich_ui import load_rules
+
+    (tmp_path / "gungors").mkdir()
+    (tmp_path / "gungors" / "immich_rules.yaml").write_text(TRIP_RULES)
+    hass.config.config_dir = str(tmp_path)
+    assert load_rules(hass)["trip"]["ui"] is False  # no photos, no buttons needed
     entry = await _entry(hass, {"presets": {}, "immich": dict(IMMICH)})
     result = await _open(hass, entry, "services", "immich")
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], _immich_input(trips={"advanced": {"detail": {"turkey": "street"}}})
+        result["flow_id"],
+        _immich_input(rules={"trip__distance_km": 60, "trip__advanced": {"detail": {"turkey": "street"}}}),
     )
-    assert result["type"] is FlowResultType.FORM
+    assert result["type"] is FlowResultType.FORM  # an invalid value is refused
     assert result["errors"] == {"base": "invalid"}
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        _immich_input(rules={"trip__distance_km": 60, "trip__advanced": {"min_days": {"netherlands": 3}}}),
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options["immich"]["trips"] == {"min_days": {"netherlands": 3}, "distance_km": 60.0}
 
 
 async def test_immich_form_new_user_needs_a_key(hass: HomeAssistant) -> None:
@@ -267,7 +290,7 @@ rules:
     assert "rules" in schema and "videos" not in schema
     # the old values show in the face section until saved there
     assert result["data_schema"]({"general": _immich_input()["general"], "users": _immich_input()["users"],
-                                  "people": _immich_input()["people"], "trips": _immich_input()["trips"],
+                                  "people": _immich_input()["people"],
                                   "partou": _immich_input()["partou"], "rules": {}})["rules"]
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],

@@ -61,13 +61,18 @@ RULE_SCHEMA = vol.Schema({
     vol.Optional("explanation", default=""): cv.string,  # between the photo and the buttons
     # which photos the rule lists: those with an Immich tag, those of an album, or one list
     # per gungors trip album
-    vol.Required("photos"): vol.All(
+    # `ui: false`: a rule with settings and a run but no page on the Foto tab (no photos, no buttons)
+    vol.Optional("ui", default=True): bool,
+    vol.Optional("photos", default=lambda: {}): vol.Any(
+        {},
+        vol.All(
         vol.Schema({
             vol.Exclusive("tag", "src"): TAG,
             vol.Exclusive("album", "src"): cv.string,
             vol.Exclusive("trips", "src"): True,
         }),
         vol.Length(min=1),
+        ),
     ),
     # progress "(listed / of)": `of` = tags whose photos together are the whole (e.g. ok + manual)
     vol.Optional("progress"): vol.Schema({vol.Required("of"): [TAG]}),
@@ -82,7 +87,7 @@ RULE_SCHEMA = vol.Schema({
         # Immich's face detection for the assets it has not looked at yet
         vol.Optional("on_save"): vol.In(("detect_faces",)),
     })},
-    vol.Required("buttons"): [BUTTON_SCHEMA],
+    vol.Optional("buttons", default=list): [BUTTON_SCHEMA],
     # the rule itself, applied to every new image (Immich workflow) and on the sync button:
     # an image without a tag of `found` or `missing` is checked and gets one of them
     vol.Optional("run"): vol.Schema({
@@ -103,7 +108,11 @@ def load_rules(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
     if not os.path.exists(path):
         raise ValueError(f"{RULES_FILE} yok")
     try:
-        return RULES_SCHEMA(load_yaml(path) or {})["rules"]
+        rules = RULES_SCHEMA(load_yaml(path) or {})["rules"]
+        for rule_id, rule in rules.items():
+            if rule["ui"] and not rule["photos"]:
+                raise vol.Invalid(f"rule {rule_id}: `photos` is required unless `ui: false`")
+        return rules
     except (vol.Invalid, HomeAssistantError) as err:
         raise ValueError(f"{RULES_FILE}: {err}") from err
 
@@ -202,7 +211,7 @@ async def ws_rules(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
          "buttons": [{**{k: v for k, v in b.items() if k != "action"}, "ready": "action" in b}
                      for b in r["buttons"]],
          "lists": rule_lists(manager, r, rid)}
-        for rid, r in rules.items()
+        for rid, r in rules.items() if r["ui"]
     ]})
 
 
@@ -219,6 +228,8 @@ async def ws_items(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
         rules = await hass.async_add_executor_job(load_rules, hass)
         if msg["rule"] not in rules:
             raise ValueError(f"unknown rule {msg['rule']}")
+        if not rules[msg["rule"]]["ui"]:
+            raise ValueError(f"rule {msg['rule']} has no page")
         items = await list_items(manager, rules[msg["rule"]], msg["rule"], msg["list"])
     except Exception as err:  # noqa: BLE001 - the card shows the reason instead of "Unknown error"
         connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
@@ -238,6 +249,8 @@ async def ws_count(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
         rules = await hass.async_add_executor_job(load_rules, hass)
         if msg["rule"] not in rules:
             raise ValueError(f"unknown rule {msg['rule']}")
+        if not rules[msg["rule"]]["ui"]:
+            raise ValueError(f"rule {msg['rule']} has no page")
         rule = rules[msg["rule"]]
         count = 0
         for item in rule_lists(manager, rule, msg["rule"]):
