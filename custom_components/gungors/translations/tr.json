@@ -78,12 +78,14 @@
           },
           "rule_recognize": {
             "name": "Yüz tanıma",
-            "description": "Videolarda kişi skorları.",
+            "description": "Tanınacak kişiler ve video skorları.",
             "data": {
-              "scores": "Kişi skorları"
+              "people": "Kişiler",
+              "delete_mode": "Hayır ile silinen fotoğraflar nereye gitsin"
             },
             "data_description": {
-              "scores": "Her kişi için min ve max skor, ör. Kaan: {min: 0.4, max: 0.5}. Kişi adı, Kişi albümleri bölümündeki adla aynı olmalı. Videoda max ve üstü: video kişinin albümüne girer. Min ile max arası: Yüz tanıma sayfasına düşer, sen seçersin. Min altı: kişi değil. Fotoğraflarda skor yok; Yüz bulma'da manual kalanlar sayfaya doğrudan düşer."
+              "people": "Satır ekleyip çıkarabilirsin. Kişi: Immich'te yüzü tanınan kişinin adı. Albüm: fotoğraflarının toplanacağı albüm (boşsa kişi adı). Videoda skor max ve üstü: kişinin albümüne girer; min ile max arası: Yüz tanıma sayfasına düşer; min altı: kişi değil. Fotoğraflarda skor yok.",
+              "delete_mode": "Hayır butonuna basılınca fotoğraf: çöp kutusuna gider ya da kalıcı silinir."
             }
           },
           "rule_trip": {
