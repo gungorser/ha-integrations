@@ -9,13 +9,18 @@ and on the sync button) that tags it. The card is the same for every rule.
 Websocket: `gungors/immich_rules` (rules, their lists and buttons), `gungors/immich_count` (`rule`: photos listed, and out of how many), `gungors/immich_action`
 (`rule`, `button`, `asset`: a button pressed on a photo), `gungors/immich_items`
 (`rule`, `list`: asset ids, newest first), `gungors/immich_asset` (`asset`: type, date, name, link).
-Media: `/api/gungors/immich/<id>/thumbnail|video`, fetched with the card's signed path.
+`gungors/immich_strip` (`asset`: seconds of the strip frames of a video, made on first use).
+Media: `/api/gungors/immich/<id>/thumbnail|video|frame<i>`, fetched with the card's signed path.
 """
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from collections.abc import Iterable
+import json
 import os
+import shutil
+import tempfile
 from typing import Any
 
 from aiohttp import web
@@ -30,8 +35,12 @@ from homeassistant.util.yaml import load_yaml
 
 from .const import DOMAIN
 from .immich import ImmichError, ImmichManager, async_get_manager, person_band
+from .video_faces import MlError, extract_frame, ffmpeg_command, frame_times, parse_duration
 
 MAX_ITEMS = 2000
+STRIP_FRAMES = 8        # frames of a video's strip (recognition page)
+STRIP_KEEP = 300        # strips kept on disk (the oldest go)
+STRIP_MAX_MB = 500      # larger videos get no strip
 DATA_UI = "immich_ui"
 RULES_FILE = "gungors/immich_rules.yaml"  # in the HA config folder (ha-configs gungors/immich_rules.yaml)
 
@@ -76,6 +85,9 @@ DASHBOARD_SCHEMA = vol.Schema({
     # the page asks which of the configured people are in the photo (chips, several allowed); the
     # picked names go with the button press (`assign_people`)
     vol.Optional("people", default=False): bool,
+    # video scrubber of the page: `bar` (the player's position bar) or `strip` (a row of frames
+    # below the video, tap to jump; the sound controls are left out)
+    vol.Optional("scrubber", default="bar"): vol.In(("bar", "strip")),
 })
 RULE_SCHEMA = vol.Schema({
     vol.Required("name"): cv.string,
@@ -164,10 +176,10 @@ def load_rules(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
             rule = RULE_SCHEMA(_derive(loaded["defaults"], rule_id, raw or {}))
             dashboard = rule["dashboard"]
             rule["ui"] = dashboard is not None
-            flat = dashboard or {"photos": {}, "buttons": [], "explanation": "", "people": False}
+            flat = dashboard or {"photos": {}, "buttons": [], "explanation": "", "people": False, "scrubber": "bar"}
             rule.update(
                 photos=flat["photos"], buttons=flat["buttons"], explanation=flat["explanation"],
-                title=flat.get("title", rule["name"]), people=bool(flat.get("people")),
+                title=flat.get("title", rule["name"]), people=bool(flat.get("people")), scrubber=flat.get("scrubber", "bar"),
             )
             if flat.get("progress"):
                 rule["progress"] = flat["progress"]
@@ -245,11 +257,81 @@ async def asset_info(manager: ImmichManager, asset_id: str) -> dict[str, Any]:
             "type": "video" if info.get("type") == "VIDEO" else "image",
             "date": info.get("localDateTime") or info.get("fileCreatedAt"),
             "name": info.get("originalFileName"),
+            "duration": parse_duration(info.get("duration")),
             "user": user,
             "owner": info.get("ownerId"),
             "link": f"{manager.config['url'].rstrip('/')}/photos/{asset_id}",
         }
     raise ImmichError(str(last))
+
+
+def _strip_dir(hass: HomeAssistant) -> str:
+    return hass.config.path(".storage/gungors_strips")
+
+
+def _strip_times(hass: HomeAssistant, asset_id: str) -> list[float] | None:
+    try:
+        with open(os.path.join(_strip_dir(hass), f"{asset_id}.json")) as handle:
+            return json.load(handle)["times"]
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def _strip_save(hass: HomeAssistant, asset_id: str, times: list[float], frames: list[bytes]) -> None:
+    folder = _strip_dir(hass)
+    os.makedirs(folder, exist_ok=True)
+    for i, data in enumerate(frames):
+        with open(os.path.join(folder, f"{asset_id}-{i}.jpg"), "wb") as handle:
+            handle.write(data)
+    with open(os.path.join(folder, f"{asset_id}.json"), "w") as handle:
+        json.dump({"times": times}, handle)
+    metas = sorted(
+        (f for f in os.listdir(folder) if f.endswith(".json")),
+        key=lambda f: os.path.getmtime(os.path.join(folder, f)), reverse=True,
+    )
+    for old in metas[STRIP_KEEP:]:
+        base = old[:-5]
+        for f in os.listdir(folder):
+            if f == old or (f.startswith(base + "-") and f.endswith(".jpg")):
+                os.remove(os.path.join(folder, f))
+
+
+async def build_strip(manager: ImmichManager, asset_id: str) -> list[float]:
+    """Frame times of the video's strip; the frames are made on the first call (ffmpeg on the
+    downloaded original) and kept on disk. Frame i: `/api/gungors/immich/<id>/frame<i>`."""
+    hass = manager.hass
+    if (times := await hass.async_add_executor_job(_strip_times, hass, asset_id)) is not None:
+        return times
+    locks = hass.data.setdefault(DOMAIN, {}).setdefault("immich_strip_locks", {})
+    async with locks.setdefault(asset_id, asyncio.Lock()):
+        if (times := await hass.async_add_executor_job(_strip_times, hass, asset_id)) is not None:
+            return times
+        info = await asset_info(manager, asset_id)
+        if info["type"] != "video":
+            return []
+        times = frame_times(info["duration"], 0.5, STRIP_FRAMES)
+        folder = await hass.async_add_executor_job(tempfile.mkdtemp, None, "gungors-strip-")
+        try:
+            path = os.path.join(folder, "video")
+            if not await manager._apis[info["user"]].download(
+                asset_id, path, STRIP_MAX_MB * 1024 * 1024, hass
+            ):
+                return []
+            command = ffmpeg_command()
+            frames: list[bytes] = []
+            kept: list[float] = []
+            for at in times:
+                frame = await extract_frame(command, path, at)
+                if frame:
+                    frames.append(frame)
+                    kept.append(at)
+        except MlError as err:
+            raise ImmichError(str(err)) from err
+        finally:
+            await hass.async_add_executor_job(shutil.rmtree, folder, True)
+        if frames:
+            await hass.async_add_executor_job(_strip_save, hass, asset_id, kept, frames)
+        return kept
 
 
 def _manager(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> ImmichManager | None:
@@ -275,7 +357,8 @@ async def ws_rules(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
          "buttons": [{**{k: v for k, v in b.items() if k != "action"}, "ready": "action" in b}
                      for b in r["buttons"]],
          "lists": rule_lists(manager, r, rid),
-         "people": list(manager.config["people"]) if r.get("people") else []}
+         "people": list(manager.config["people"]) if r.get("people") else [],
+         "scrubber": r["scrubber"]}
         for rid, r in rules.items() if r["ui"]
     ]})
 
@@ -498,6 +581,22 @@ async def run_recognition(manager: ImmichManager, run: dict[str, str]) -> dict[s
 
 
 @websocket_api.websocket_command({
+    vol.Required("type"): "gungors/immich_strip", vol.Required("asset"): str,
+})
+@websocket_api.async_response
+async def ws_strip(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
+    """Times (seconds) of a video's strip frames; none = no strip (too big, no frames)."""
+    if (manager := _manager(hass, connection, msg)) is None:
+        return
+    try:
+        times = await build_strip(manager, msg["asset"])
+    except Exception as err:  # noqa: BLE001 - the card shows the reason instead of "Unknown error"
+        connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
+        return
+    connection.send_result(msg["id"], {"times": times})
+
+
+@websocket_api.websocket_command({
     vol.Required("type"): "gungors/immich_asset", vol.Required("asset"): str,
 })
 @websocket_api.async_response
@@ -520,10 +619,17 @@ class ImmichMediaView(HomeAssistantView):
     async def get(self, request: web.Request, asset_id: str, kind: str) -> web.StreamResponse:
         hass: HomeAssistant = request.app["hass"]
         manager = async_get_manager(hass)
-        if manager is None or kind not in ("thumbnail", "video"):
+        if manager is None:
             return web.Response(status=404)
         if not asset_id.replace("-", "").isalnum():
             return web.Response(status=400)
+        if kind.startswith("frame") and kind[5:].isdigit():  # a frame of the strip (build_strip)
+            path = os.path.join(_strip_dir(hass), f"{asset_id}-{int(kind[5:])}.jpg")
+            if not os.path.exists(path):
+                return web.Response(status=404)
+            return web.FileResponse(path, headers={"Cache-Control": "private, max-age=3600"})
+        if kind not in ("thumbnail", "video"):
+            return web.Response(status=404)
         path = f"/assets/{asset_id}/" + ("thumbnail" if kind == "thumbnail" else "video/playback")
         params = {"size": "preview"} if kind == "thumbnail" else None
         headers = {"Range": request.headers["Range"]} if "Range" in request.headers else {}
@@ -551,6 +657,6 @@ def async_setup_ui(hass: HomeAssistant) -> None:
     if data.get(DATA_UI):
         return
     data[DATA_UI] = True
-    for command in (ws_rules, ws_items, ws_count, ws_action, ws_asset):
+    for command in (ws_rules, ws_items, ws_count, ws_action, ws_asset, ws_strip):
         websocket_api.async_register_command(hass, command)
     hass.http.register_view(ImmichMediaView())

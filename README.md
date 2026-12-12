@@ -705,3 +705,10 @@ Since 4.11.0 the people list is a setting of the recognition rule (`settings: pe
 selector with rows name / album / min / max in Configure > Services > Immich > Yüz tanıma); it
 replaces the old "Kişi albümleri" section and feeds `people:` and `videos: scores:`. Stored people
 start as rows (a second spelling of a name, `kaan` next to `Kaan`, is left out).
+
+Video strip (4.12.0): a dashboard with `scrubber: strip` (the recognition page) shows a row of 8
+frames below the video instead of the position bar (tap = jump, the playing frame is outlined) and no
+sound controls; `scrubber: bar` (default) is the old player bar. The frames are made on first use
+(ffmpeg on the downloaded original, up to 500 MB) and kept in `.storage/gungors_strips` (the newest
+300 videos). Websocket `gungors/immich_strip` (`asset` -> `times`), media `.../<id>/frame<i>`. Every
+video page shows the Immich thumbnail as poster before play.
