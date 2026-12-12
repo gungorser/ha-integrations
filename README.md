@@ -498,7 +498,7 @@ cover:
 next through the photos and videos of a rule, the rule's buttons below. Rules live in
 `gungors/immich_rules.yaml` of the HA config folder (ha-configs `gungors/immich_rules.yaml`, read on
 every load): per rule `name`, `description`, `icon`, `photos` (one of `tag: <Immich tag>`, `album: <name>`, `trips: true`
-= one list per trip album) and `actions` (`id`, `name`, `icon`, `style`). The buttons write nothing yet.
+= one list per trip album) and `actions` (`id`, `name`, `icon`, `style`: primary, success (green), danger (red) or plain). The buttons write nothing yet.
 Websocket `gungors/immich_rules`, `gungors/immich_items` (`rule`, `list`), `gungors/immich_asset` (`id`);
 media at `/api/gungors/immich/<asset id>/thumbnail|video` (signed path, the Immich keys stay in HA).
 
