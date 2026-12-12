@@ -77,7 +77,7 @@
             }
           },
           "rule_face_kaan": {
-            "name": "Kaan adayları",
+            "name": "Yüz: Kaan",
             "description": "Videoda Kaan eşleşmesi.",
             "data": {
               "video_match": "Kişi eşleşme skoru (albüme girer)",
