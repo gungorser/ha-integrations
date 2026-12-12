@@ -6,7 +6,7 @@ do nothing yet. Rules are defined in YAML (`gungors/immich_rules.yaml` in the HA
 ha-configs): per rule its name, which photos it lists (an Immich `tag`, an `album`, or `trips`: one
 list per trip album) and its buttons.
 
-Websocket: `gungors/immich_rules` (rules, their lists and buttons), `gungors/immich_items`
+Websocket: `gungors/immich_rules` (rules, their lists and buttons), `gungors/immich_count` (`rule`: photos listed), `gungors/immich_items`
 (`rule`, `list`: asset ids, newest first), `gungors/immich_asset` (`id`: type, date, name, link).
 Media: `/api/gungors/immich/<id>/thumbnail|video`, fetched with the card's signed path.
 """
@@ -43,7 +43,7 @@ RULES_SCHEMA = vol.Schema({
     vol.Required("rules"): {
         cv.slug: vol.Schema({
             vol.Required("name"): cv.string,
-            vol.Optional("alias"): cv.string,  # shown under the name on the rule's tile (default: the id)
+            vol.Optional("description"): cv.string,  # shown under the name on the rule's tile
             vol.Optional("icon", default="mdi:image-multiple"): cv.icon,
             # which photos the rule lists: those with an Immich tag, those of an album, or one list
             # per gungors trip album
@@ -155,7 +155,7 @@ async def ws_rules(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
         connection.send_error(msg["id"], "bad_rules", str(err))
         return
     connection.send_result(msg["id"], {"rules": [
-        {"id": rid, "name": r["name"], "alias": r.get("alias", rid), "icon": r["icon"], "actions": r["actions"],
+        {"id": rid, "name": r["name"], "description": r.get("description", ""), "icon": r["icon"], "actions": r["actions"],
          "lists": rule_lists(manager, r, rid)}
         for rid, r in rules.items()
     ]})
@@ -179,6 +179,28 @@ async def ws_items(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
         connection.send_error(msg["id"], "failed", str(err))
         return
     connection.send_result(msg["id"], {"items": items})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "gungors/immich_count", vol.Required("rule"): str,
+})
+@websocket_api.async_response
+async def ws_count(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
+    """How many photos and videos a rule lists (all its lists together)."""
+    if (manager := _manager(hass, connection, msg)) is None:
+        return
+    try:
+        rules = await hass.async_add_executor_job(load_rules, hass)
+        if msg["rule"] not in rules:
+            raise ValueError(f"unknown rule {msg['rule']}")
+        rule = rules[msg["rule"]]
+        total = 0
+        for item in rule_lists(manager, rule, msg["rule"]):
+            total += len(await list_items(manager, rule, msg["rule"], item["id"]))
+    except (ValueError, ImmichError) as err:
+        connection.send_error(msg["id"], "failed", str(err))
+        return
+    connection.send_result(msg["id"], {"count": total})
 
 
 @websocket_api.websocket_command({
@@ -235,6 +257,6 @@ def async_setup_ui(hass: HomeAssistant) -> None:
     if data.get(DATA_UI):
         return
     data[DATA_UI] = True
-    for command in (ws_rules, ws_items, ws_asset):
+    for command in (ws_rules, ws_items, ws_count, ws_asset):
         websocket_api.async_register_command(hass, command)
     hass.http.register_view(ImmichMediaView())
