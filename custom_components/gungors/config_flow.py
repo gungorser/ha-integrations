@@ -166,6 +166,39 @@ def _videos_from_rules(old: dict[str, Any], saved: dict[str, dict[str, Any]]) ->
     return videos
 
 
+def _trip_values_from_conf(trips: dict[str, Any]) -> dict[str, Any]:
+    """Stored `trips:` -> the trip rule's settings (until saved there)."""
+    out: dict[str, Any] = {}
+    if "distance_km" in trips:
+        out["distance_km"] = trips["distance_km"]
+    advanced = {k: trips[k] for k in IMMICH_TRIPS_ADVANCED if k in trips}
+    if advanced:
+        out["advanced"] = advanced
+    return out
+
+
+def _trips_from_rule(old: dict[str, Any], saved: dict[str, Any]) -> dict[str, Any]:
+    """The trip rule's settings -> `trips:` (keys without a setting are kept)."""
+    advanced = saved.get("advanced") or {}
+    if not isinstance(advanced, dict):
+        raise vol.Invalid("trips")
+    keep = {k: v for k, v in (old.get("trips") or {}).items() if k not in IMMICH_TRIPS_ADVANCED}
+    return {**keep, **advanced, "distance_km": float(saved.get("distance_km", 50))}
+
+
+def _rule_inputs(rules: dict[str, dict[str, Any]], user_input: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The "Kurallar" section of the form -> {rule: {setting: value}}."""
+    given = user_input.get("rules") or {}
+    out: dict[str, dict[str, Any]] = {}
+    for rule_id, rule in rules.items():
+        settings = rule.get("settings") or {}
+        if settings:
+            out[rule_id] = {
+                k: given[f"{rule_id}{SEP}{k}"] for k in settings if f"{rule_id}{SEP}{k}" in given
+            }
+    return out
+
+
 def _rules_section(rules: dict[str, dict[str, Any]]) -> dict[Any, Any]:
     """One closed "Kurallar" section under the users: the settings of every rule of
     immich_rules.yaml, in the file's order, as `<rule>__<setting>` fields."""
@@ -225,20 +258,6 @@ def _immich_schema(conf: dict[str, Any], rules: dict[str, dict[str, Any]] | None
                 vol.Schema({vol.Optional("people"): selector.ObjectSelector()}),
                 {"collapsed": True},
             ),
-            vol.Required("trips"): section(
-                vol.Schema(
-                    {
-                        vol.Optional("distance_km", default=50): selector.NumberSelector(
-                            selector.NumberSelectorConfig(
-                                min=0, max=10000, step=1, unit_of_measurement="km",
-                                mode=selector.NumberSelectorMode.BOX,
-                            )
-                        ),
-                        vol.Optional("advanced"): selector.ObjectSelector(),
-                    }
-                ),
-                {"collapsed": True},
-            ),
             vol.Required("partou"): section(
                 vol.Schema(
                     {
@@ -258,7 +277,6 @@ def _immich_schema(conf: dict[str, Any], rules: dict[str, dict[str, Any]] | None
 
 def _immich_form_values(conf: dict[str, Any]) -> dict[str, Any]:
     """Stored immich -> suggested form values (secrets left out: empty keeps them)."""
-    trips = conf.get("trips") or {}
     partou = conf.get("partou") or {}
     return {
         "general": {
@@ -269,10 +287,6 @@ def _immich_form_values(conf: dict[str, Any]) -> dict[str, Any]:
         # only an admin can open it
         "users": {"users": [{"name": u, "key": k} for u, k in (conf.get("users") or {}).items()]},
         "people": {"people": conf.get("people") or {}},
-        "trips": {
-            **({"distance_km": trips["distance_km"]} if "distance_km" in trips else {}),
-            "advanced": {k: trips[k] for k in IMMICH_TRIPS_ADVANCED if k in trips},
-        },
         "partou": {
             **{k: partou[k] for k in ("username", "after") if k in partou},
             **({"password": partou["password"]} if partou.get("password") else {}),
@@ -280,7 +294,10 @@ def _immich_form_values(conf: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _immich_from_form(old: dict[str, Any], user_input: dict[str, Any]) -> dict[str, Any] | None:
+def _immich_from_form(
+    old: dict[str, Any], user_input: dict[str, Any], rule_values: dict[str, dict[str, Any]] | None = None,
+    rules: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
     """Form -> stored immich (validated); None when the address is empty (Immich off)."""
     general = user_input.get("general") or {}
     url = (general.get("url") or "").strip()
@@ -311,11 +328,16 @@ def _immich_from_form(old: dict[str, Any], user_input: dict[str, Any]) -> dict[s
     owner = general.get("owner")
     if owner and owner in users:
         conf["owner"] = owner
-    trips_in = user_input.get("trips") or {}
-    advanced = trips_in.get("advanced") or {}
-    if not isinstance(advanced, dict):
-        raise vol.Invalid("trips")
-    conf["trips"] = {**advanced, "distance_km": float(trips_in.get("distance_km", 50))}
+    conf["trips"] = dict(old.get("trips") or {})
+    settings_of = lambda rid: (rules or {}).get(rid, {}).get("settings", {})  # noqa: E731
+    if "distance_km" in settings_of("trip"):  # the trip rule's settings are `trips:`
+        conf["trips"] = _trips_from_rule(old, (rule_values or {}).get("trip") or {})
+    if "video_ml_url" in settings_of("face"):  # the face / face_kaan settings are `videos:`
+        videos = _videos_from_rules(old, rule_values or {})
+        if videos is None:
+            conf.pop("videos", None)
+        else:
+            conf["videos"] = videos
     partou_in = user_input.get("partou") or {}
     username = (partou_in.get("username") or "").strip()
     if username:
@@ -483,7 +505,7 @@ class GungorsOptionsFlow(OptionsFlow):
             placeholders["error"] = str(err)
         if user_input is not None:
             try:
-                conf = _immich_from_form(immich, user_input)
+                conf = _immich_from_form(immich, user_input, _rule_inputs(rules, user_input), rules)
             except vol.Invalid as err:
                 errors["base"] = "invalid"
                 placeholders["error"] = str(err.msg)
@@ -493,18 +515,12 @@ class GungorsOptionsFlow(OptionsFlow):
                 else:
                     options["immich"] = conf
                 self._save_rule_settings(options, rules, user_input)
-                if "video_ml_url" in (rules.get("face") or {}).get("settings", {}) and conf is not None:
-                    videos = _videos_from_rules(immich, options.get("immich_rules") or {})
-                    if videos is None:
-                        conf.pop("videos", None)
-                    else:
-                        conf["videos"] = videos
-                    options["immich"] = conf
                 if user_input.get("sync_now") and conf is not None:
                     self._sync_after_save()
                 return self.async_create_entry(data=options)
         values = _immich_form_values(immich)
         old_videos = _video_values_from_conf(immich.get("videos") or {})
+        old_videos["trip"] = _trip_values_from_conf(immich.get("trips") or {})
         rule_values: dict[str, Any] = {}
         for rule_id, rule in rules.items():
             saved = {**old_videos.get(rule_id, {}), **((options.get("immich_rules") or {}).get(rule_id) or {})}
