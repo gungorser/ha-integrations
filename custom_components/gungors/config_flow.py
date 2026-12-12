@@ -136,45 +136,49 @@ def _duration_selector() -> selector.DurationSelector:
     return selector.DurationSelector(selector.DurationSelectorConfig())
 
 
-# Settings of the `face` rule that drive the multi-frame video scan (video_faces.py): rule setting -> `videos:` key
-VIDEO_FACE_SETTINGS = {
-    "video_ml_url": "ml_url", "video_every": "every", "video_frames": "frames",
-    "video_match": "match", "video_maybe": "maybe",
+# Rule settings that drive the multi-frame video scan (video_faces.py): rule -> {setting: `videos:` key}
+VIDEO_RULE_SETTINGS = {
+    "face": {"video_ml_url": "ml_url", "video_every": "every", "video_frames": "frames"},
+    "face_kaan": {"video_match": "match", "video_maybe": "maybe"},
 }
+SEP = "__"  # field `<rule>__<setting>` in the "Kurallar" section
 
 
-def _video_values_from_conf(videos: dict[str, Any]) -> dict[str, Any]:
-    """Stored `videos:` -> the face rule's video settings (the old form section moved there)."""
-    return {name: videos[key] for name, key in VIDEO_FACE_SETTINGS.items() if key in videos}
+def _video_values_from_conf(videos: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Stored `videos:` -> the rules' video settings (until saved there)."""
+    return {
+        rule: {name: videos[key] for name, key in names.items() if key in videos}
+        for rule, names in VIDEO_RULE_SETTINGS.items()
+    }
 
 
-def _videos_from_rule(old: dict[str, Any], values: dict[str, Any]) -> dict[str, Any] | None:
-    """The face rule's video settings -> `videos:`; None when the ML address is empty (scan off)."""
-    ml_url = (values.get("video_ml_url") or "").strip()
+def _videos_from_rules(old: dict[str, Any], saved: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    """The rules' video settings -> `videos:`; None when the ML address is empty (scan off)."""
+    ml_url = (saved.get("face", {}).get("video_ml_url") or "").strip()
     if not ml_url:
         return None
     videos = {k: v for k, v in (old.get("videos") or {}).items() if k != "per_run"}
     videos["ml_url"] = ml_url
-    for name, key in VIDEO_FACE_SETTINGS.items():
-        if name != "video_ml_url" and values.get(name) is not None:
-            videos[key] = values[name]
+    for rule, names in VIDEO_RULE_SETTINGS.items():
+        for name, key in names.items():
+            if key != "ml_url" and saved.get(rule, {}).get(name) is not None:
+                videos[key] = saved[rule][name]
     return videos
 
 
-def _rule_sections(rules: dict[str, dict[str, Any]]) -> dict[Any, Any]:
-    """One closed section per rule that has `settings` (immich_rules.yaml), under the users."""
-    out: dict[Any, Any] = {}
+def _rules_section(rules: dict[str, dict[str, Any]]) -> dict[Any, Any]:
+    """One closed "Kurallar" section under the users: the settings of every rule of
+    immich_rules.yaml, in the file's order, as `<rule>__<setting>` fields."""
+    inner: dict[Any, Any] = {}
     for rule_id, rule in rules.items():
-        settings = rule.get("settings") or {}
-        if not settings:
-            continue
-        inner: dict[Any, Any] = {}
-        for key, item in settings.items():
+        for key, item in (rule.get("settings") or {}).items():
             default = item.get("default")
-            marker = vol.Optional(key, default=default) if default is not None else vol.Optional(key)
+            name = f"{rule_id}{SEP}{key}"
+            marker = vol.Optional(name, default=default) if default is not None else vol.Optional(name)
             inner[marker] = selector.selector(item["selector"])
-        out[vol.Required(f"rule_{rule_id}")] = section(vol.Schema(inner), {"collapsed": True})
-    return out
+    if not inner:
+        return {}
+    return {vol.Required("rules"): section(vol.Schema(inner), {"collapsed": True})}
 
 
 def _immich_schema(conf: dict[str, Any], rules: dict[str, dict[str, Any]] | None = None) -> vol.Schema:
@@ -216,7 +220,7 @@ def _immich_schema(conf: dict[str, Any], rules: dict[str, dict[str, Any]] | None
                 {"collapsed": True},
             ),
             vol.Required("users"): section(vol.Schema(user_fields), {"collapsed": True}),
-            **_rule_sections(rules or {}),
+            **_rules_section(rules or {}),
             vol.Required("people"): section(
                 vol.Schema({vol.Optional("people"): selector.ObjectSelector()}),
                 {"collapsed": True},
@@ -447,13 +451,17 @@ class GungorsOptionsFlow(OptionsFlow):
     def _save_rule_settings(
         self, options: dict[str, Any], rules: dict[str, dict[str, Any]], user_input: dict[str, Any]
     ) -> None:
-        """The rule sections of the Immich form -> `immich_rules`; an `on_save` box runs once."""
+        """The "Kurallar" section of the Immich form -> `immich_rules`; an `on_save` box runs once."""
+        given = user_input.get("rules")
+        if given is None:
+            return
         for rule_id, rule in rules.items():
             settings = rule.get("settings") or {}
-            given = user_input.get(f"rule_{rule_id}")
-            if not settings or given is None:
+            if not settings:
                 continue
-            values = {k: v for k, v in given.items() if k in settings}
+            values = {
+                k: given[f"{rule_id}{SEP}{k}"] for k in settings if f"{rule_id}{SEP}{k}" in given
+            }
             for key, item in settings.items():
                 if item.get("on_save") == "detect_faces" and values.get(key):
                     values[key] = False  # a one-time action, not a stored setting
@@ -485,12 +493,8 @@ class GungorsOptionsFlow(OptionsFlow):
                 else:
                     options["immich"] = conf
                 self._save_rule_settings(options, rules, user_input)
-                face_in = (
-                    user_input.get("rule_face") or {}
-                    if "video_ml_url" in (rules.get("face") or {}).get("settings", {}) else None
-                )
-                if face_in is not None and conf is not None:
-                    videos = _videos_from_rule(immich, face_in)
+                if "video_ml_url" in (rules.get("face") or {}).get("settings", {}) and conf is not None:
+                    videos = _videos_from_rules(immich, options.get("immich_rules") or {})
                     if videos is None:
                         conf.pop("videos", None)
                     else:
@@ -500,14 +504,15 @@ class GungorsOptionsFlow(OptionsFlow):
                     self._sync_after_save()
                 return self.async_create_entry(data=options)
         values = _immich_form_values(immich)
+        old_videos = _video_values_from_conf(immich.get("videos") or {})
+        rule_values: dict[str, Any] = {}
         for rule_id, rule in rules.items():
-            if rule.get("settings"):
-                saved = (options.get("immich_rules") or {}).get(rule_id) or {}
-                if rule_id == "face":  # until saved here, the old `videos:` values show
-                    saved = {**_video_values_from_conf(immich.get("videos") or {}), **saved}
-                values[f"rule_{rule_id}"] = {
-                    k: saved[k] for k in rule["settings"] if k in saved
-                }
+            saved = {**old_videos.get(rule_id, {}), **((options.get("immich_rules") or {}).get(rule_id) or {})}
+            for key in rule.get("settings") or {}:
+                if key in saved:
+                    rule_values[f"{rule_id}{SEP}{key}"] = saved[key]
+        if rule_values:
+            values["rules"] = rule_values
         return self.async_show_form(
             step_id="immich",
             data_schema=self.add_suggested_values_to_schema(
