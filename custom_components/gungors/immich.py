@@ -950,6 +950,20 @@ class ImmichManager:
 
     # one run
 
+    async def async_detect_faces(self) -> dict[str, str]:
+        """Queue Immich's face detection for every asset it has not looked at yet (admin keys only);
+        per user: `started` or the refusal."""
+        await self._ensure_users()
+        result: dict[str, str] = {}
+        for user, api in self._apis.items():
+            try:
+                await api.request("PUT", "/jobs/faceDetection", json={"command": "start", "force": False})
+                result[user] = "started"
+                break  # the queue is server-wide: one admin key is enough
+            except ImmichError as err:
+                result[user] = str(err)
+        return result
+
     async def async_run(self, force: bool = False) -> None:
         """One run; `force` (gungors.immich_run) also checks Partou outside its daily time."""
         if self.mode == MODE_OFF or self._running:
