@@ -313,7 +313,7 @@ async def test_mixin_value_saved_under_global_still_wins_until_resaved(hass: Hom
     assert entry2 is not None
 
 
-async def test_rule_settings_menu_and_form(hass: HomeAssistant, tmp_path) -> None:
+async def test_rule_settings_menu_and_form(hass: HomeAssistant, tmp_path, monkeypatch) -> None:
     (tmp_path / "gungors").mkdir()
     (tmp_path / "gungors" / "immich_rules.yaml").write_text("""
 rules:
@@ -324,6 +324,7 @@ rules:
     photos: {tag: rule/face/manual}
     settings:
       min_score: {name: Minimum skor, description: İkinci bakış eşiği, default: 0.5, selector: {number: {min: 0, max: 1, step: 0.05}}}
+      detect: {name: Algıla, on_save: detect_faces, default: false, selector: {boolean: {}}}
     buttons: []
   trip:
     name: Gezi
@@ -331,6 +332,16 @@ rules:
     buttons: []
 """)
     hass.config.config_dir = str(tmp_path)
+    started = []
+
+    async def detect(self):
+        started.append(1)
+        return {}
+
+    monkeypatch.setattr("custom_components.gungors.immich.ImmichManager.async_detect_faces", detect)
+    monkeypatch.setattr("custom_components.gungors.config_flow.async_get_manager",
+                        lambda hass: __import__("custom_components.gungors.immich", fromlist=["x"]).ImmichManager.__new__(
+                            __import__("custom_components.gungors.immich", fromlist=["x"]).ImmichManager))
     entry = await _entry(hass, {"immich": IMMICH})
     result = await hass.config_entries.options.async_init(entry.entry_id)
     result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "services"})
@@ -341,7 +352,9 @@ rules:
     assert result["step_id"] == "rule"
     assert "Yüz bulunmayanlar" in result["description_placeholders"]["rule"]
     assert "min_score" in result["description_placeholders"]["settings"]
-    result = await hass.config_entries.options.async_configure(result["flow_id"], {"min_score": 0.4})
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"min_score": 0.4, "detect": True})
     assert result["type"] == FlowResultType.CREATE_ENTRY
-    assert entry.options["immich_rules"] == {"face": {"min_score": 0.4}}
+    assert entry.options["immich_rules"] == {"face": {"min_score": 0.4, "detect": False}}
+    await hass.async_block_till_done()
+    assert started == [1]
     assert entry.options["immich"]["url"] == "http://immich"  # the rest is kept
