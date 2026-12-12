@@ -116,6 +116,8 @@ WORKFLOW_TRIGGER = "AssetMetadataExtraction"  # after EXIF (GPS for trips), befo
 WORKFLOW_STEP = "immich-plugin-core#webhook"
 UPLOAD_DEBOUNCE = 120  # s after the last webhook: a bulk upload is one run
 QUEUE_POLL = 60  # s between queue checks
+SYNC_WAIT_MAX = datetime.timedelta(hours=6)  # the Sync button waits this long for Immich and the video scan
+SYNC_POLL = 30  # s between checks while waiting
 QUEUE_WAIT_MAX = datetime.timedelta(minutes=30)  # then run anyway; the timer catches the rest
 QUEUE_UNREADABLE_WAIT = 600  # s to wait instead when the queues are not readable
 # Upload -> EXIF -> thumbnails -> face detection -> face recognition: all empty = faces known.
@@ -766,6 +768,7 @@ class ImmichManager:
         self.video_queue: dict[str, Any] = {}
         self._video_summary: dict[str, Any] = {}
         self._video_task: asyncio.Task | None = None
+        self._sync_task: asyncio.Task | None = None
         self._failed_this_scan: set[str] = set()  # failed videos wait for the next scan
         # run on upload: webhook -> debounce -> wait for the Immich queues -> run
         self._webhook_id: str | None = None
@@ -982,6 +985,50 @@ class ImmichManager:
             except ImmichError as err:
                 result[user] = str(err)
         return result
+
+    @callback
+    def async_sync(self) -> None:
+        """The Sync button: Immich face detection (Missing) and the video scan start together, the
+        run (rules, albums) follows when both are done (or after SYNC_WAIT_MAX, then partial)."""
+        if self.mode == MODE_OFF or self._running or (self._sync_task and not self._sync_task.done()):
+            return
+        self._sync_task = self.hass.async_create_background_task(self._sync(), "gungors immich sync")
+
+    def _stage(self, stage: str) -> None:
+        self.status = "çalışıyor"
+        self.summary = {**self.summary, "sync": {"aşama": stage}}
+        self._notify()
+
+    async def _sync(self) -> None:
+        self._stage("Immich yüz algılama ve video taraması")
+        await self._ensure_users()
+        partial = False
+        try:
+            if self.writing:
+                await self.async_detect_faces()  # `Missing`; a refusal (no admin key) is not fatal
+            if self.config["videos"].get("ml_url"):
+                self._start_video_scan()
+            api = self._apis.get(self.owner)
+            start = dt_util.utcnow()
+            idle = 0
+            while self.mode != MODE_OFF:
+                busy = await api.face_queue_busy() if api is not None else False
+                scanning = bool(self._video_task and not self._video_task.done())
+                idle = 0 if (busy or scanning) else idle + 1
+                if idle >= 2:
+                    break
+                if dt_util.utcnow() - start >= SYNC_WAIT_MAX:
+                    partial = True
+                    break
+                self._stage("Immich yüz algılama" if busy else "video taraması")
+                await asyncio.sleep(SYNC_POLL)
+        except ImmichError as err:
+            _LOGGER.warning("Immich sync wait failed: %s", err)
+        self._stage("kurallar")
+        await self.async_run(force=True)
+        if partial:
+            self.summary = {**self.summary, "sync": {"aşama": "kısmi: kuyruk hâlâ çalışıyor"}}
+            self._notify()
 
     async def async_run(self, force: bool = False) -> None:
         """One run; `force` (gungors.immich_run) also checks Partou outside its daily time."""

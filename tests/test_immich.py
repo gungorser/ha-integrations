@@ -226,6 +226,9 @@ class FakeApi:
     async def face_queue_busy(self):
         return self.s.busy
 
+    async def request(self, method, path, **kwargs):  # the Sync button starts Immich's detection
+        self.s.jobs = [*getattr(self.s, "jobs", []), (method, path, kwargs.get("json"))]
+
     async def queue_counts(self):
         return {"faceDetection": 4, "thumbnailGeneration": 1, "smartSearch": 9}
 
@@ -324,6 +327,7 @@ async def test_setup_from_yaml(hass: HomeAssistant, monkeypatch) -> None:
     from homeassistant.setup import async_setup_component  # noqa: PLC0415
 
     server = FakeImmich()
+    monkeypatch.setattr("custom_components.gungors.immich.SYNC_POLL", 0)
     monkeypatch.setattr(
         "custom_components.gungors.immich.ImmichApi",
         lambda _session, _url, key, _user="": FakeApi(server, {"k1": "sercan", "k2": "melike"}[key]),
@@ -345,6 +349,8 @@ async def test_setup_from_yaml(hass: HomeAssistant, monkeypatch) -> None:
     await hass.services.async_call(
         "button", "press", {"entity_id": "button.immich_sync"}, blocking=True
     )
+    await immich_module.async_get_manager(hass)._sync_task  # Immich Missing + video scan, then the run
+    assert ("PUT", "/jobs/faceDetection", {"command": "start", "force": False}) in server.jobs
     await hass.async_block_till_done()
     assert hass.states.get("sensor.immich_processing").attributes["last_run"] != before
 

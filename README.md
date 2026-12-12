@@ -721,3 +721,9 @@ person's score band; its Evet only adds `rule/recognize/ok` and the person album
 Recognized people (4.13.0): an Evet on the recognition page also records the picked people in gungors'
 own store (`.storage/gungors.immich`, `recognized: {asset: {people, u, at}}`; Immich gets no faces),
 besides the person albums and the `rule/recognize/ok` tag. The run summary shows `kayıtlı` (records).
+
+Sync (4.14.0): `button.immich_sync`, `gungors.immich_run` and "sync now" after saving the form run
+`async_sync`: Immich face detection (`Missing`, an admin key) and the video scan start together, the
+run (rules, albums) follows when Immich's face queue and the scan are idle (up to 6 h, then the summary
+says `sync: kısmi`). `sensor.immich_processing` stays `çalışıyor` with the stage in `summary.sync.aşama`.
+The upload hook is unchanged: Immich detects by itself, gungors runs after the queues are empty.
