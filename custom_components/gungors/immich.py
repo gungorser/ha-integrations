@@ -1,4 +1,4 @@
-"""Immich albums: person albums, trip albums and faceless new photos (`gungors: immich:`).
+"""Immich albums: person albums, trip albums, Partou uploads and video faces (`gungors: immich:`).
 
 ```yaml
 gungors:
@@ -14,10 +14,6 @@ gungors:
       detail: {turkey: state, turkiye: state, netherlands: city}
       names: {spain: ispanya}   # country -> name (over the built-in Turkish names)
       min_days: {netherlands: 2}  # shorter trips mostly in that country are no trips
-    faceless:
-      wait_hours: 24
-      home: keep                # keep | trash | delete (outside trips)
-      trip: album               # album | keep | trash | delete (trip photos)
     videos:                     # faces on several video frames (video_faces.py)
       ml_url: http://immich-machine-learning:3003
       match: 0.5                # similarity -> person album
@@ -31,12 +27,11 @@ gungors:
 
 Partou: new items of each child's Partou album are uploaded to the owner's library, once,
 into monthly albums `kaan_partou_mart_2026` (capture month). This writes in every mode but
-`Kapalı` (also in `Deneme`); the uploads stay out of the person, trip and faceless rules.
+`Kapalı` (also in `Deneme`); the uploads stay out of the person and trip rules.
 
 There is no mode switch any more (`select.immich` went away in 3.13.0): the rules always write;
-run them with `button.immich_sync` or `gungors.immich_run`. What happens to faceless photos
-is `faceless: home:` (keep, the default; trash; delete) and `faceless: trip:` (album, the
-default: into the trip album like any trip photo; keep; trash; delete) in Configure > Immich.
+run them with `button.immich_sync` or `gungors.immich_run`. The rules of `immich_rules.yaml`
+(immich_ui.py) run after these; the old faceless rule is gone (4.5.0).
 A run every `scan_interval` seconds (600; 0 = no timer) and on `button.immich_sync`
 or `gungors.immich_run`:
 
@@ -56,15 +51,6 @@ or `gungors.immich_run`:
   a country with fewer than `name_min_photos` (2) photos (a stopover) is left out of the name.
   An open trip's album is renamed once it closes if the
   name changed and nobody renamed it meanwhile.
-- Faceless: images uploaded after the first run (never the existing library),
-  `wait_hours` after upload and with the face detection queue empty, with no face
-  found, not a favourite, not archived and in no album of their own: `home` (outside
-  trips) or `trip` (a trip photo) decides: `album` (trips only) -> stays in the trip
-  album, `keep` -> left as it is (a trip photo stays out of the trip album), `trash` ->
-  the Immich trash (recoverable for 30 days), `delete` -> deleted for good. Unless
-  `trip` is `album`, a new image joins its trip album only once it has a face (or is
-  skipped). Videos are never touched. (Before 1.25.0 faceless photos went to a
-  `check_before_delete` album; that album is left as it is.)
 - `share_albums: true`: every album a user owns (also ones made by hand or by the
   phone app) is shared with the other users as editors; the old faceless albums stay
   private.
@@ -122,14 +108,7 @@ MODE_DRY = "Deneme"
 MODE_ALBUM = "Albüm"
 MODE_TRASH = "Albüm + çöp"  # before 1.21.0; restored as MODE_ALBUM (faceless actions decide now)
 MODES = [MODE_OFF, MODE_DRY, MODE_ALBUM]
-# What happens to a faceless new photo, at home and on a trip (Configure > Immich).
-FACELESS_ALBUM = "album"    # trips only: into the trip album like any trip photo (default)
-FACELESS_KEEP = "keep"      # left as it is, out of any album (the default at home)
-FACELESS_TRASH = "trash"    # Immich trash (recoverable for 30 days)
-FACELESS_DELETE = "delete"  # deleted for good
-FACELESS_ACTIONS = [FACELESS_ALBUM, FACELESS_KEEP, FACELESS_TRASH, FACELESS_DELETE]
 OLD_FACELESS_ALBUM = "check_before_delete"  # the faceless album before 1.25.0 (stays private)
-FACELESS_HOME_ACTIONS = [FACELESS_KEEP, FACELESS_TRASH, FACELESS_DELETE]
 # Run on upload (`on_upload`): an Immich workflow per user posts to an HA webhook.
 WORKFLOW_NAME = "gungors"
 WORKFLOW_TRIGGER = "AssetMetadataExtraction"  # after EXIF (GPS for trips), before faces
@@ -140,13 +119,6 @@ QUEUE_WAIT_MAX = datetime.timedelta(minutes=30)  # then run anyway; the timer ca
 QUEUE_UNREADABLE_WAIT = 600  # s to wait instead when the queues are not readable
 # Upload -> EXIF -> thumbnails -> face detection -> face recognition: all empty = faces known.
 PIPELINE_QUEUES = ("metadataExtraction", "thumbnailGeneration", "faceDetection", "facialRecognition")
-# Faceless decisions that let a trip photo into its trip album.
-TRIP_ALBUM_DECISIONS = {"face", "skip", FACELESS_ALBUM}
-
-
-def _home_action(value: Any) -> str:
-    """`album` at home (before 1.25.0: the faceless album) is `keep` now."""
-    return FACELESS_KEEP if value == FACELESS_ALBUM else value
 MONTHS = ["ocak", "subat", "mart", "nisan", "mayis", "haziran", "temmuz", "agustos", "eylul",
           "ekim", "kasim", "aralik"]
 
@@ -265,16 +237,9 @@ IMMICH_SCHEMA = vol.Schema(
                 vol.Optional("max_mb", default=500): vol.Coerce(float),
             }
         ),
-        vol.Optional("faceless", default={}): vol.Schema(
-            {
-                vol.Optional("album"): cv.string,  # before 1.25.0; unused
-                vol.Optional("home", default=FACELESS_KEEP): vol.All(
-                    _home_action, vol.In(FACELESS_HOME_ACTIONS)
-                ),
-                vol.Optional("trip", default=FACELESS_ALBUM): vol.In(FACELESS_ACTIONS),
-                vol.Optional("wait_hours", default=24): vol.Coerce(float),
-            }
-        ),
+        # the old faceless rule is gone (4.5.0, replaced by the `face` rule of immich_rules.yaml);
+        # a stored `faceless:` is still accepted and ignored
+        vol.Optional("faceless"): dict,
     }
 )
 
@@ -796,7 +761,7 @@ class ImmichManager:
 
     async def async_start(self) -> None:
         self._state = await self._store.async_load() or {}
-        for key in ("albums", "added", "faceless", "partou", "video_refs", "videos"):
+        for key in ("albums", "added", "partou", "video_refs", "videos"):
             self._state.setdefault(key, {})
         self._state.setdefault("trips", [])
         self._apply_config()
@@ -996,10 +961,6 @@ class ImmichManager:
         summary: dict[str, Any] = {"mode": self.mode}
         uploads, self._uploads = self._uploads, 0
         try:
-            if "since" not in self._state:
-                # Faceless photos are only looked at from the first run on.
-                self._state["since"] = now.isoformat()
-                await self._store.async_save(self._state)
             await self._ensure_users()
             if self.config.get("partou"):
                 summary["partou"] = await self._run_partou(now, force)
@@ -1011,7 +972,6 @@ class ImmichManager:
             }
             summary["people"], summary["people_users"] = await self._run_people()
             trips, summary["trips"] = await self._run_trips()
-            summary["faceless"] = await self._run_faceless(now, trips)
             from .immich_ui import run_rules  # noqa: PLC0415  (immich_ui imports this module)
 
             summary["rules"] = await run_rules(self)
@@ -1156,27 +1116,6 @@ class ImmichManager:
             result[album_name] = new
         return result, found_by
 
-    def _held_from_trips(self) -> set[str]:
-        """New images that may not join a trip album (yet): faceless `trip` is not `album`.
-
-        Undecided ones wait for the faceless rule; `keep`, `trash` and `delete` never join.
-        """
-        if self.config["faceless"]["trip"] == FACELESS_ALBUM:
-            return set()
-        since = _parse_time(self._state.get("since"))
-        if since is None:
-            return set()
-        decided: dict[str, str] = self._state["faceless"]
-        return {
-            point.id
-            for index in self._index.values()
-            for point in index.values()
-            if point.image
-            and point.uploaded is not None
-            and point.uploaded > since
-            and decided.get(point.id) not in TRIP_ALBUM_DECISIONS
-        }
-
     async def _run_trips(self) -> tuple[list[Trip], list[str]]:
         conf = self.config["trips"]
         detail = {**DEFAULT_DETAIL, **conf["detail"]}
@@ -1191,7 +1130,6 @@ class ImmichManager:
             conf["max_gap_days"],
             conf["min_assets"],
         )
-        held = self._held_from_trips()
         stored: list[dict[str, Any]] = self._state["trips"]
         taken = {t["name"] for t in stored}
         lines: list[str] = []
@@ -1228,7 +1166,7 @@ class ImmichManager:
                 record["album"] = album_id
             new = 0
             for user, ids in trip.assets.items():
-                new += await self._add(album_id, user, ids - held)
+                new += await self._add(album_id, user, ids)
             lines.append(
                 f"{record['name']}: {trip.start.date()}..{trip.end.date()}, "
                 f"{len(trip.all_assets())} foto/video ("
@@ -1259,7 +1197,7 @@ class ImmichManager:
                 members = [u.get("user", {}).get("id") for u in album.get("albumUsers") or []]
                 if not members or members[0] != me or album["id"] in faceless:
                     continue
-                if album.get("albumName") == self.config["faceless"].get("album", OLD_FACELESS_ALBUM):
+                if album.get("albumName") == OLD_FACELESS_ALBUM:
                     continue
                 missing = [uid for uid in self._user_ids.values() if uid not in members]
                 if not missing:
@@ -1308,7 +1246,6 @@ class ImmichManager:
                     taken = taken or item_day(item, tz)
                     asset_id = await immich.upload(data, file_name(item), taken)
                     uploaded[item["id"]] = asset_id
-                    self._state["faceless"][asset_id] = "partou"
                     month = f"{prefix}_{MONTHS[taken.month - 1]}_{taken.year}"
                     months.setdefault(month, set()).add(asset_id)
                     if len(uploaded) % 25 == 0:
@@ -1326,79 +1263,6 @@ class ImmichManager:
             self._partou_writing = False
             await self._store.async_save(self._state)
         return result
-
-    # faceless
-
-    async def _run_faceless(self, now: datetime.datetime, trips: list[Trip]) -> dict[str, int]:
-        conf = self.config["faceless"]
-        decided: dict[str, str] = self._state["faceless"]
-        managed = set(self._state["albums"].values())
-        in_trip = set().union(*(t.all_assets() for t in trips)) if trips else set()
-        busy = await self._apis[self.owner].face_queue_busy()
-        counts = Counter()
-        for user, api in self._apis.items():
-            album_ids = {
-                aid for key, aid in self._state["albums"].items() if key == f"faceless:{user}"
-            }
-            to_album: list[str] = []
-            to_trash: list[str] = []
-            to_delete: list[str] = []
-            assets = self._own(
-                user, await api.search({"type": "IMAGE", "createdAfter": self._state["since"]})
-            )
-            for asset in assets:
-                aid = asset["id"]
-                if aid in decided:
-                    continue
-                uploaded = _parse_time(asset.get("createdAt"))
-                if (
-                    uploaded is None
-                    or now - uploaded < datetime.timedelta(hours=conf["wait_hours"])
-                    or busy
-                ):
-                    counts["bekliyor"] += 1
-                    continue
-                if (
-                    asset.get("isFavorite")
-                    or asset.get("isArchived")
-                    or asset.get("visibility", "timeline") != "timeline"
-                ):
-                    self._decide(aid, "skip")
-                    continue
-                if await api.faces(aid):
-                    self._decide(aid, "face")
-                    continue
-                albums = {a["id"] for a in await api.albums(assetId=aid)}
-                if albums - managed - album_ids:
-                    self._decide(aid, "skip")
-                    continue
-                action = conf["trip"] if aid in in_trip else _home_action(conf["home"])
-                if action == FACELESS_TRASH:
-                    to_trash.append(aid)
-                elif action == FACELESS_DELETE:
-                    to_delete.append(aid)
-                elif action == FACELESS_KEEP:
-                    counts["kalsın"] += 1
-                    self._decide(aid, "keep")
-                else:  # album (trips only): the trip run adds it like any trip photo
-                    to_album.append(aid)
-                    self._decide(aid, FACELESS_ALBUM)
-            if self.writing and to_trash:
-                await api.trash(to_trash)
-                for aid in to_trash:
-                    self._decide(aid, "trash")
-            if self.writing and to_delete:
-                await api.trash(to_delete, force=True)
-                for aid in to_delete:
-                    self._decide(aid, "delete")
-            counts["albüme"] += len(to_album)
-            counts["çöpe"] += len(to_trash)
-            counts["silinecek" if not self.writing else "silindi"] += len(to_delete)
-        return {k: v for k, v in counts.items() if v}
-
-    def _decide(self, asset_id: str, decision: str) -> None:
-        if self.writing:
-            self._state["faceless"][asset_id] = decision
 
     # videos (faces on more than Immich's one preview frame; video_faces.py)
 

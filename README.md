@@ -82,7 +82,7 @@ Each form saves on submit:
 - Ev konfigürasyonu (3.0.0): the fields of the fixed classes (one section each). Each mixin of a fixed class (`home_times`, `cover_insulation`, `frost_protection`) has its own section too, its values saved under its own name; the section title is in `translations/*.json` (`sections`). Program mixins are asked in the program card instead.
   The classes themselves are YAML, `gungors: defaults:` (ha-configs `gungors/packages/gungors.yaml`,
   since 3.0.3; `gungors.reload` applies a change; without it the built-in `defaults.yaml`).
-- Services > Immich: sections general, users, people, trips, faceless photos, Partou. Users are a list (add /
+- Services > Immich: sections general, users, people, trips, Partou. Users are a list (add /
   remove, name + API key; HA's list editor also edits it as YAML); a stored key shows empty and
   stays when left empty. People and the trip details are YAML fields. An empty address turns
   Immich off.
@@ -500,7 +500,7 @@ own checks. Rules live in `gungors/immich_rules.yaml` of the HA config folder (h
 `description`, `icon` (tile), `title`, `explanation`, `photos` (one of `tag`, `album`, `trips: true`
 = one list per trip album), `progress: {of: [tags]}` (the "(24/155)"), `buttons` (`id`, `text`, `icon`,
 `style` primary / success / danger / plain, `confirm`, `action`: `remove_tag`, `add_tag`, `trash: true`
-= Immich trash, restorable; a button without `action` is disabled), `settings` (HA field schema like the class
+= Immich trash, restorable; `trash: <setting slug>` lets a rule setting choose `trash` or `delete` (permanent, `force`); a button without `action` is disabled), `settings` (HA field schema like the class
 fields: `name`, `description`, `default`, `selector`; asked in Configure > Services > Kural ayarları, one page per rule,
 saved under the entry's `immich_rules`) and `run`: `check: face`, `found`
 and `missing` tags. `run` is applied by every gungors Immich run (after an upload through the Immich
@@ -535,16 +535,7 @@ through the Immich API, with one API key per Immich user (faces and photos are p
   the photos or a country with fewer than `name_min_photos` (2) photos (a stopover) is left out of the name; `_2` on a clash. `min_days: {netherlands: 2}`: a trip mostly
   in that country that spans fewer calendar days is not a trip. A trip's album opens with its
   first photo and is renamed once at its end if the name changed and nobody renamed it.
-- Faceless: images uploaded after the first run, `wait_hours` after upload, with Immich's face
-  detection queue empty and no face found, not a favourite, not archived and in no album of their
-  own: `faceless.home` (outside trips: `keep` by default, `trash`, `delete`) or `faceless.trip`
-  (trip photos: `album` by default, `keep`, `trash`, `delete`) decides. `album` -> into the trip
-  album like any trip photo, `keep` -> left as it is in no album (a trip photo stays out of the
-  trip album), `trash` -> the Immich trash (restorable for 30 days), `delete` -> deleted for
-  good. Unless `faceless.trip` is `album`, a new image joins its trip album only after the
-  faceless check (a face found, or skipped). Configure > Immich has a dropdown for each. Videos
-  are never touched. Before 1.25.0 faceless photos went to a `check_before_delete` album (and
-  `home: album` reads as `keep` now); that album is left as it is.
+- The old faceless rule (`faceless:`, 1.25.0-4.4.0) is gone since 4.5.0: the `face` rule of `immich_rules.yaml` replaces it. A stored `faceless:` is ignored.
 - Faces in videos (`videos:` with `ml_url`, Configure > Immich > Videolarda yüz; `video_faces.py`):
   Immich looks for faces on one preview frame of a video, so a video without the person in that
   frame never reaches the person album. gungors takes up to `frames` (10) frames per video, one
@@ -567,7 +558,7 @@ through the Immich API, with one API key per Immich user (faces and photos are p
   recognition; per queue in the attributes), polled every minute: a new photo reaches the person
   albums after these. `sensor.immich_processing` is `çalışıyor` during a run.
 - There is no mode switch (`select.immich` was removed in 3.13.0): the rules always write, `Deneme` is gone. `sensor.immich_processing` ("Immich işleme"; `sensor.immich` before 1.34.0, renamed in place) (`çalışıyor` / `tamam` / `hata`) carries the last run: new assets
-  per person album, the trips (name, dates, assets, new ones), the faceless counts, the error.
+  per person album, the trips (name, dates, assets, new ones), the rule counts, the error.
   A run every `scan_interval` (600 s; `0`: no timer), on
   `button.immich_sync`, on `gungors.immich_run` and, with `on_upload`, after uploads.
 - Run on upload (`on_upload: true`, Configure > Immich > Genel "Yeni fotoğraf yüklenince
@@ -581,7 +572,7 @@ through the Immich API, with one API key per Immich user (faces and photos are p
   `facialRecognition` queues are empty on two checks in a row (`QUEUE_POLL` 60 s apart, at most
   30 min; 10 min when the queues are not readable) and runs. A face Immich recognises later
   (deferred faces, a manual assignment) is picked up by the next run: the person rule searches
-  all assets of the person every run. The timer keeps running (faceless `wait_hours`, missed
+  all assets of the person every run. The timer keeps running (missed
   calls); with `on_upload` an hour is enough. Turning it off disables the workflows. The API
   keys need `workflow.read`, `workflow.create` and `workflow.update`; a refusal shows per user
   on `sensor.immich_processing` `upload` (`durum`, `workflow`, `adres`, `son_yükleme`, `yeni`: calls
@@ -589,14 +580,13 @@ through the Immich API, with one API key per Immich user (faces and photos are p
 - `share_albums: true`: every album a user owns (also ones made by hand or by the phone app) is
   shared with the other users as editors; the old faceless albums stay private.
 - Each asset is added to an album once (`.storage/gungors.immich`): one removed by hand stays out;
-  a faceless decision is final.
 - Partou (`partou:` with `username`, `password`, optional `albums: {Kaan: kaan_partou}`, `after:
   "18:00"`, `partou.py`): once a day after `after` (local) and on `gungors.immich_run` /
   `button.immich_sync`, the photos and videos of each child's album in the Partou parent portal
   (full size, 2400 px) are uploaded to the `owner`'s library, each Partou item once
   (`.storage`), with the EXIF capture time (videos: the portal's day at noon) and into monthly
   albums `kaan_partou_mart_2026`. This always writes.
-  The uploads stay out of the person, trip and faceless rules. `sensor.immich_processing` `partou`: per
+  The uploads stay out of the person and trip rules. `sensor.immich_processing` `partou`: per
   child `toplam`, `yeni`, `albümler`, or `hata`.
 
 ## Budget Thuis

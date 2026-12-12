@@ -148,7 +148,6 @@ def _immich_input(**changes) -> dict:
         "users": {"users": [{"name": "sercan", "key": ""}, {"name": "melike", "key": ""}]},
         "people": {"people": {"Kaan": "Kaan"}},
         "trips": {"distance_km": 60, "advanced": {"min_days": {"netherlands": 2}}},
-        "faceless": {"home": "trash", "trip": "album", "wait": {"hours": 24, "minutes": 0, "seconds": 0}},
         "videos": {"match": 0.5, "maybe": 0},
         "partou": {"username": "a@b.c", "password": "********", "after": "18:00:00"},
     }
@@ -174,7 +173,6 @@ async def test_immich_form_keeps_secrets_and_adds_a_user(hass: HomeAssistant) ->
     assert immich["partou"]["after"] == "18:00"
     assert immich["trips"] == {"min_days": {"netherlands": 2}, "distance_km": 60.0}
     assert immich["share_albums"] is True
-    assert immich["faceless"]["home"] == "trash" and immich["faceless"]["trip"] == "album"
 
 
 async def test_immich_form_removes_a_user_and_turns_off(hass: HomeAssistant) -> None:
@@ -217,11 +215,10 @@ async def test_immich_form_new_user_needs_a_key(hass: HomeAssistant) -> None:
 async def test_immich_form_holds_secrets_and_durations(hass: HomeAssistant) -> None:
     from custom_components.gungors.config_flow import _immich_form_values
 
-    values = _immich_form_values({**IMMICH, "scan_interval": 600, "faceless": {"wait_hours": 36}})
+    values = _immich_form_values({**IMMICH, "scan_interval": 600})
     assert values["partou"]["password"] == "pw"
     assert values["users"]["users"][0] == {"name": "sercan", "key": "k1"}
     assert values["general"]["scan_interval"] == {"hours": 0, "minutes": 10, "seconds": 0}
-    assert values["faceless"]["wait"] == {"hours": 36, "minutes": 0, "seconds": 0}
 
 
 async def test_sync_now_checkbox_saves_and_starts_the_run(hass: HomeAssistant, monkeypatch) -> None:
