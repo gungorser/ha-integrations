@@ -58,26 +58,26 @@
               "users": "Her kullanıcı için bir ad ve o kullanıcının Immich API anahtarı (Immich > Hesap ayarları > API anahtarları). Kayıtlı anahtar gizli görünür, göz simgesiyle açılır."
             }
           },
-          "rule_face": {
-            "name": "Kural: Yüz",
-            "description": "Yüz kuralının ayarları.",
+          "rules": {
+            "name": "Kurallar",
+            "description": "Foto sayfasındaki kuralların ayarları, kural sırasıyla. Her ayar başında kuralının adı yazar.",
             "data": {
-              "delete_mode": "Silinen fotoğraflar nereye gitsin",
-              "detect_faces": "Immich yüz algılamayı başlat",
-              "video_ml_url": "Videolarda yüz: Immich makine öğrenmesi adresi",
-              "video_every": "Videoda kare sıklığı (saniye)",
-              "video_frames": "Videodan en çok kaç kare",
-              "video_match": "Kişi eşleşme skoru (albüme girer)",
-              "video_maybe": "Aday skoru (aday albüme girer, 0 = kapalı)"
+              "face__delete_mode": "Yüz: Silinen fotoğraflar nereye gitsin",
+              "face__detect_faces": "Yüz: Immich yüz algılamayı başlat",
+              "face__video_ml_url": "Yüz, video: Immich makine öğrenmesi adresi",
+              "face__video_every": "Yüz, video: kare sıklığı (saniye)",
+              "face__video_frames": "Yüz, video: en çok kaç kare",
+              "face_kaan__video_match": "Kaan adayları: Kişi eşleşme skoru (albüme girer)",
+              "face_kaan__video_maybe": "Kaan adayları: Aday skoru (aday albüme girer, 0 = kapalı)"
             },
             "data_description": {
-              "delete_mode": "Sil butonuna basılınca fotoğraf: çöp kutusuna gider (Immich'te ayarlı süre içinde geri alınır) ya da kalıcı silinir (geri alınamaz).",
-              "detect_faces": "Kaydedince Immich'te Face Detection işi \"Missing\" modunda başlar: sadece henüz taranmamış fotoğraflar. Bittikten sonra Sync'e bas.",
-              "video_ml_url": "Immich videoda yüzü tek karede arar. Dolu olursa gungors her videodan birkaç kare alıp Immich'in kendi yüz modeline sorar (dışarıya bir şey gitmez). Boş = video taraması kapalı.",
-              "video_every": "Kaç saniyede bir kare alınsın (varsayılan 3). Düşürmek taramayı yavaşlatır ve işlemciyi yorar. Değişiklik sadece henüz taranmamış videolarda geçerli; taranmış videolar yeniden taranmaz.",
-              "video_frames": "Bir videodan alınacak en çok kare sayısı (varsayılan 10).",
-              "video_match": "Bu skor ve üstü: video kişinin albümüne girer (varsayılan 0.5). Skorlar videoyla birlikte saklanır, değiştirince yeniden taranmaz.",
-              "video_maybe": "Bu skor ile eşleşme skoru arasındaki videolar kişi_aday albümüne girer; 0 kapatır."
+              "face__delete_mode": "Sil butonuna basılınca fotoğraf: çöp kutusuna gider (Immich'te ayarlı süre içinde geri alınır) ya da kalıcı silinir (geri alınamaz).",
+              "face__detect_faces": "Kaydedince Immich'te Face Detection işi \"Missing\" modunda başlar: sadece henüz taranmamış fotoğraflar. Bittikten sonra Sync'e bas.",
+              "face__video_ml_url": "Immich videoda yüzü tek karede arar. Dolu olursa gungors her videodan birkaç kare alıp Immich'in kendi yüz modeline sorar (dışarıya bir şey gitmez). Boş = video taraması kapalı.",
+              "face__video_every": "Kaç saniyede bir kare alınsın (varsayılan 3). Düşürmek taramayı yavaşlatır ve işlemciyi yorar. Değişiklik sadece henüz taranmamış videolarda geçerli; taranmış videolar yeniden taranmaz.",
+              "face__video_frames": "Bir videodan alınacak en çok kare sayısı (varsayılan 10).",
+              "face_kaan__video_match": "Bu skor ve üstü: video kişinin albümüne girer (varsayılan 0.5). Skorlar videoyla birlikte saklanır, değiştirince yeniden taranmaz.",
+              "face_kaan__video_maybe": "Bu skor ile eşleşme skoru arasındaki videolar kişi_aday albümüne girer; 0 kapatır."
             }
           },
           "people": {
