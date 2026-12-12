@@ -43,6 +43,7 @@ RULES_SCHEMA = vol.Schema({
     vol.Required("rules"): {
         cv.slug: vol.Schema({
             vol.Required("name"): cv.string,
+            vol.Optional("alias"): cv.string,  # shown under the name on the rule's tile (default: the id)
             vol.Optional("icon", default="mdi:image-multiple"): cv.icon,
             # which photos the rule lists: those with an Immich tag, those of an album, or one list
             # per gungors trip album
@@ -154,7 +155,7 @@ async def ws_rules(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
         connection.send_error(msg["id"], "bad_rules", str(err))
         return
     connection.send_result(msg["id"], {"rules": [
-        {"id": rid, "name": r["name"], "icon": r["icon"], "actions": r["actions"],
+        {"id": rid, "name": r["name"], "alias": r.get("alias", rid), "icon": r["icon"], "actions": r["actions"],
          "lists": rule_lists(manager, r, rid)}
         for rid, r in rules.items()
     ]})
