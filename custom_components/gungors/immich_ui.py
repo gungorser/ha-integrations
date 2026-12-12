@@ -89,6 +89,9 @@ RULE_SCHEMA = vol.Schema({
         vol.Required("check"): vol.In(("face",)),  # a face was found (Immich's face detection)
         vol.Required("found"): TAG,
         vol.Required("missing"): TAG,
+        # also decide videos, from gungors' own multi-frame scan record (video_faces.py; Immich only
+        # sees one preview frame): a scanned video with a face -> `found`, none -> `missing`
+        vol.Optional("videos", default=False): bool,
     }),
 })
 RULES_SCHEMA = vol.Schema({vol.Required("rules"): {cv.slug: RULE_SCHEMA}})
@@ -347,6 +350,17 @@ async def run_rules(manager: ImmichManager) -> dict[str, Any]:
                 if asset["id"] in done and asset["id"] not in recheck:
                     continue
                 (found if await has_face(api, asset["id"]) else missing).append(asset["id"])
+            if run["videos"]:
+                scans = manager._state.get("videos") or {}
+                for asset in manager._own(user, await api.search({"type": "VIDEO"})):
+                    if asset.get("isTrashed") or asset.get("visibility", "timeline") != "timeline":
+                        continue
+                    record = scans.get(asset["id"])
+                    if not record or "faces" not in record:
+                        continue  # not scanned yet (or too big / failed): left alone
+                    if asset["id"] in done and asset["id"] not in recheck:
+                        continue
+                    (found if record["faces"] else missing).append(asset["id"])
             again = [aid for aid in missing if aid in done]  # still `missing`: nothing to write
             missing = [aid for aid in missing if aid not in done]
             moved = [aid for aid in found if aid in done]    # `missing` before, a face now
