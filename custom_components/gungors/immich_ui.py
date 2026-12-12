@@ -53,31 +53,35 @@ BUTTON_SCHEMA = vol.Schema({
         vol.Length(min=1),
     ),
 })
+PHOTOS = vol.All(
+    vol.Schema({
+        vol.Exclusive("tag", "src"): TAG,
+        vol.Exclusive("album", "src"): cv.string,
+        vol.Exclusive("trips", "src"): True,
+    }),
+    vol.Length(min=1),
+)
+# the rule's page on the Foto tab; every key not written falls back to `defaults: dashboard:` of the file
+DASHBOARD_SCHEMA = vol.Schema({
+    vol.Optional("title"): cv.string,        # heading of the page (default: the rule's name)
+    vol.Optional("explanation", default=""): cv.string,  # between the photo and the buttons
+    # which photos the page lists: those with an Immich tag, those of an album, or one list per
+    # gungors trip album
+    vol.Required("photos"): PHOTOS,
+    # progress "(listed / of)": `of` = tags whose photos together are the whole (e.g. ok + manual)
+    vol.Optional("progress"): vol.Any(None, vol.Schema({vol.Required("of"): [TAG]})),
+    vol.Optional("buttons", default=list): [BUTTON_SCHEMA],
+})
 RULE_SCHEMA = vol.Schema({
     vol.Required("name"): cv.string,
     vol.Optional("description", default=""): cv.string,  # under the name on the rule's tile
     vol.Optional("icon", default="mdi:image-multiple"): cv.icon,
-    vol.Optional("title"): cv.string,        # heading of the rule's page (default: name)
-    vol.Optional("explanation", default=""): cv.string,  # between the photo and the buttons
-    # which photos the rule lists: those with an Immich tag, those of an album, or one list
-    # per gungors trip album
-    # `ui: false`: a rule with settings and a run but no page on the Foto tab (no photos, no buttons)
-    vol.Optional("ui", default=True): bool,
-    vol.Optional("photos", default=lambda: {}): vol.Any(
-        {},
-        vol.All(
-        vol.Schema({
-            vol.Exclusive("tag", "src"): TAG,
-            vol.Exclusive("album", "src"): cv.string,
-            vol.Exclusive("trips", "src"): True,
-        }),
-        vol.Length(min=1),
-        ),
-    ),
-    # progress "(listed / of)": `of` = tags whose photos together are the whole (e.g. ok + manual)
-    vol.Optional("progress"): vol.Schema({vol.Required("of"): [TAG]}),
-    # settings of the rule, asked in Configure > Services > Kural ayarları (HA field schema like the
-    # class fields: name, description, default, selector); saved under the entry's `immich_rules`
+    # `dashboard: null`: no page and no tile on the Foto tab (settings and `run` only); left out:
+    # the page of `defaults: dashboard:`
+    vol.Optional("dashboard"): vol.Any(None, DASHBOARD_SCHEMA),
+    # settings of the rule, asked in Configure > Services > Immich (one section per rule; HA field
+    # schema like the class fields: name, description, default, selector); saved under the entry's
+    # `immich_rules`
     vol.Optional("settings", default={}): {cv.slug: vol.Schema({
         vol.Required("name"): cv.string,
         vol.Optional("description", default=""): cv.string,
@@ -87,7 +91,6 @@ RULE_SCHEMA = vol.Schema({
         # Immich's face detection for the assets it has not looked at yet
         vol.Optional("on_save"): vol.In(("detect_faces",)),
     })},
-    vol.Optional("buttons", default=list): [BUTTON_SCHEMA],
     # the rule itself, applied to every new image (Immich workflow) and on the sync button:
     # an image without a tag of `found` or `missing` is checked and gets one of them
     vol.Optional("run"): vol.Schema({
@@ -99,19 +102,59 @@ RULE_SCHEMA = vol.Schema({
         vol.Optional("videos", default=False): bool,
     }),
 })
-RULES_SCHEMA = vol.Schema({vol.Required("rules"): {cv.slug: RULE_SCHEMA}})
+RULES_SCHEMA = vol.Schema({
+    vol.Optional("defaults", default=dict): dict,   # the common base every rule derives from
+    vol.Required("rules"): {cv.slug: dict},
+})
+
+
+def _fill(value: Any, rule_id: str, name: str) -> Any:
+    """`{rule}` and `{name}` in the strings of a default."""
+    if isinstance(value, str):
+        return value.replace("{rule}", rule_id).replace("{name}", name)
+    if isinstance(value, dict):
+        return {k: _fill(v, rule_id, name) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_fill(v, rule_id, name) for v in value]
+    return value
+
+
+def _derive(base: dict[str, Any], rule_id: str, raw: dict[str, Any]) -> dict[str, Any]:
+    """A rule on top of the file's `defaults`: its keys win, a dashboard key by key, settings by
+    setting; `dashboard: null` keeps no page."""
+    name = str(raw.get("name", rule_id))
+    rule = {**{k: v for k, v in base.items() if k not in ("dashboard", "settings")}, **raw}
+    rule["settings"] = {**(base.get("settings") or {}), **(raw.get("settings") or {})}
+    if "dashboard" in raw and raw["dashboard"] is None:
+        rule["dashboard"] = None
+    else:
+        dashboard = {**(base.get("dashboard") or {}), **(raw.get("dashboard") or {})}
+        rule["dashboard"] = _fill(dashboard, rule_id, name) if dashboard else None
+    return rule
 
 
 def load_rules(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
-    """The rules of `gungors/immich_rules.yaml` (blocking: run in the executor)."""
+    """The rules of `gungors/immich_rules.yaml` (blocking: run in the executor): every rule derived
+    from `defaults:`, validated, and its dashboard keys also flat (`title`, `photos`, `buttons`,
+    `explanation`, `progress`; `ui` False without a dashboard)."""
     path = hass.config.path(RULES_FILE)
     if not os.path.exists(path):
         raise ValueError(f"{RULES_FILE} yok")
     try:
-        rules = RULES_SCHEMA(load_yaml(path) or {})["rules"]
-        for rule_id, rule in rules.items():
-            if rule["ui"] and not rule["photos"]:
-                raise vol.Invalid(f"rule {rule_id}: `photos` is required unless `ui: false`")
+        loaded = RULES_SCHEMA(load_yaml(path) or {})
+        rules: dict[str, dict[str, Any]] = {}
+        for rule_id, raw in loaded["rules"].items():
+            rule = RULE_SCHEMA(_derive(loaded["defaults"], rule_id, raw or {}))
+            dashboard = rule["dashboard"]
+            rule["ui"] = dashboard is not None
+            flat = dashboard or {"photos": {}, "buttons": [], "explanation": ""}
+            rule.update(
+                photos=flat["photos"], buttons=flat["buttons"], explanation=flat["explanation"],
+                title=flat.get("title", rule["name"]),
+            )
+            if flat.get("progress"):
+                rule["progress"] = flat["progress"]
+            rules[rule_id] = rule
         return rules
     except (vol.Invalid, HomeAssistantError) as err:
         raise ValueError(f"{RULES_FILE}: {err}") from err

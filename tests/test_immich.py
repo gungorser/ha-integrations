@@ -882,26 +882,29 @@ async def test_old_sensor_ids_are_renamed(hass: HomeAssistant, monkeypatch) -> N
 # --- rules and the photo browser (immich_ui.py) --------------------------------------------------
 
 RULES_YAML = """
+defaults:
+  dashboard:
+    title: "{name}"
+    photos: {tag: "rule/{rule}/manual"}
+    progress: {of: ["rule/{rule}/ok", "rule/{rule}/manual"]}
+    buttons:
+      - {id: keep, text: Sakla, style: success, action: {remove_tag: "rule/{rule}/manual", add_tag: "rule/{rule}/ok"}}
+      - {id: delete, text: Sil, style: danger, confirm: Emin misin?, action: {trash: true}}
+      - {id: later, text: Sonra}
 rules:
   face:
     name: Yüz
-    title: Yüz bulunmayanlar
-    explanation: Yüz yok.
-    photos: {tag: rule/face/manual}
-    progress: {of: [rule/face/ok, rule/face/manual]}
+    dashboard: {title: Yüz bulunmayanlar, explanation: Yüz yok.}
     run: {check: face, found: rule/face/ok, missing: rule/face/manual, videos: true}
-    buttons:
-      - {id: keep, text: Sakla, style: success, action: {remove_tag: rule/face/manual, add_tag: rule/face/ok}}
-      - {id: delete, text: Sil, style: danger, confirm: Emin misin?, action: {trash: true}}
-      - {id: later, text: Sonra}
   kaan:
     name: Kaan
-    photos: {album: Kaan_aday}
-    buttons: []
+    dashboard: {photos: {album: Kaan_aday}, progress: null, buttons: []}
   trip:
     name: Gezi
-    photos: {trips: true}
-    buttons: []
+    dashboard: {photos: {trips: true}, progress: null, buttons: []}
+  hidden:
+    name: Gizli
+    dashboard: null
 """
 
 
@@ -1105,7 +1108,7 @@ def test_photo_rules_file_errors(hass, tmp_path) -> None:
         load_rules(hass)
     (tmp_path / "gungors").mkdir()
     (tmp_path / "gungors" / "immich_rules.yaml").write_text(
-        "rules: {x: {name: X, photos: {tag: a, album: b}, buttons: []}}")
+        "rules: {x: {name: X, dashboard: {photos: {tag: a, album: b}}}}")
     with pytest.raises(ValueError):
         load_rules(hass)
 
