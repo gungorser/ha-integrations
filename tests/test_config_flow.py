@@ -152,7 +152,7 @@ def _immich_input(**changes) -> dict:
         "partou": {"username": "a@b.c", "password": "********", "after": "18:00:00"},
     }
     for key, value in changes.items():
-        data[key] = {**data[key], **value}
+        data[key] = {**data.get(key, {}), **value}
     return data
 
 
@@ -313,7 +313,7 @@ async def test_mixin_value_saved_under_global_still_wins_until_resaved(hass: Hom
     assert entry2 is not None
 
 
-async def test_rule_settings_menu_and_form(hass: HomeAssistant, tmp_path, monkeypatch) -> None:
+async def test_rule_settings_sit_in_the_immich_form(hass: HomeAssistant, tmp_path, monkeypatch) -> None:
     (tmp_path / "gungors").mkdir()
     (tmp_path / "gungors" / "immich_rules.yaml").write_text("""
 rules:
@@ -342,17 +342,13 @@ rules:
     monkeypatch.setattr("custom_components.gungors.config_flow.async_get_manager",
                         lambda hass: __import__("custom_components.gungors.immich", fromlist=["x"]).ImmichManager.__new__(
                             __import__("custom_components.gungors.immich", fromlist=["x"]).ImmichManager))
-    entry = await _entry(hass, {"immich": IMMICH})
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "services"})
-    assert "rule_settings" in result["menu_options"]
-    result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "rule_settings"})
-    assert result["step_id"] == "rule_settings"
-    result = await hass.config_entries.options.async_configure(result["flow_id"], {"rule": "face"})
-    assert result["step_id"] == "rule"
-    assert "Yüz bulunmayanlar" in result["description_placeholders"]["rule"]
-    assert "min_score" in result["description_placeholders"]["settings"]
-    result = await hass.config_entries.options.async_configure(result["flow_id"], {"min_score": 0.4, "detect": True})
+    entry = await _entry(hass, {"immich": dict(IMMICH)})
+    result = await _open(hass, entry, "services", "immich")
+    assert "rule_settings" not in result.get("menu_options", [])
+    assert "rule_face" in result["data_schema"].schema and "rule_trip" not in result["data_schema"].schema
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], _immich_input(rule_face={"min_score": 0.4, "detect": True}),
+    )
     assert result["type"] == FlowResultType.CREATE_ENTRY
     assert entry.options["immich_rules"] == {"face": {"min_score": 0.4, "detect": False}}
     await hass.async_block_till_done()

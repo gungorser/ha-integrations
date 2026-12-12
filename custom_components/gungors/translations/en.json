@@ -25,7 +25,6 @@
         "description": "Hangi servisi ayarlamak istiyorsun?",
         "menu_options": {
           "immich": "Immich: fotoğraf albümleri",
-          "rule_settings": "Kural ayarları: Immich kurallarının ayarları",
           "budget_thuis": "Budget Thuis: elektrik ve gaz tüketimi"
         }
       },
@@ -57,6 +56,18 @@
             },
             "data_description": {
               "users": "Her kullanıcı için bir ad ve o kullanıcının Immich API anahtarı (Immich > Hesap ayarları > API anahtarları). Kayıtlı anahtar gizli görünür, göz simgesiyle açılır."
+            }
+          },
+          "rule_face": {
+            "name": "Kural: Yüz",
+            "description": "Yüz kuralının ayarları.",
+            "data": {
+              "delete_mode": "Silinen fotoğraflar nereye gitsin",
+              "detect_faces": "Immich yüz algılamayı başlat"
+            },
+            "data_description": {
+              "delete_mode": "Sil butonuna basılınca fotoğraf: çöp kutusuna gider (Immich'te ayarlı süre içinde geri alınır) ya da kalıcı silinir (geri alınamaz).",
+              "detect_faces": "Kaydedince Immich'te Face Detection işi \"Missing\" modunda başlar: sadece henüz taranmamış fotoğraflar. Bittikten sonra Sync'e bas."
             }
           },
           "people": {
@@ -159,17 +170,6 @@
             "name": "Sync"
           }
         }
-      },
-      "rule_settings": {
-        "title": "Kural ayarları",
-        "description": "Hangi kuralın ayarlarını açmak istiyorsun? Kurallar `gungors/immich_rules.yaml` dosyasında tanımlı.{error}",
-        "data": {
-          "rule": "Kural"
-        }
-      },
-      "rule": {
-        "title": "Kural ayarları",
-        "description": "**{rule}**\\n\\n{settings}"
       }
     },
     "error": {

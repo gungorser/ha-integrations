@@ -136,7 +136,23 @@ def _duration_selector() -> selector.DurationSelector:
     return selector.DurationSelector(selector.DurationSelectorConfig())
 
 
-def _immich_schema(conf: dict[str, Any]) -> vol.Schema:
+def _rule_sections(rules: dict[str, dict[str, Any]]) -> dict[Any, Any]:
+    """One closed section per rule that has `settings` (immich_rules.yaml), under the users."""
+    out: dict[Any, Any] = {}
+    for rule_id, rule in rules.items():
+        settings = rule.get("settings") or {}
+        if not settings:
+            continue
+        inner: dict[Any, Any] = {}
+        for key, item in settings.items():
+            default = item.get("default")
+            marker = vol.Optional(key, default=default) if default is not None else vol.Optional(key)
+            inner[marker] = selector.selector(item["selector"])
+        out[vol.Required(f"rule_{rule_id}")] = section(vol.Schema(inner), {"collapsed": True})
+    return out
+
+
+def _immich_schema(conf: dict[str, Any], rules: dict[str, dict[str, Any]] | None = None) -> vol.Schema:
     users = list((conf.get("users") or {}).keys())
     password = selector.TextSelector(
         selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
@@ -175,6 +191,7 @@ def _immich_schema(conf: dict[str, Any]) -> vol.Schema:
                 {"collapsed": True},
             ),
             vol.Required("users"): section(vol.Schema(user_fields), {"collapsed": True}),
+            **_rule_sections(rules or {}),
             vol.Required("people"): section(
                 vol.Schema({vol.Optional("people"): selector.ObjectSelector()}),
                 {"collapsed": True},
@@ -411,7 +428,7 @@ class GungorsOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         return self.async_show_menu(
-            step_id="services", menu_options=["immich", "rule_settings", "budget_thuis"]
+            step_id="services", menu_options=["immich", "budget_thuis"]
         )
 
     # --- rule settings (the rules of gungors/immich_rules.yaml, immich_ui.py)
@@ -420,68 +437,6 @@ class GungorsOptionsFlow(OptionsFlow):
         from .immich_ui import load_rules  # noqa: PLC0415
 
         return await self.hass.async_add_executor_job(load_rules, self.hass)
-
-    async def async_step_rule_settings(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Which rule: one entry per rule of the rules YAML."""
-        try:
-            rules = await self._rules()
-        except ValueError as err:
-            return self.async_show_form(
-                step_id="rule_settings", data_schema=vol.Schema({}),
-                errors={"base": "invalid"}, description_placeholders={"error": str(err)},
-            )
-        if user_input is not None:
-            self._rule_id = user_input["rule"]
-            return await self.async_step_rule()
-        return self.async_show_form(
-            step_id="rule_settings",
-            data_schema=vol.Schema({
-                vol.Required("rule"): selector.SelectSelector(selector.SelectSelectorConfig(
-                    options=[{"value": rid, "label": r["name"]} for rid, r in rules.items()],
-                    mode=selector.SelectSelectorMode.LIST,
-                ))
-            }),
-            description_placeholders={"error": ""},
-        )
-
-    async def async_step_rule(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """The settings of one rule (its YAML `settings`); saved under the entry's `immich_rules`."""
-        rules = await self._rules()
-        rule_id = self._rule_id
-        rule = rules[rule_id]
-        settings = rule["settings"]
-        options = self._options()
-        saved = (options.get("immich_rules") or {}).get(rule_id) or {}
-        if user_input is not None:
-            values = {k: v for k, v in user_input.items() if k in settings}
-            for key, item in settings.items():
-                if item.get("on_save") == "detect_faces" and values.get(key):
-                    values[key] = False  # a one-time action, not a stored setting
-                    if (manager := async_get_manager(self.hass)) is not None:
-                        self.hass.async_create_background_task(
-                            manager.async_detect_faces(), "gungors immich face detection"
-                        )
-            options.setdefault("immich_rules", {})[rule_id] = values
-            return self.async_create_entry(data=options)
-        schema: dict[Any, Any] = {}
-        for key, item in settings.items():
-            default = saved.get(key, item.get("default"))
-            marker = vol.Optional(key, default=default) if default is not None else vol.Optional(key)
-            schema[marker] = selector.selector(item["selector"])
-        about = [rule.get("title") or rule["name"], rule["description"]] if rule["description"] else [
-            rule.get("title") or rule["name"]]
-        lines = [f"- **{key}**: {item['name']}" + (f". {item['description']}" if item["description"] else "")
-                 for key, item in settings.items()]
-        return self.async_show_form(
-            step_id="rule",
-            data_schema=vol.Schema(schema),
-            description_placeholders={
-                "rule": " · ".join(about),
-                "settings": "\n".join(lines) if lines else "Bu kuralın henüz ayarı yok.",
-            },
-        )
 
     # --- services
 
@@ -498,11 +453,35 @@ class GungorsOptionsFlow(OptionsFlow):
 
         async_call_later(self.hass, 3, start)
 
+    def _save_rule_settings(
+        self, options: dict[str, Any], rules: dict[str, dict[str, Any]], user_input: dict[str, Any]
+    ) -> None:
+        """The rule sections of the Immich form -> `immich_rules`; an `on_save` box runs once."""
+        for rule_id, rule in rules.items():
+            settings = rule.get("settings") or {}
+            given = user_input.get(f"rule_{rule_id}")
+            if not settings or given is None:
+                continue
+            values = {k: v for k, v in given.items() if k in settings}
+            for key, item in settings.items():
+                if item.get("on_save") == "detect_faces" and values.get(key):
+                    values[key] = False  # a one-time action, not a stored setting
+                    if (manager := async_get_manager(self.hass)) is not None:
+                        self.hass.async_create_background_task(
+                            manager.async_detect_faces(), "gungors immich face detection"
+                        )
+            options.setdefault("immich_rules", {})[rule_id] = values
+
     async def async_step_immich(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         options = self._options()
         immich = options.get("immich") or {}
         errors: dict[str, str] = {}
         placeholders = {"error": ""}
+        try:
+            rules = await self._rules()
+        except ValueError as err:  # a broken rules file must not lock the Immich form
+            rules = {}
+            placeholders["error"] = str(err)
         if user_input is not None:
             try:
                 conf = _immich_from_form(immich, user_input)
@@ -514,14 +493,22 @@ class GungorsOptionsFlow(OptionsFlow):
                     options.pop("immich", None)
                 else:
                     options["immich"] = conf
+                self._save_rule_settings(options, rules, user_input)
                 if user_input.get("sync_now") and conf is not None:
                     self._sync_after_save()
                 return self.async_create_entry(data=options)
+        values = _immich_form_values(immich)
+        for rule_id, rule in rules.items():
+            if rule.get("settings"):
+                saved = (options.get("immich_rules") or {}).get(rule_id) or {}
+                values[f"rule_{rule_id}"] = {
+                    k: saved[k] for k in rule["settings"] if k in saved
+                }
         return self.async_show_form(
             step_id="immich",
             data_schema=self.add_suggested_values_to_schema(
-                _immich_schema(immich),
-                user_input if user_input is not None else _immich_form_values(immich),
+                _immich_schema(immich, rules),
+                user_input if user_input is not None else values,
             ),
             errors=errors,
             description_placeholders=placeholders,
