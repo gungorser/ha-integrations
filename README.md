@@ -700,3 +700,8 @@ photo; a button with `action: assign_people: true` puts the photo into each pick
 (YAML reads them as booleans): the file uses `accept` / `reject` (Evet / Hayır; reject = `trash:
 delete_mode`). Websocket `gungors/immich_action` takes `people: [names]`; `gungors/immich_rules` lists
 `people` of a rule page.
+
+Since 4.11.0 the people list is a setting of the recognition rule (`settings: people`, an object
+selector with rows name / album / min / max in Configure > Services > Immich > Yüz tanıma); it
+replaces the old "Kişi albümleri" section and feeds `people:` and `videos: scores:`. Stored people
+start as rows (a second spelling of a name, `kaan` next to `Kaan`, is left out).

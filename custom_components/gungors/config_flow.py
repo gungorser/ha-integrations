@@ -139,25 +139,52 @@ def _duration_selector() -> selector.DurationSelector:
 # Rule settings that drive the multi-frame video scan (video_faces.py): rule -> {setting: `videos:` key}
 VIDEO_RULE_SETTINGS = {
     "face": {"video_ml_url": "ml_url", "video_every": "every", "video_frames": "frames"},
-    "recognize": {"scores": "scores"},
 }
+
+
+def _unique_names(people: dict[str, Any]) -> dict[str, Any]:
+    """People without a second spelling (Immich matches names without case: `kaan` = `Kaan`)."""
+    seen: set[str] = set()
+    out: dict[str, Any] = {}
+    for name, album in people.items():
+        if name.strip().lower() not in seen:
+            seen.add(name.strip().lower())
+            out[name] = album
+    return out
 
 
 def _video_values_from_conf(
     videos: dict[str, Any], people: dict[str, Any] | None = None
 ) -> dict[str, dict[str, Any]]:
-    """Stored `videos:` -> the rules' video settings (until saved there). Without stored `scores`
-    each person starts from the old `maybe`/`match`."""
-    out = {
+    """Stored `videos:` and `people:` -> the rules' settings (until saved there). The recognition
+    rule's `people` rows (name, album, min, max); without stored `scores` a person starts from the
+    old `maybe`/`match`."""
+    out: dict[str, dict[str, Any]] = {
         rule: {name: videos[key] for name, key in names.items() if key in videos}
         for rule, names in VIDEO_RULE_SETTINGS.items()
     }
-    if "scores" not in videos and people:
-        match = videos.get("match", 0.5)
-        out["recognize"]["scores"] = {
-            person: {"min": videos.get("maybe") or match, "max": match} for person in people
-        }
+    match = videos.get("match", 0.5)
+    scores = videos.get("scores") or {}
+    out["recognize"] = {"people": [
+        {"name": name, "album": album,
+         "min": (scores.get(name) or {}).get("min", videos.get("maybe") or match),
+         "max": (scores.get(name) or {}).get("max", match)}
+        for name, album in _unique_names(people or {}).items()
+    ]}
     return out
+
+
+def _people_from_rule(saved: dict[str, Any]) -> tuple[dict[str, str], dict[str, dict[str, float]]]:
+    """The recognition rule's `people` rows -> (`people:` name -> album, `videos: scores`)."""
+    people: dict[str, str] = {}
+    scores: dict[str, dict[str, float]] = {}
+    for row in saved.get("people") or []:
+        name = str((row or {}).get("name") or "").strip()
+        if not name:
+            continue
+        people[name] = str(row.get("album") or "").strip() or name
+        scores[name] = {k: float(row[k]) for k in ("min", "max") if row.get(k) is not None}
+    return people, scores
 
 
 def _videos_from_rules(old: dict[str, Any], saved: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
@@ -167,6 +194,8 @@ def _videos_from_rules(old: dict[str, Any], saved: dict[str, dict[str, Any]]) ->
         return None
     videos = {k: v for k, v in (old.get("videos") or {}).items() if k != "per_run"}
     videos["ml_url"] = ml_url
+    if "people" in saved.get("recognize", {}):
+        videos["scores"] = _people_from_rule(saved["recognize"])[1]
     for rule, names in VIDEO_RULE_SETTINGS.items():
         for name, key in names.items():
             if key != "ml_url" and saved.get(rule, {}).get(name) is not None:
@@ -259,10 +288,11 @@ def _immich_schema(conf: dict[str, Any], rules: dict[str, dict[str, Any]] | None
             ),
             vol.Required("users"): section(vol.Schema(user_fields), {"collapsed": True}),
             **_rule_sections(rules or {}),
-            vol.Required("people"): section(
-                vol.Schema({vol.Optional("people"): selector.ObjectSelector()}),
-                {"collapsed": True},
-            ),
+            **({} if "people" in ((rules or {}).get("recognize", {}).get("settings") or {}) else {
+                vol.Required("people"): section(
+                    vol.Schema({vol.Optional("people"): selector.ObjectSelector()}),
+                    {"collapsed": True},
+                )}),
             vol.Required("partou"): section(
                 vol.Schema(
                     {
@@ -330,6 +360,9 @@ def _immich_from_form(
         "on_upload": bool(general.get("on_upload", False)),
         "people": (user_input.get("people") or {}).get("people") or {},
     }
+    if "people" in ((rules or {}).get("recognize", {}).get("settings") or {}):
+        # the people list is a setting of the recognition rule (rows: name, album, min, max)
+        conf["people"] = _people_from_rule((rule_values or {}).get("recognize") or {})[0]
     owner = general.get("owner")
     if owner and owner in users:
         conf["owner"] = owner

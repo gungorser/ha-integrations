@@ -141,7 +141,7 @@ async def test_classes_come_from_yaml(hass: HomeAssistant) -> None:
     assert dim(hass) == 35.0
 
 
-def _immich_input(**changes) -> dict:
+def _immich_input(without: tuple = (), **changes) -> dict:
     data = {
         "general": {"url": "http://immich", "scan_interval": {"hours": 0, "minutes": 0, "seconds": 0}, "owner": "sercan",
                     "share_albums": True},
@@ -151,6 +151,8 @@ def _immich_input(**changes) -> dict:
     }
     for key, value in changes.items():
         data[key] = {**data.get(key, {}), **value}
+    for key in without:
+        data.pop(key, None)
     return data
 
 
@@ -279,29 +281,29 @@ rules:
     name: Tanıma
     dashboard: {photos: {tag: rule/recognize/candidate}}
     settings:
-      scores: {name: Skorlar, default: {}, selector: {object: {}}}
+      people: {name: Kişiler, default: [], selector: {object: {multiple: true, fields: {name: {label: Kişi, selector: {text: {}}}, album: {label: Albüm, selector: {text: {}}}, min: {label: Min, selector: {number: {min: 0, max: 1, step: 0.01}}}, max: {label: Max, selector: {number: {min: 0, max: 1, step: 0.01}}}}}}}
 """)
     hass.config.config_dir = str(tmp_path)
     entry = await _entry(hass, {"presets": {}, "immich": {**IMMICH, "videos": {"ml_url": "http://ml", "frames": 6, "every": 4}}})
     result = await _open(hass, entry, "services", "immich")
     schema = result["data_schema"].schema
-    assert "rule_face" in schema and "rule_recognize" in schema and "videos" not in schema
+    assert "rule_face" in schema and "rule_recognize" in schema and "videos" not in schema and "people" not in schema
     # the old values show in the face section until saved there
     assert result["data_schema"]({"general": _immich_input()["general"], "users": _immich_input()["users"],
-                                  "people": _immich_input()["people"],
                                   "partou": _immich_input()["partou"], "rule_face": {}, "rule_recognize": {}})["rule_face"]
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        _immich_input(rule_face={"video_ml_url": "http://ml2", "video_every": 2}, rule_recognize={"scores": {"Kaan": {"min": 0.4, "max": 0.55}}}),
+        _immich_input(without=("people",), rule_face={"video_ml_url": "http://ml2", "video_every": 2}, rule_recognize={"people": [{"name": "Kaan", "album": "Kaan", "min": 0.4, "max": 0.55}, {"name": "Melike", "min": 0.3}]}),
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options["immich"]["videos"] == {
         "ml_url": "http://ml2", "frames": 6, "every": 2,
-        "scores": {"Kaan": {"min": 0.4, "max": 0.55}},
+        "scores": {"Kaan": {"min": 0.4, "max": 0.55}, "Melike": {"min": 0.3}},
     }
+    assert entry.options["immich"]["people"] == {"Kaan": "Kaan", "Melike": "Melike"}
     result = await _open(hass, entry, "services", "immich")
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], _immich_input(rule_face={"video_ml_url": ""}, rule_recognize={})
+        result["flow_id"], _immich_input(without=("people",), rule_face={"video_ml_url": ""}, rule_recognize={})
     )
     assert "videos" not in entry.options["immich"]
 
