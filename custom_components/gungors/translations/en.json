@@ -17,7 +17,7 @@
         "description": "Ne ayarlamak istiyorsun?",
         "menu_options": {
           "fields": "Ev konfigürasyonu: saatler ve evin seçimleri",
-          "services": "Servisler: Immich ve Budget Thuis"
+          "services": "Servisler: Immich, kural ayarları ve Budget Thuis"
         }
       },
       "services": {
@@ -25,6 +25,7 @@
         "description": "Hangi servisi ayarlamak istiyorsun?",
         "menu_options": {
           "immich": "Immich: fotoğraf albümleri",
+          "rule_settings": "Kural ayarları: Immich kurallarının ayarları",
           "budget_thuis": "Budget Thuis: elektrik ve gaz tüketimi"
         }
       },
@@ -79,8 +80,8 @@
             }
           },
           "faceless": {
-            "name": "Yüzsüz fotoğraflar",
-            "description": "Sadece yeni yüklenen fotoğraflar için: içinde yüz bulunmayan, favori olmayan ve elle bir albüme konmamış resimler (ekran görüntüsü, etiket, fiş gibi). Videolara dokunulmaz.",
+            "name": "Eski yüzsüz kuralı",
+            "description": "Eski kural, yeni \"Yüz\" kuralının (Kural ayarları) yerini aldı; bu ayarlar şimdilik eski davranış için duruyor. Sadece yeni yüklenen fotoğraflara bakar: içinde yüz bulunmayan, favori olmayan ve elle bir albüme konmamış resimler. Videolara dokunulmaz.",
             "data": {
               "home": "Evde çekilmişse",
               "trip": "Tatilde çekilmişse",
@@ -172,6 +173,17 @@
             "name": "Sync"
           }
         }
+      },
+      "rule_settings": {
+        "title": "Kural ayarları",
+        "description": "Hangi kuralın ayarlarını açmak istiyorsun? Kurallar `gungors/immich_rules.yaml` dosyasında tanımlı.{error}",
+        "data": {
+          "rule": "Kural"
+        }
+      },
+      "rule": {
+        "title": "Kural ayarları",
+        "description": "**{rule}**\\n\\n{settings}"
       }
     },
     "error": {

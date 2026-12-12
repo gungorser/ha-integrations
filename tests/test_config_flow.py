@@ -314,3 +314,37 @@ async def test_mixin_value_saved_under_global_still_wins_until_resaved(hass: Hom
     assert async_get_defaults(hass).house_fields()["wakeup_time"] == "06:45:00"
     entry2 = hass.config_entries.async_get_entry(entry.entry_id)
     assert entry2 is not None
+
+
+async def test_rule_settings_menu_and_form(hass: HomeAssistant, tmp_path) -> None:
+    (tmp_path / "gungors").mkdir()
+    (tmp_path / "gungors" / "immich_rules.yaml").write_text("""
+rules:
+  face:
+    name: Yüz
+    description: Yüzü bulunamayanlar
+    title: Yüz bulunmayanlar
+    photos: {tag: rule/face/manual}
+    settings:
+      min_score: {name: Minimum skor, description: İkinci bakış eşiği, default: 0.5, selector: {number: {min: 0, max: 1, step: 0.05}}}
+    buttons: []
+  trip:
+    name: Gezi
+    photos: {trips: true}
+    buttons: []
+""")
+    hass.config.config_dir = str(tmp_path)
+    entry = await _entry(hass, {"immich": IMMICH})
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "services"})
+    assert "rule_settings" in result["menu_options"]
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "rule_settings"})
+    assert result["step_id"] == "rule_settings"
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"rule": "face"})
+    assert result["step_id"] == "rule"
+    assert "Yüz bulunmayanlar" in result["description_placeholders"]["rule"]
+    assert "min_score" in result["description_placeholders"]["settings"]
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"min_score": 0.4})
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert entry.options["immich_rules"] == {"face": {"min_score": 0.4}}
+    assert entry.options["immich"]["url"] == "http://immich"  # the rest is kept

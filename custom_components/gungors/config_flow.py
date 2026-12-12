@@ -9,7 +9,8 @@ default classes (the classes are YAML, `gungors: defaults:`) and what used to be
      "immich": {"url": ..., "users": {...}, ...}}          # no "immich": Immich off
 
 Configure opens a menu: Ev konfigürasyonu (the fields, one section per fixed class)
-and Services (a menu: Immich, one form in closed sections; Budget Thuis).
+and Services (a menu: Immich, one form in closed sections; Kural ayarları, the settings of each
+rule of gungors/immich_rules.yaml; Budget Thuis).
 Wrappers, features and the program calendar stay in YAML. The entry is created from
 the YAML on the first start (import step), so an existing setup keeps working.
 """
@@ -451,10 +452,71 @@ class GungorsOptionsFlow(OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         return self.async_show_menu(
-            step_id="services", menu_options=["immich", "budget_thuis"]
+            step_id="services", menu_options=["immich", "rule_settings", "budget_thuis"]
         )
 
-    # --- defaults
+    # --- rule settings (the rules of gungors/immich_rules.yaml, immich_ui.py)
+
+    async def _rules(self) -> dict[str, dict[str, Any]]:
+        from .immich_ui import load_rules  # noqa: PLC0415
+
+        return await self.hass.async_add_executor_job(load_rules, self.hass)
+
+    async def async_step_rule_settings(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Which rule: one entry per rule of the rules YAML."""
+        try:
+            rules = await self._rules()
+        except ValueError as err:
+            return self.async_show_form(
+                step_id="rule_settings", data_schema=vol.Schema({}),
+                errors={"base": "invalid"}, description_placeholders={"error": str(err)},
+            )
+        if user_input is not None:
+            self._rule_id = user_input["rule"]
+            return await self.async_step_rule()
+        return self.async_show_form(
+            step_id="rule_settings",
+            data_schema=vol.Schema({
+                vol.Required("rule"): selector.SelectSelector(selector.SelectSelectorConfig(
+                    options=[{"value": rid, "label": r["name"]} for rid, r in rules.items()],
+                    mode=selector.SelectSelectorMode.LIST,
+                ))
+            }),
+            description_placeholders={"error": ""},
+        )
+
+    async def async_step_rule(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """The settings of one rule (its YAML `settings`); saved under the entry's `immich_rules`."""
+        rules = await self._rules()
+        rule_id = self._rule_id
+        rule = rules[rule_id]
+        settings = rule["settings"]
+        options = self._options()
+        saved = (options.get("immich_rules") or {}).get(rule_id) or {}
+        if user_input is not None:
+            options.setdefault("immich_rules", {})[rule_id] = {
+                k: v for k, v in user_input.items() if k in settings
+            }
+            return self.async_create_entry(data=options)
+        schema: dict[Any, Any] = {}
+        for key, item in settings.items():
+            default = saved.get(key, item.get("default"))
+            marker = vol.Optional(key, default=default) if default is not None else vol.Optional(key)
+            schema[marker] = selector.selector(item["selector"])
+        about = [rule.get("title") or rule["name"], rule["description"]] if rule["description"] else [
+            rule.get("title") or rule["name"]]
+        lines = [f"- **{key}**: {item['name']}" + (f". {item['description']}" if item["description"] else "")
+                 for key, item in settings.items()]
+        return self.async_show_form(
+            step_id="rule",
+            data_schema=vol.Schema(schema),
+            description_placeholders={
+                "rule": " · ".join(about),
+                "settings": "\n".join(lines) if lines else "Bu kuralın henüz ayarı yok.",
+            },
+        )
 
     # --- services
 
