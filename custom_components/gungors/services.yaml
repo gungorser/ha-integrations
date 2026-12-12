@@ -130,6 +130,8 @@ reload:
 
 immich_run: {}
 
+immich_detect_faces: {}
+
 sync_program:
   target:
     entity:

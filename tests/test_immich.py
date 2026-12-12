@@ -1019,6 +1019,22 @@ async def test_rule_buttons_swap_tags_and_trash(rules_setup, hass) -> None:
     assert "action" not in buttons["later"]  # a button without action does nothing yet
 
 
+async def test_detect_faces_starts_the_job(rules_setup, monkeypatch) -> None:
+    manager, _server = rules_setup
+    calls = []
+
+    async def request(self, method, path, **kwargs):
+        calls.append((method, path, kwargs.get("json")))
+        if self.user == "sercan":
+            raise ImmichError("sercan: PUT /jobs/faceDetection: 403")
+        return {}
+
+    monkeypatch.setattr(TagApi, "request", request, raising=False)
+    result = await manager.async_detect_faces()
+    assert list(result.values())[-1] == "started"
+    assert calls[-1] == ("PUT", "/jobs/faceDetection", {"command": "start", "force": False})
+
+
 async def test_rule_delete_mode_setting(rules_setup, monkeypatch) -> None:
     from types import SimpleNamespace
 

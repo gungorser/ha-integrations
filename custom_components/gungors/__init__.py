@@ -27,7 +27,7 @@ import yaml
 
 from homeassistant.config_entries import SOURCE_IMPORT, ConfigEntry
 from homeassistant.const import ATTR_ENTITY_ID, Platform
-from homeassistant.core import Event, HomeAssistant, ServiceCall
+from homeassistant.core import Event, HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import (
     config_validation as cv,
@@ -311,6 +311,13 @@ async def _async_setup_immich(hass: HomeAssistant, immich: dict[str, Any] | None
         await manager.async_run(force=True)
 
     hass.services.async_register(DOMAIN, "immich_run", run)
+
+    async def detect_faces(_call: ServiceCall) -> dict[str, str]:
+        return await manager.async_detect_faces()
+
+    hass.services.async_register(
+        DOMAIN, "immich_detect_faces", detect_faces, supports_response=SupportsResponse.OPTIONAL
+    )
     for platform in (Platform.BUTTON, Platform.SENSOR):
         hass.async_create_task(
             discovery.async_load_platform(
