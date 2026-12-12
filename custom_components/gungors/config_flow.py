@@ -141,7 +141,6 @@ VIDEO_RULE_SETTINGS = {
     "face": {"video_ml_url": "ml_url", "video_every": "every", "video_frames": "frames"},
     "face_kaan": {"video_match": "match", "video_maybe": "maybe"},
 }
-SEP = "__"  # field `<rule>__<setting>` in the "Kurallar" section
 
 
 def _video_values_from_conf(videos: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -187,31 +186,28 @@ def _trips_from_rule(old: dict[str, Any], saved: dict[str, Any]) -> dict[str, An
 
 
 def _rule_inputs(rules: dict[str, dict[str, Any]], user_input: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """The "Kurallar" section of the form -> {rule: {setting: value}}."""
-    given = user_input.get("rules") or {}
+    """The rule sections of the form -> {rule: {setting: value}}."""
     out: dict[str, dict[str, Any]] = {}
     for rule_id, rule in rules.items():
         settings = rule.get("settings") or {}
-        if settings:
-            out[rule_id] = {
-                k: given[f"{rule_id}{SEP}{k}"] for k in settings if f"{rule_id}{SEP}{k}" in given
-            }
+        given = user_input.get(f"rule_{rule_id}")
+        if settings and given is not None:
+            out[rule_id] = {k: v for k, v in given.items() if k in settings}
     return out
 
 
-def _rules_section(rules: dict[str, dict[str, Any]]) -> dict[Any, Any]:
-    """One closed "Kurallar" section under the users: the settings of every rule of
-    immich_rules.yaml, in the file's order, as `<rule>__<setting>` fields."""
-    inner: dict[Any, Any] = {}
+def _rule_sections(rules: dict[str, dict[str, Any]]) -> dict[Any, Any]:
+    """One closed section per rule that has `settings` (immich_rules.yaml, file order), under the users."""
+    out: dict[Any, Any] = {}
     for rule_id, rule in rules.items():
+        inner: dict[Any, Any] = {}
         for key, item in (rule.get("settings") or {}).items():
             default = item.get("default")
-            name = f"{rule_id}{SEP}{key}"
-            marker = vol.Optional(name, default=default) if default is not None else vol.Optional(name)
+            marker = vol.Optional(key, default=default) if default is not None else vol.Optional(key)
             inner[marker] = selector.selector(item["selector"])
-    if not inner:
-        return {}
-    return {vol.Required("rules"): section(vol.Schema(inner), {"collapsed": True})}
+        if inner:
+            out[vol.Required(f"rule_{rule_id}")] = section(vol.Schema(inner), {"collapsed": True})
+    return out
 
 
 def _immich_schema(conf: dict[str, Any], rules: dict[str, dict[str, Any]] | None = None) -> vol.Schema:
@@ -253,7 +249,7 @@ def _immich_schema(conf: dict[str, Any], rules: dict[str, dict[str, Any]] | None
                 {"collapsed": True},
             ),
             vol.Required("users"): section(vol.Schema(user_fields), {"collapsed": True}),
-            **_rules_section(rules or {}),
+            **_rule_sections(rules or {}),
             vol.Required("people"): section(
                 vol.Schema({vol.Optional("people"): selector.ObjectSelector()}),
                 {"collapsed": True},
@@ -473,18 +469,9 @@ class GungorsOptionsFlow(OptionsFlow):
     def _save_rule_settings(
         self, options: dict[str, Any], rules: dict[str, dict[str, Any]], user_input: dict[str, Any]
     ) -> None:
-        """The "Kurallar" section of the Immich form -> `immich_rules`; an `on_save` box runs once."""
-        given = user_input.get("rules")
-        if given is None:
-            return
-        for rule_id, rule in rules.items():
-            settings = rule.get("settings") or {}
-            if not settings:
-                continue
-            values = {
-                k: given[f"{rule_id}{SEP}{k}"] for k in settings if f"{rule_id}{SEP}{k}" in given
-            }
-            for key, item in settings.items():
+        """The rule sections of the Immich form -> `immich_rules`; an `on_save` box runs once."""
+        for rule_id, values in _rule_inputs(rules, user_input).items():
+            for key, item in rules[rule_id]["settings"].items():
                 if item.get("on_save") == "detect_faces" and values.get(key):
                     values[key] = False  # a one-time action, not a stored setting
                     if (manager := async_get_manager(self.hass)) is not None:
@@ -521,14 +508,11 @@ class GungorsOptionsFlow(OptionsFlow):
         values = _immich_form_values(immich)
         old_videos = _video_values_from_conf(immich.get("videos") or {})
         old_videos["trip"] = _trip_values_from_conf(immich.get("trips") or {})
-        rule_values: dict[str, Any] = {}
         for rule_id, rule in rules.items():
             saved = {**old_videos.get(rule_id, {}), **((options.get("immich_rules") or {}).get(rule_id) or {})}
-            for key in rule.get("settings") or {}:
-                if key in saved:
-                    rule_values[f"{rule_id}{SEP}{key}"] = saved[key]
-        if rule_values:
-            values["rules"] = rule_values
+            found = {k: saved[k] for k in rule.get("settings") or {} if k in saved}
+            if found:
+                values[f"rule_{rule_id}"] = found
         return self.async_show_form(
             step_id="immich",
             data_schema=self.add_suggested_values_to_schema(

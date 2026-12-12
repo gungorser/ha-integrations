@@ -212,13 +212,13 @@ async def test_trip_rule_settings_without_a_page(hass: HomeAssistant, tmp_path) 
     result = await _open(hass, entry, "services", "immich")
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        _immich_input(rules={"trip__distance_km": 60, "trip__advanced": {"detail": {"turkey": "street"}}}),
+        _immich_input(rule_trip={"distance_km": 60, "advanced": {"detail": {"turkey": "street"}}}),
     )
     assert result["type"] is FlowResultType.FORM  # an invalid value is refused
     assert result["errors"] == {"base": "invalid"}
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        _immich_input(rules={"trip__distance_km": 60, "trip__advanced": {"min_days": {"netherlands": 3}}}),
+        _immich_input(rule_trip={"distance_km": 60, "advanced": {"min_days": {"netherlands": 3}}}),
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options["immich"]["trips"] == {"min_days": {"netherlands": 3}, "distance_km": 60.0}
@@ -287,14 +287,14 @@ rules:
     entry = await _entry(hass, {"presets": {}, "immich": {**IMMICH, "videos": {"ml_url": "http://ml", "frames": 6, "every": 4}}})
     result = await _open(hass, entry, "services", "immich")
     schema = result["data_schema"].schema
-    assert "rules" in schema and "videos" not in schema
+    assert "rule_face" in schema and "rule_face_kaan" in schema and "videos" not in schema
     # the old values show in the face section until saved there
     assert result["data_schema"]({"general": _immich_input()["general"], "users": _immich_input()["users"],
                                   "people": _immich_input()["people"],
-                                  "partou": _immich_input()["partou"], "rules": {}})["rules"]
+                                  "partou": _immich_input()["partou"], "rule_face": {}, "rule_face_kaan": {}})["rule_face"]
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        _immich_input(rules={"face__video_ml_url": "http://ml2", "face__video_every": 2, "face_kaan__video_match": 0.55}),
+        _immich_input(rule_face={"video_ml_url": "http://ml2", "video_every": 2}, rule_face_kaan={"video_match": 0.55}),
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options["immich"]["videos"] == {
@@ -302,7 +302,7 @@ rules:
     }
     result = await _open(hass, entry, "services", "immich")
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], _immich_input(rules={"face__video_ml_url": ""})
+        result["flow_id"], _immich_input(rule_face={"video_ml_url": ""}, rule_face_kaan={})
     )
     assert "videos" not in entry.options["immich"]
 
@@ -391,9 +391,9 @@ rules:
     entry = await _entry(hass, {"immich": dict(IMMICH)})
     result = await _open(hass, entry, "services", "immich")
     assert "rule_settings" not in result.get("menu_options", [])
-    assert "rules" in result["data_schema"].schema
+    assert "rule_face" in result["data_schema"].schema
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], _immich_input(rules={"face__min_score": 0.4, "face__detect": True}),
+        result["flow_id"], _immich_input(rule_face={"min_score": 0.4, "detect": True}),
     )
     assert result["type"] == FlowResultType.CREATE_ENTRY
     assert entry.options["immich_rules"] == {"face": {"min_score": 0.4, "detect": False}}
