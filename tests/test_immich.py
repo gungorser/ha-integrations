@@ -980,3 +980,145 @@ async def test_old_sensor_ids_are_renamed(hass: HomeAssistant, monkeypatch) -> N
     assert registry.async_get_entity_id("sensor", "gungors", "immich_status") == "sensor.immich_processing"
     assert registry.async_get_entity_id("sensor", "gungors", "immich_video_queue") == "sensor.immich_video_queue"
     assert hass.states.get("sensor.immich_processing") is not None
+
+
+# --- photo browser (immich_ui.py) -----------------------------------------------------------------
+
+
+async def test_photo_browser_rules_lists_and_assets(setup, hass, tmp_path) -> None:
+    from custom_components.gungors.immich_ui import (
+        asset_info, list_items, load_rules, rule_lists,
+    )
+
+    manager, server = setup
+
+    class Api(FakeApi):
+        async def request(self, method, path, **kwargs):
+            if path == "/tags":
+                return [{"id": "tg", "value": "rule/face/noface", "name": "noface"}]
+            if path.startswith("/albums/"):
+                alb = self.s.albums[path.rsplit("/", 1)[1]]
+                return {**alb, "assets": [self.s.assets[i] for i in alb["_assets"]]}
+            info = self.s.assets.get(path.rsplit("/", 1)[1])
+            if info is None or info["ownerId"] != f"id-{self.user}":
+                raise ImmichError("404")
+            return info
+
+        async def search(self, body):
+            return [a for a in self.s.assets.values() if body["tagIds"] == ["tg"] and a.get("tagged")
+                    and a["ownerId"] == f"id-{self.user}"]
+
+    manager._apis = {u: Api(server, u) for u in ("sercan", "melike")}
+    server.asset("a1", "sercan", t(1), HOME, tagged=True)
+    server.asset("a2", "melike", t(5), HOME, tagged=True)
+    server.asset("a3", "sercan", t(3), HOME)
+    server.albums["alb"] = {"id": "alb", "albumName": "Kaan_aday", "_assets": {"a1", "a3"},
+                            "_users": ["id-sercan"]}
+    manager._state["trips"] = [
+        {"name": "old_2024", "album": "alb", "start": "2024-01-01T00:00:00+00:00"},
+        {"name": "new_2025", "album": "alb", "start": "2025-01-01T00:00:00+00:00"},
+        {"name": "open_2025", "album": None, "start": "2025-02-01T00:00:00+00:00"},
+    ]
+    (tmp_path / "gungors").mkdir()
+    (tmp_path / "gungors" / "immich_rules.yaml").write_text("""
+rules:
+  noface:
+    name: Yüzsüz
+    photos: {tag: rule/face/noface}
+    actions: [{id: keep, name: Kalsın}, {id: delete, name: Sil, style: danger}]
+  kaan:
+    name: Kaan
+    photos: {album: Kaan_aday}
+    actions: []
+  trip:
+    name: Gezi
+    photos: {trips: true}
+    actions: []
+""")
+    hass.config.config_dir = str(tmp_path)
+    rules = load_rules(hass)
+    assert rules["noface"]["actions"][1] == {
+        "id": "delete", "name": "Sil", "icon": "mdi:gesture-tap", "style": "danger"}
+
+    assert rule_lists(manager, rules["noface"], "noface") == [{"id": "noface", "name": "Yüzsüz"}]
+    assert [x["name"][:8] for x in rule_lists(manager, rules["trip"], "trip")] == ["new_2025", "old_2024"]
+    assert await list_items(manager, rules["noface"], "noface", "noface") == ["a2", "a1"]  # newest first
+    assert await list_items(manager, rules["kaan"], "kaan", "kaan") == ["a3", "a1"]
+    assert await list_items(manager, rules["trip"], "trip", "alb") == ["a3", "a1"]
+    with pytest.raises(ValueError):
+        await list_items(manager, rules["trip"], "trip", "other")
+    assert (await asset_info(manager, "a2"))["user"] == "melike"  # the owner's key fails, the other's works
+
+
+def test_photo_rules_file_errors(hass, tmp_path) -> None:
+    from custom_components.gungors.immich_ui import load_rules
+
+    hass.config.config_dir = str(tmp_path)
+    with pytest.raises(ValueError, match="yok"):
+        load_rules(hass)
+    (tmp_path / "gungors").mkdir()
+    (tmp_path / "gungors" / "immich_rules.yaml").write_text(
+        "rules: {x: {name: X, photos: {tag: a, album: b}, actions: []}}")
+    with pytest.raises(ValueError):
+        load_rules(hass)
+
+
+async def test_photo_browser_websocket_and_media_view(setup, hass, hass_ws_client, hass_client, tmp_path) -> None:
+    from custom_components.gungors.const import DOMAIN
+    from custom_components.gungors.immich import DATA_IMMICH
+    from custom_components.gungors.immich_ui import async_setup_ui
+    from homeassistant.setup import async_setup_component
+
+    manager, server = setup
+    assert await async_setup_component(hass, "http", {})
+    assert await async_setup_component(hass, "websocket_api", {})
+    hass.data.setdefault(DOMAIN, {})[DATA_IMMICH] = manager
+    async_setup_ui(hass)
+    async_setup_ui(hass)  # twice is fine
+    (tmp_path / "gungors").mkdir()
+    (tmp_path / "gungors" / "immich_rules.yaml").write_text(
+        "rules: {r: {name: R, photos: {album: A}, actions: [{id: x, name: X}]}}")
+    hass.config.config_dir = str(tmp_path)
+
+    client = await hass_ws_client(hass)
+    await client.send_json({"id": 1, "type": "gungors/immich_rules"})
+    rules = (await client.receive_json())["result"]["rules"]
+    assert rules[0]["id"] == "r" and rules[0]["lists"] == [{"id": "r", "name": "R"}]
+    await client.send_json({"id": 2, "type": "gungors/immich_items", "rule": "nope", "list": "x"})
+    assert not (await client.receive_json())["success"]
+
+    class Resp:
+        status = 200
+        headers = {"Content-Type": "image/jpeg", "Content-Length": "3"}
+
+        class content:  # noqa: N801
+            @staticmethod
+            async def iter_chunked(_n):
+                yield b"abc"
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    class Missing(Resp):
+        status = 404
+
+    seen = []
+
+    def fake_get(user, resp):
+        def get(path, params=None, headers=None):
+            seen.append((user, path, params))
+            return resp()
+        return get
+
+    manager._apis["sercan"].get = fake_get("sercan", Missing)
+    manager._apis["melike"].get = fake_get("melike", Resp)
+    http = await hass_client()
+    resp = await http.get("/api/gungors/immich/abc-123/thumbnail")
+    assert resp.status == 200 and await resp.read() == b"abc"
+    assert seen == [("sercan", "/assets/abc-123/thumbnail", {"size": "preview"}),
+                    ("melike", "/assets/abc-123/thumbnail", {"size": "preview"})]
+    assert (await http.get("/api/gungors/immich/abc/other")).status == 404
+    assert (await http.get("/api/gungors/immich/a..b/video")).status == 400

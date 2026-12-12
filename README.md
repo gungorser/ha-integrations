@@ -492,6 +492,16 @@ cover:
 `rules.py` (format, conflicts), `program.py` (the manager) and `features/program.py`
 (enforcement) are the full reference.
 
+## Immich photo browser (Foto view)
+
+`immich_ui.py` (gungors 4.1.0) serves the `gungors-immich-card` of ha-dashboards: rule tabs, previous /
+next through the photos and videos of a rule, the rule's buttons below. Rules live in
+`gungors/immich_rules.yaml` of the HA config folder (ha-configs `gungors/immich_rules.yaml`, read on
+every load): per rule `name`, `icon`, `photos` (one of `tag: <Immich tag>`, `album: <name>`, `trips: true`
+= one list per trip album) and `actions` (`id`, `name`, `icon`, `style`). The buttons write nothing yet.
+Websocket `gungors/immich_rules`, `gungors/immich_items` (`rule`, `list`), `gungors/immich_asset` (`id`);
+media at `/api/gungors/immich/<asset id>/thumbnail|video` (signed path, the Immich keys stay in HA).
+
 ## Immich albums
 
 Immich settings (Configure > Servisler > Immich; before 1.20.0 `gungors: immich:` in YAML,

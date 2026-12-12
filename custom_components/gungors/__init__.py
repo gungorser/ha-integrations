@@ -39,6 +39,7 @@ from homeassistant.helpers.typing import ConfigType
 
 from .const import DOMAIN
 from .immich import CONF_IMMICH, DATA_IMMICH, IMMICH_SCHEMA, ImmichManager
+from .immich_ui import async_setup_ui
 from .defaults import async_get_defaults, is_classes
 from .presets import CONF_PRESETS, presets_schema
 
@@ -302,6 +303,7 @@ async def _async_setup_immich(hass: HomeAssistant, immich: dict[str, Any] | None
         return
     manager = data[DATA_IMMICH] = ImmichManager(hass, immich)
     await manager.async_start()
+    async_setup_ui(hass)
     # background: a run can take minutes and must not hold up HA startup
     hass.async_create_background_task(manager.async_run(), "gungors immich run")
 
