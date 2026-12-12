@@ -47,7 +47,8 @@ BUTTON_SCHEMA = vol.Schema({
         vol.Schema({
             vol.Optional("remove_tag"): TAG,
             vol.Optional("add_tag"): TAG,
-            vol.Optional("trash"): True,
+            # True: the Immich trash; or the slug of a rule setting whose value is `trash` or `delete`
+            vol.Optional("trash"): vol.Any(True, cv.slug),
         }),
         vol.Length(min=1),
     ),
@@ -261,14 +262,17 @@ async def ws_action(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -
         button = next((b for b in (rule or {}).get("buttons", []) if b["id"] == msg["button"]), None)
         if button is None or "action" not in button:
             raise ValueError(f"button {msg['button']} of rule {msg['rule']} does nothing yet")
-        await apply_action(manager, button["action"], msg["asset"])
+        await apply_action(manager, button["action"], msg["asset"], rule, msg["rule"])
     except (ValueError, ImmichError) as err:
         connection.send_error(msg["id"], "failed", str(err))
         return
     connection.send_result(msg["id"], {"ok": True})
 
 
-async def apply_action(manager: ImmichManager, action: dict[str, Any], asset_id: str) -> None:
+async def apply_action(
+    manager: ImmichManager, action: dict[str, Any], asset_id: str, rule: dict[str, Any] | None = None,
+    rule_id: str | None = None,
+) -> None:
     """Run a button's action with the key of the asset's owner (a partner's key is read-only)."""
     await manager._ensure_users()
     info = await asset_info(manager, asset_id)
@@ -283,7 +287,16 @@ async def apply_action(manager: ImmichManager, action: dict[str, Any], asset_id:
         tag_id = (await api.tag_ids([action["add_tag"]]))[action["add_tag"]]
         await api.tag_assets(tag_id, [asset_id])
     if action.get("trash"):
-        await api.trash([asset_id])  # the Immich trash: restorable for 30 days
+        mode = "trash"
+        if action["trash"] is not True:  # a rule setting decides: trash | delete
+            slug = action["trash"]
+            saved = {}
+            if entries := manager.hass.config_entries.async_entries(DOMAIN):
+                saved = ((entries[0].options.get("immich_rules") or {}).get(rule_id) or {})
+            default = ((rule or {}).get("settings", {}).get(slug) or {}).get("default", "trash")
+            mode = saved.get(slug, default)
+        # trash: restorable for 30 days; delete: gone for good
+        await api.trash([asset_id], force=mode == "delete")
 
 
 async def has_face(api: Any, asset_id: str) -> bool:

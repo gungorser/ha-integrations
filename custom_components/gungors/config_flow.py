@@ -141,15 +141,6 @@ def _immich_schema(conf: dict[str, Any]) -> vol.Schema:
     password = selector.TextSelector(
         selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
     )
-    def faceless_action(options: list[str]) -> selector.SelectSelector:
-        return selector.SelectSelector(
-            selector.SelectSelectorConfig(
-                options=options,
-                translation_key="faceless_action",
-                mode=selector.SelectSelectorMode.DROPDOWN,
-            )
-        )
-
     user_fields: dict[Any, Any] = {
         vol.Optional("users"): selector.ObjectSelector(
             selector.ObjectSelectorConfig(
@@ -198,20 +189,6 @@ def _immich_schema(conf: dict[str, Any]) -> vol.Schema:
                             )
                         ),
                         vol.Optional("advanced"): selector.ObjectSelector(),
-                    }
-                ),
-                {"collapsed": True},
-            ),
-            vol.Required("faceless"): section(
-                vol.Schema(
-                    {
-                        vol.Optional("home", default="keep"): faceless_action(
-                            ["keep", "trash", "delete"]
-                        ),
-                        vol.Optional("trip", default="album"): faceless_action(
-                            ["album", "keep", "trash", "delete"]
-                        ),
-                        vol.Optional("wait", default=_duration(24 * 3600)): _duration_selector(),
                     }
                 ),
                 {"collapsed": True},
@@ -270,18 +247,6 @@ def _immich_form_values(conf: dict[str, Any]) -> dict[str, Any]:
             **({"distance_km": trips["distance_km"]} if "distance_km" in trips else {}),
             "advanced": {k: trips[k] for k in IMMICH_TRIPS_ADVANCED if k in trips},
         },
-        "faceless": {
-            **{
-                k: ("keep" if k == "home" and v == "album" else v)
-                for k, v in (conf.get("faceless") or {}).items()
-                if k in ("home", "trip")
-            },
-            **(
-                {"wait": _duration(float(conf["faceless"]["wait_hours"]) * 3600)}
-                if "wait_hours" in (conf.get("faceless") or {})
-                else {}
-            ),
-        },
         "videos": {
             k: v for k, v in (conf.get("videos") or {}).items()
             if k in ("ml_url", "match", "maybe")
@@ -329,12 +294,6 @@ def _immich_from_form(old: dict[str, Any], user_input: dict[str, Any]) -> dict[s
     if not isinstance(advanced, dict):
         raise vol.Invalid("trips")
     conf["trips"] = {**advanced, "distance_km": float(trips_in.get("distance_km", 50))}
-    faceless = user_input.get("faceless") or {}
-    conf["faceless"] = {
-        "home": faceless.get("home") or "keep",
-        "trip": faceless.get("trip") or "album",
-        "wait_hours": _seconds(faceless.get("wait"), 24 * 3600) / 3600,
-    }
     videos_in = user_input.get("videos") or {}
     ml_url = (videos_in.get("ml_url") or "").strip()
     if ml_url:

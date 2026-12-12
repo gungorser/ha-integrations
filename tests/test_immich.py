@@ -320,82 +320,6 @@ async def test_trip_album_renamed_when_closed(setup) -> None:
     assert album_named(server, "ispanya_2025")["_assets"] == {"a1", "v2", "v3", "v4", "v5"}
 
 
-async def test_faceless_new_uploads(setup) -> None:
-    manager, server = setup
-    now = dt_util.utcnow()
-    server.asset("old", "sercan", now - datetime.timedelta(days=400), HOME, faces=0,
-                 uploaded=now - datetime.timedelta(days=400))
-    manager.mode = MODE_ALBUM
-    await manager.async_run()  # first run: from now on
-
-    later = now + datetime.timedelta(minutes=1)
-    server.asset("label", "sercan", later, HOME, faces=0, uploaded=later)
-    server.asset("face", "sercan", later, HOME, faces=2, uploaded=later)
-    server.asset("fav", "sercan", later, HOME, faces=0, uploaded=later, isFavorite=True)
-    server.asset("video", "sercan", later, HOME, faces=0, uploaded=later, kind="VIDEO")
-    server.asset("view", "melike", later, VALENCIA, faces=0, uploaded=later, country="Spain")
-    server.asset("bin", "melike", later, HOME, faces=0, uploaded=later)
-
-    await manager.async_run()
-    assert manager.summary["faceless"] == {"bekliyor": 5}  # the video is never looked at
-
-    manager._state["since"] = (now - datetime.timedelta(days=2)).isoformat()
-    for a in server.assets.values():
-        if a["id"] != "old":
-            a["createdAt"] = (now - datetime.timedelta(days=1, hours=1)).isoformat()
-    server.busy = True
-    await manager.async_run()
-    assert manager.summary["faceless"] == {"bekliyor": 5}  # face detection still busy
-
-    server.busy = False
-    manager.config["faceless"]["home"] = "trash"  # trip photos stay "album"
-    await manager.async_run()
-    assert server.trashed == ["label", "bin"]  # trip photo "view" stays in its trip album
-    assert manager.summary["faceless"] == {"albüme": 1, "çöpe": 2}
-    assert manager._state["faceless"]["view"] == "album"
-    assert album_named(server, "check_before_delete") is None
-
-
-async def test_faceless_defaults_never_trash(setup) -> None:
-    manager, server = setup
-    now = dt_util.utcnow()
-    manager.mode = MODE_ALBUM
-    await manager.async_run()
-    manager._state["since"] = (now - datetime.timedelta(days=2)).isoformat()
-    server.asset("label", "sercan", now, HOME, faces=0, uploaded=now - datetime.timedelta(days=1, hours=1))
-    await manager.async_run()
-    assert server.trashed == [] and server.deleted == []
-    assert manager.summary["faceless"] == {"kalsın": 1}  # home default: keep, no album
-    assert album_named(server, "check_before_delete") is None
-
-
-async def test_faceless_trip_keep_stays_out_of_the_trip_album(setup) -> None:
-    manager, server = setup
-    now = dt_util.utcnow()
-    manager.mode = MODE_ALBUM
-    await manager.async_run()
-    manager.config["faceless"]["trip"] = "keep"
-    since = now - datetime.timedelta(days=30)
-    manager._state["since"] = since.isoformat()
-    fresh = now - datetime.timedelta(hours=1)  # face detection not decided yet
-    server.asset("v1", "sercan", t(1), VALENCIA, country="Spain", faces=1, uploaded=since - datetime.timedelta(days=1))
-    server.asset("v2", "sercan", t(2), VALENCIA, country="Spain", faces=1, uploaded=fresh)
-    server.asset("v3", "sercan", t(3), VALENCIA, country="Spain", faces=0, uploaded=fresh)
-    server.asset("v4", "sercan", t(4), VALENCIA, country="Spain", faces=0, uploaded=since - datetime.timedelta(days=1))
-    server.asset("h", "sercan", t(6), HOME)
-    await manager.async_run()
-    # old uploads join at once; new ones wait for the faceless rule
-    assert album_named(server, "ispanya_2025")["_assets"] == {"v1", "v4"}
-
-    for aid in ("v2", "v3"):
-        server.assets[aid]["createdAt"] = (now - datetime.timedelta(days=2)).isoformat()
-        server.assets[aid]["updatedAt"] = now.isoformat()
-    await manager.async_run()  # v2 has a face, v3 is kept out
-    await manager.async_run()
-    assert album_named(server, "ispanya_2025")["_assets"] == {"v1", "v2", "v4"}
-    assert manager._state["faceless"]["v3"] == "keep"
-
-
 async def test_setup_from_yaml(hass: HomeAssistant, monkeypatch) -> None:
     from homeassistant.setup import async_setup_component  # noqa: PLC0415
 
@@ -605,37 +529,10 @@ def test_single_photo_places_are_left_out_of_the_name() -> None:
     assert trip_base_name(lone, {}, "netherlands", 0.1, 2) == "almanya_2025"
 
 
-async def test_faceless_actions_home_and_trip(setup) -> None:
-    manager, server = setup
-    now = dt_util.utcnow()
-    manager.mode = MODE_ALBUM
-    await manager.async_run()
-    manager._state["since"] = (now - datetime.timedelta(days=2)).isoformat()
-    old = now - datetime.timedelta(days=1, hours=1)
-    server.asset("home1", "sercan", now, HOME, faces=0, uploaded=old)
-    server.asset("trip1", "melike", now, VALENCIA, faces=0, uploaded=old, country="Spain")
-    manager.config["faceless"].update(home="keep", trip="delete")
-
-    manager.mode = MODE_DRY  # the plan: nothing written
-    await manager.async_run()
-    assert manager.summary["faceless"] == {"kalsın": 1, "silinecek": 1}
-    assert server.deleted == []
-
-    manager.mode = MODE_ALBUM
-    await manager.async_run()
-    assert manager.summary["faceless"] == {"kalsın": 1, "silindi": 1}
-    assert server.deleted == ["trip1"] and server.trashed == []
-    assert album_named(server, "check_before_delete") is None
-    await manager.async_run()  # decided once
-    assert server.deleted == ["trip1"]
-
-
 async def test_old_trash_mode_restores_as_album(setup) -> None:
     manager, _server = setup
     await manager.async_set_mode(MODE_TRASH, run=False)
     assert manager.mode == MODE_ALBUM
-    assert manager.config["faceless"]["home"] == "keep"
-    assert manager.config["faceless"]["trip"] == "album"
 
 
 # --- faces in videos -----------------------------------------------------------------------------
@@ -1013,6 +910,7 @@ class TagApi(FakeApi):
 
     tags: dict[str, set[str]] = {}  # tag value -> asset ids (shared by both users: ids are unique)
     trashed: list[str] = []
+    forced: list[str] = []
 
     async def request(self, method, path, **kwargs):
         if path == "/tags" and method == "GET":
@@ -1043,7 +941,7 @@ class TagApi(FakeApi):
         return [a for a in mine if a["type"] == body.get("type", a["type"])]
 
     async def trash(self, ids, force=False):
-        self.trashed.extend(ids)
+        (self.forced if force else self.trashed).extend(ids)
 
     async def face_queue_busy(self):
         return False
@@ -1064,7 +962,7 @@ class TagApi(FakeApi):
 @pytest.fixture
 async def rules_setup(setup, hass, tmp_path):
     manager, server = setup
-    TagApi.tags, TagApi.trashed = {}, []
+    TagApi.tags, TagApi.trashed, TagApi.forced = {}, [], []
     manager._apis = {u: TagApi(server, u) for u in ("sercan", "melike")}
     manager.mode = MODE_ALBUM
     (tmp_path / "gungors").mkdir()
@@ -1119,6 +1017,24 @@ async def test_rule_buttons_swap_tags_and_trash(rules_setup, hass) -> None:
     await apply_action(manager, buttons["delete"]["action"], "a1")
     assert TagApi.trashed == ["a1"]
     assert "action" not in buttons["later"]  # a button without action does nothing yet
+
+
+async def test_rule_delete_mode_setting(rules_setup, monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from custom_components.gungors.immich_ui import apply_action
+
+    manager, server = rules_setup
+    server.asset("a1", "melike", t(1), HOME, faces=0)
+    rule = {"settings": {"delete_mode": {"default": "trash"}}}
+    await apply_action(manager, {"trash": "delete_mode"}, "a1", rule, "face")
+    assert TagApi.trashed == ["a1"] and TagApi.forced == []  # default: the Immich trash
+    entry = SimpleNamespace(options={"immich_rules": {"face": {"delete_mode": "delete"}}})
+    with monkeypatch.context() as m:
+        m.setattr(manager.hass.config_entries, "async_entries",
+                  lambda domain=None: [entry] if domain else [])
+        await apply_action(manager, {"trash": "delete_mode"}, "a1", rule, "face")
+    assert TagApi.forced == ["a1"]  # the setting: deleted for good
 
 
 async def test_rule_lists_counts_and_assets(rules_setup, hass) -> None:

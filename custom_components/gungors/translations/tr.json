@@ -79,20 +79,6 @@
               "advanced": "İsteğe bağlı. min_days: bir ülkedeki en kısa tatil (ör. netherlands: 2 = Hollanda içinde günübirlik gezi tatil sayılmaz); detail: hangi ülkede il ya da şehir adı kullanılsın; names: ülke adlarının albümdeki yazımı."
             }
           },
-          "faceless": {
-            "name": "Eski yüzsüz kuralı",
-            "description": "Eski kural, yeni \"Yüz\" kuralının (Kural ayarları) yerini aldı; bu ayarlar şimdilik eski davranış için duruyor. Sadece yeni yüklenen fotoğraflara bakar: içinde yüz bulunmayan, favori olmayan ve elle bir albüme konmamış resimler. Videolara dokunulmaz.",
-            "data": {
-              "home": "Evde çekilmişse",
-              "trip": "Tatilde çekilmişse",
-              "wait": "Karar vermeden önce bekleme"
-            },
-            "data_description": {
-              "home": "Tatil dışında çekilen yüzsüz fotoğrafa ne olsun.",
-              "trip": "Tatilde çekilen yüzsüz fotoğrafa ne olsun. Tatil albümüne taşınsın: yüzü olmasa da o tatilin albümüne girer.",
-              "wait": "Yüklendikten sonra bu kadar beklenir ki Immich yüz tanımayı bitirsin."
-            }
-          },
           "videos": {
             "name": "Videolarda yüz",
             "description": "Immich videoda yüzü tek bir karede arar; o karede kişi yoksa video kişi albümüne girmez. Bu tarama her videodan birkaç kare alıp Immich'in kendi yüz modeline sorar (dışarıya bir şey gitmez). Yeni videolar arka planda, sırayla ve düşük öncelikle taranır.",
@@ -202,14 +188,6 @@
       "options": {
         "heat": "Isıt",
         "off": "Kapalı"
-      }
-    },
-    "faceless_action": {
-      "options": {
-        "delete": "Silinsin (geri alınamaz)",
-        "trash": "Çöp kutusuna taşınsın (30 gün içinde geri alınabilir)",
-        "keep": "Olduğu gibi kalsın, albüme girmesin",
-        "album": "Tatil albümüne taşınsın"
       }
     }
   },

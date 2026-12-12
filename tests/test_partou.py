@@ -134,7 +134,6 @@ async def test_uploads_skip_the_person_faceless_and_trip_rules(setup) -> None:
     server.assets[pid]["_people"] = {"pk"}  # Immich found Kaan's face
     server.asset("a2", "sercan", t(5), ANTALYA, country="Turkey", state="Antalya")
     await manager.async_run(force=True)
-    assert manager.summary.get("faceless", {}) == {}
     assert album_named(server, "check_before_delete") is None
     assert pid not in (album_named(server, "Kaan") or {"_assets": set()})["_assets"]
     # The daycare photo (at home, 2 July) does not split the Antalya trip.
