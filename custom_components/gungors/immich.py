@@ -16,8 +16,9 @@ gungors:
       min_days: {netherlands: 2}  # shorter trips mostly in that country are no trips
     videos:                     # faces on several video frames (video_faces.py)
       ml_url: http://immich-machine-learning:3003
-      match: 0.5                # similarity -> person album
-      maybe: 0                  # similarity -> <album>_aday (0: off)
+      match: 0.5                # similarity -> person album (default; `scores` per person wins)
+      maybe: 0                  # lower end of the unsure band (0: none)
+      scores: {Kaan: {min: 0.4, max: 0.5}}  # >= max: person album; min..max: recognition page
     partou:                     # daycare photos -> Immich (partou.py)
       username: !secret partou_email
       password: !secret partou_password
@@ -230,6 +231,14 @@ IMMICH_SCHEMA = vol.Schema(
                 vol.Optional("maybe", default=0.0): vol.All(
                     vol.Coerce(float), vol.Range(min=0, max=1)
                 ),
+                # per person: `max` and over = the person (album), `min` up to `max` = unsure (the
+                # recognition rule's page asks); under `min` = not the person
+                vol.Optional("scores", default={}): {
+                    cv.string: vol.Schema({
+                        vol.Optional("min", default=0.3): vol.All(vol.Coerce(float), vol.Range(min=0, max=1)),
+                        vol.Optional("max", default=0.5): vol.All(vol.Coerce(float), vol.Range(min=0, max=1)),
+                    })
+                },
                 vol.Optional("ref_per_month", default=3): vol.All(
                     vol.Coerce(int), vol.Range(min=1)
                 ),
@@ -245,6 +254,16 @@ IMMICH_SCHEMA = vol.Schema(
 
 
 # --- pure logic ----------------------------------------------------------------------------------
+
+
+def person_band(videos: dict[str, Any], person: str) -> tuple[float, float]:
+    """(min, max) video score band of a person: its `scores` entry, else the old `maybe`/`match`
+    (`maybe` 0: no band)."""
+    entry = (videos.get("scores") or {}).get(person)
+    if entry is not None:
+        return entry["min"], entry["max"]
+    match = videos.get("match", VIDEO_MATCH)
+    return (videos.get("maybe") or match), match
 
 
 def distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -1520,7 +1539,7 @@ class ImmichManager:
     async def _video_albums(
         self, scanned: dict[str, dict[str, Any]]
     ) -> tuple[dict[str, int], dict[str, int], dict[str, dict[str, int]]]:
-        """Scanned videos at or over `match` into the person album, `maybe` into `<album>_aday`."""
+        """Scanned videos at or over the person's max score into its album; the band below is counted."""
         conf = self.config["videos"]
         matched: dict[str, int] = {}
         maybe: dict[str, int] = {}
@@ -1531,6 +1550,7 @@ class ImmichManager:
                 for _ids, assets in self._people_found.get(person, {}).values()
                 for a in assets
             }
+            low, high = person_band(conf, person)
             sure: dict[str, set[str]] = {}
             unsure: dict[str, set[str]] = {}
             hist: Counter = Counter()
@@ -1539,21 +1559,18 @@ class ImmichManager:
                 if score is None or aid in assigned or record.get("u") not in self._apis:
                     continue
                 hist[f"{math.floor(score * 10) / 10:.1f}"] += 1
-                if score >= conf["match"]:
+                if score >= high:
                     sure.setdefault(record["u"], set()).add(aid)
-                elif conf["maybe"] and score >= conf["maybe"]:
+                elif score >= low:
                     unsure.setdefault(record["u"], set()).add(aid)
             buckets[person] = dict(sorted(hist.items()))
-            # totals (the album gets each video once; one removed by hand stays out)
+            # totals (the album gets each video once; one removed by hand stays out); the unsure
+            # ones are tagged for the recognition rule's page (immich_ui.run_recognition)
             matched[album_name] = sum(len(ids) for ids in sure.values())
             if sure:
                 album_id = await self._album(f"person:{person}", album_name, self.owner, True)
                 for user, ids in sure.items():
                     await self._add(album_id, user, ids)
             if unsure:
-                name = f"{album_name}_aday"
-                album_id = await self._album(f"video_maybe:{person}", name, self.owner, True)
-                maybe[name] = sum(len(ids) for ids in unsure.values())
-                for user, ids in unsure.items():
-                    await self._add(album_id, user, ids)
+                maybe[album_name] = sum(len(ids) for ids in unsure.values())
         return matched, maybe, buckets

@@ -29,7 +29,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.util.yaml import load_yaml
 
 from .const import DOMAIN
-from .immich import ImmichError, ImmichManager, async_get_manager
+from .immich import ImmichError, ImmichManager, async_get_manager, person_band
 
 MAX_ITEMS = 2000
 DATA_UI = "immich_ui"
@@ -45,8 +45,10 @@ BUTTON_SCHEMA = vol.Schema({
     # what the button does to the shown photo: swap tags and/or move it to the Immich trash
     vol.Optional("action"): vol.All(
         vol.Schema({
-            vol.Optional("remove_tag"): TAG,
-            vol.Optional("add_tag"): TAG,
+            vol.Optional("remove_tag"): vol.Any(TAG, [TAG]),
+            vol.Optional("add_tag"): vol.Any(TAG, [TAG]),
+            # the people picked on the page: the photo goes into each one's album (config `people`)
+            vol.Optional("assign_people"): True,
             # True: the Immich trash; or the slug of a rule setting whose value is `trash` or `delete`
             vol.Optional("trash"): vol.Any(True, cv.slug),
         }),
@@ -71,6 +73,9 @@ DASHBOARD_SCHEMA = vol.Schema({
     # progress "(listed / of)": `of` = tags whose photos together are the whole (e.g. ok + manual)
     vol.Optional("progress"): vol.Any(None, vol.Schema({vol.Required("of"): [TAG]})),
     vol.Optional("buttons", default=list): [BUTTON_SCHEMA],
+    # the page asks which of the configured people are in the photo (chips, several allowed); the
+    # picked names go with the button press (`assign_people`)
+    vol.Optional("people", default=False): bool,
 })
 RULE_SCHEMA = vol.Schema({
     vol.Required("name"): cv.string,
@@ -93,14 +98,26 @@ RULE_SCHEMA = vol.Schema({
     })},
     # the rule itself, applied to every new image (Immich workflow) and on the sync button:
     # an image without a tag of `found` or `missing` is checked and gets one of them
-    vol.Optional("run"): vol.Schema({
-        vol.Required("check"): vol.In(("face",)),  # a face was found (Immich's face detection)
-        vol.Required("found"): TAG,
-        vol.Required("missing"): TAG,
-        # also decide videos, from gungors' own multi-frame scan record (video_faces.py; Immich only
-        # sees one preview frame): a scanned video with a face -> `found`, none -> `missing`
-        vol.Optional("videos", default=False): bool,
-    }),
+    vol.Optional("run"): vol.Any(
+        vol.Schema({
+            vol.Required("check"): vol.In(("face",)),  # a face was found (Immich's face detection)
+            vol.Required("found"): TAG,
+            vol.Required("missing"): TAG,
+            # also decide videos, from gungors' own multi-frame scan record (video_faces.py; Immich
+            # only sees one preview frame): a scanned video with a face -> `found`, none -> `missing`
+            vol.Optional("videos", default=False): bool,
+        }),
+        # recognition: what a person's score band (min <= score < max, `videos: scores`) and the
+        # images the face rule could not decide (`manual`) put on the page (`candidate`); an answered
+        # one carries `done`
+        vol.Schema({
+            vol.Required("recognize"): vol.Schema({
+                vol.Required("candidate"): TAG,
+                vol.Required("done"): TAG,
+                vol.Required("manual"): TAG,
+            }),
+        }),
+    ),
 })
 RULES_SCHEMA = vol.Schema({
     vol.Optional("defaults", default=dict): dict,   # the common base every rule derives from
@@ -147,10 +164,10 @@ def load_rules(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
             rule = RULE_SCHEMA(_derive(loaded["defaults"], rule_id, raw or {}))
             dashboard = rule["dashboard"]
             rule["ui"] = dashboard is not None
-            flat = dashboard or {"photos": {}, "buttons": [], "explanation": ""}
+            flat = dashboard or {"photos": {}, "buttons": [], "explanation": "", "people": False}
             rule.update(
                 photos=flat["photos"], buttons=flat["buttons"], explanation=flat["explanation"],
-                title=flat.get("title", rule["name"]),
+                title=flat.get("title", rule["name"]), people=bool(flat.get("people")),
             )
             if flat.get("progress"):
                 rule["progress"] = flat["progress"]
@@ -158,6 +175,10 @@ def load_rules(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
         return rules
     except (vol.Invalid, HomeAssistantError) as err:
         raise ValueError(f"{RULES_FILE}: {err}") from err
+
+
+def _as_list(value: Any) -> list[str]:
+    return [] if value is None else [value] if isinstance(value, str) else list(value)
 
 
 def rule_lists(manager: ImmichManager, rule: dict[str, Any], rule_id: str) -> list[dict[str, str]]:
@@ -253,7 +274,8 @@ async def ws_rules(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
          "title": r.get("title", r["name"]), "explanation": r["explanation"],
          "buttons": [{**{k: v for k, v in b.items() if k != "action"}, "ready": "action" in b}
                      for b in r["buttons"]],
-         "lists": rule_lists(manager, r, rid)}
+         "lists": rule_lists(manager, r, rid),
+         "people": list(manager.config["people"]) if r.get("people") else []}
         for rid, r in rules.items() if r["ui"]
     ]})
 
@@ -312,6 +334,7 @@ async def ws_count(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
     vol.Required("rule"): str,
     vol.Required("button"): str,
     vol.Required("asset"): str,
+    vol.Optional("people", default=list): [str],
 })
 @websocket_api.async_response
 async def ws_action(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
@@ -324,7 +347,7 @@ async def ws_action(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -
         button = next((b for b in (rule or {}).get("buttons", []) if b["id"] == msg["button"]), None)
         if button is None or "action" not in button:
             raise ValueError(f"button {msg['button']} of rule {msg['rule']} does nothing yet")
-        await apply_action(manager, button["action"], msg["asset"], rule, msg["rule"])
+        await apply_action(manager, button["action"], msg["asset"], rule, msg["rule"], msg["people"])
     except Exception as err:  # noqa: BLE001 - the card shows the reason instead of "Unknown error"
         connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
         return
@@ -333,7 +356,7 @@ async def ws_action(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -
 
 async def apply_action(
     manager: ImmichManager, action: dict[str, Any], asset_id: str, rule: dict[str, Any] | None = None,
-    rule_id: str | None = None,
+    rule_id: str | None = None, people: list[str] | None = None,
 ) -> None:
     """Run a button's action with the key of the asset's owner (a partner's key is read-only)."""
     await manager._ensure_users()
@@ -342,12 +365,19 @@ async def apply_action(
     if user is None:
         raise ValueError("the photo's owner has no key in gungors")
     api = manager._apis[user]
-    if "remove_tag" in action:
-        tag_id = (await api.tag_ids([action["remove_tag"]]))[action["remove_tag"]]
+    for tag in _as_list(action.get("remove_tag")):
+        tag_id = (await api.tag_ids([tag]))[tag]
         await api.untag_assets(tag_id, [asset_id])
-    if "add_tag" in action:
-        tag_id = (await api.tag_ids([action["add_tag"]]))[action["add_tag"]]
+    for tag in _as_list(action.get("add_tag")):
+        tag_id = (await api.tag_ids([tag]))[tag]
         await api.tag_assets(tag_id, [asset_id])
+    if action.get("assign_people"):
+        for person in people or []:
+            album_name = manager.config["people"].get(person)
+            if album_name is None:
+                raise ValueError(f"unknown person {person}")
+            album_id = await manager._album(f"person:{person}", album_name, manager.owner, True)
+            await manager._add(album_id, user, {asset_id})
     if action.get("trash"):
         mode = "trash"
         if action["trash"] is not True:  # a rule setting decides: trash | delete
@@ -384,6 +414,9 @@ async def run_rules(manager: ImmichManager) -> dict[str, Any]:
     for rule_id, rule in rules.items():
         run = rule.get("run")
         if run is None:
+            continue
+        if "recognize" in run:
+            summary[rule_id] = await run_recognition(manager, run["recognize"])
             continue
         # faces of a new image are only known once Immich's detection queue is empty
         if await manager._apis[manager.owner].face_queue_busy():
@@ -430,6 +463,38 @@ async def run_rules(manager: ImmichManager) -> dict[str, Any]:
             counts["hala yok"] += len(again)
         summary[rule_id] = {k: v for k, v in counts.items() if v}
     return summary
+
+
+async def run_recognition(manager: ImmichManager, run: dict[str, str]) -> dict[str, int]:
+    """The recognition page's list: scanned videos inside a person's score band and images the face
+    rule left `manual` carry `candidate`; one that is `done`, or no longer qualifies, does not."""
+    counts: Counter = Counter()
+    scans = manager._state.get("videos") or {}
+    for user, api in manager._apis.items():
+        tags = await api.tag_ids([run["candidate"], run["done"], run["manual"]])
+        def ids(found: list[dict[str, Any]]) -> set[str]:
+            return {a["id"] for a in manager._own(user, found) if not a.get("isTrashed")}
+        done = ids(await api.search({"tagIds": [tags[run["done"]]]}))
+        current = ids(await api.search({"tagIds": [tags[run["candidate"]]]}))
+        want = ids(await api.search({"tagIds": [tags[run["manual"]]]}))
+        videos = ids(await api.search({"type": "VIDEO"}))  # not trashed or deleted since the scan
+        for aid, record in scans.items():
+            if record.get("u") != user or "faces" not in record or aid not in videos:
+                continue
+            for person in manager.config["people"]:
+                score = record.get(person)
+                low, high = person_band(manager.config["videos"], person)
+                if score is not None and low <= score < high:
+                    want.add(aid)
+        want -= done
+        if gone := current - want:
+            await api.untag_assets(tags[run["candidate"]], sorted(gone))
+        if new := want - current:
+            await api.tag_assets(tags[run["candidate"]], sorted(new))
+        counts["aday"] += len(want)
+        counts["yeni"] += len(new)
+        counts["çıktı"] += len(gone)
+    return {k: v for k, v in counts.items() if v}
 
 
 @websocket_api.websocket_command({

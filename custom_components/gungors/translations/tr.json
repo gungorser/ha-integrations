@@ -59,7 +59,7 @@
             }
           },
           "rule_face": {
-            "name": "Yüz",
+            "name": "Yüz bulma",
             "description": "Fotoğraf ve videolarda yüz arama.",
             "data": {
               "delete_mode": "Silinen fotoğraflar nereye gitsin",
@@ -76,16 +76,14 @@
               "video_frames": "Bir videodan alınacak en çok kare sayısı (varsayılan 10)."
             }
           },
-          "rule_face_kaan": {
-            "name": "Yüz: Kaan",
-            "description": "Videoda Kaan eşleşmesi.",
+          "rule_recognize": {
+            "name": "Yüz tanıma",
+            "description": "Videolarda kişi skorları.",
             "data": {
-              "video_match": "Kişi eşleşme skoru (albüme girer)",
-              "video_maybe": "Aday skoru (aday albüme girer, 0 = kapalı)"
+              "scores": "Kişi skorları"
             },
             "data_description": {
-              "video_match": "Bu skor ve üstü: video kişinin albümüne girer (varsayılan 0.5). Skorlar videoyla birlikte saklanır, değiştirince yeniden taranmaz.",
-              "video_maybe": "Bu skor ile eşleşme skoru arasındaki videolar kişi_aday albümüne girer; 0 kapatır."
+              "scores": "Her kişi için min ve max skor, ör. Kaan: {min: 0.4, max: 0.5}. Kişi adı, Kişi albümleri bölümündeki adla aynı olmalı. Videoda max ve üstü: video kişinin albümüne girer. Min ile max arası: Yüz tanıma sayfasına düşer, sen seçersin. Min altı: kişi değil. Fotoğraflarda skor yok; Yüz bulma'da manual kalanlar sayfaya doğrudan düşer."
             }
           },
           "rule_trip": {
