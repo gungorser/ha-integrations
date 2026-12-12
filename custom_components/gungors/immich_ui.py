@@ -31,6 +31,7 @@ from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.util import dt as dt_util
 from homeassistant.util.yaml import load_yaml
 
 from .const import DOMAIN
@@ -457,6 +458,11 @@ async def apply_action(
         tag_id = (await api.tag_ids([tag]))[tag]
         await api.tag_assets(tag_id, [asset_id])
     if action.get("assign_people"):
+        # gungors' own record first (who is in the photo; Immich gets no faces), then the albums
+        manager._state["recognized"][asset_id] = {
+            "people": sorted(people or []), "u": user, "at": dt_util.utcnow().isoformat(timespec="seconds"),
+        }
+        await manager._store.async_save(manager._state)
         for person in people or []:
             album_name = manager.config["people"].get(person)
             if album_name is None:
@@ -579,6 +585,7 @@ async def run_recognition(manager: ImmichManager, run: dict[str, str]) -> dict[s
         counts["aday"] += len(want)
         counts["yeni"] += len(new)
         counts["çıktı"] += len(gone)
+    counts["kayıtlı"] = len(manager._state.get("recognized") or {})
     return {k: v for k, v in counts.items() if v}
 
 

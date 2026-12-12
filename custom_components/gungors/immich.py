@@ -780,7 +780,7 @@ class ImmichManager:
 
     async def async_start(self) -> None:
         self._state = await self._store.async_load() or {}
-        for key in ("albums", "added", "partou", "video_refs", "videos"):
+        for key in ("albums", "added", "partou", "video_refs", "videos", "recognized"):
             self._state.setdefault(key, {})
         self._state.setdefault("trips", [])
         self._apply_config()
