@@ -982,72 +982,165 @@ async def test_old_sensor_ids_are_renamed(hass: HomeAssistant, monkeypatch) -> N
     assert hass.states.get("sensor.immich_processing") is not None
 
 
-# --- photo browser (immich_ui.py) -----------------------------------------------------------------
+# --- rules and the photo browser (immich_ui.py) --------------------------------------------------
+
+RULES_YAML = """
+rules:
+  face:
+    name: Yüz
+    title: Yüz bulunmayanlar
+    explanation: Yüz yok.
+    photos: {tag: rule/face/manual}
+    progress: {of: [rule/face/ok, rule/face/manual]}
+    run: {check: face, found: rule/face/ok, missing: rule/face/manual}
+    buttons:
+      - {id: keep, text: Sakla, style: success, action: {remove_tag: rule/face/manual, add_tag: rule/face/ok}}
+      - {id: delete, text: Sil, style: danger, confirm: Emin misin?, action: {trash: true}}
+      - {id: later, text: Sonra}
+  kaan:
+    name: Kaan
+    photos: {album: Kaan_aday}
+    buttons: []
+  trip:
+    name: Gezi
+    photos: {trips: true}
+    buttons: []
+"""
 
 
-async def test_photo_browser_rules_lists_and_assets(setup, hass, tmp_path) -> None:
-    from custom_components.gungors.immich_ui import (
-        asset_info, list_items, load_rules, rule_lists,
-    )
+class TagApi(FakeApi):
+    """FakeApi with Immich tags, asset reads, album reads and trash."""
 
+    tags: dict[str, set[str]] = {}  # tag value -> asset ids (shared by both users: ids are unique)
+    trashed: list[str] = []
+
+    async def request(self, method, path, **kwargs):
+        if path == "/tags" and method == "GET":
+            return [{"id": f"t:{v}", "value": v} for v in self.tags]
+        if path == "/tags" and method == "PUT":
+            for v in kwargs["json"]["tags"]:
+                self.tags.setdefault(v, set())
+            return [{"id": f"t:{v}", "value": v} for v in kwargs["json"]["tags"]]
+        if path == "/tags/assets":
+            for tid in kwargs["json"]["tagIds"]:
+                self.tags[tid[2:]] |= set(kwargs["json"]["assetIds"])
+            return None
+        if path.startswith("/tags/") and method == "DELETE":
+            self.tags[path[len("/tags/t:"):-len("/assets")]] -= set(kwargs["json"]["ids"])
+            return None
+        if path.startswith("/albums/"):
+            alb = self.s.albums[path.rsplit("/", 1)[1]]
+            return {**alb, "assets": [self.s.assets[i] for i in alb["_assets"]]}
+        info = self.s.assets.get(path.rsplit("/", 1)[1])
+        if info is None or info["ownerId"] != f"id-{self.user}":
+            raise ImmichError("404")
+        return info
+
+    async def search(self, body):
+        mine = [a for a in self.s.assets.values() if a["ownerId"] == f"id-{self.user}"]
+        if "tagIds" in body:
+            return [a for a in mine if any(a["id"] in self.tags.get(t[2:], ()) for t in body["tagIds"])]
+        return [a for a in mine if a["type"] == body.get("type", a["type"])]
+
+    async def trash(self, ids, force=False):
+        self.trashed.extend(ids)
+
+    async def face_queue_busy(self):
+        return False
+
+    async def faces(self, asset_id):
+        return [1] if self.s.faces.get(asset_id) else []
+
+    async def tag_ids(self, names):
+        return {v: f"t:{v}" for v in await self.request("PUT", "/tags", json={"tags": names}) and names}
+
+    async def tag_assets(self, tag_id, ids):
+        await self.request("PUT", "/tags/assets", json={"tagIds": [tag_id], "assetIds": ids})
+
+    async def untag_assets(self, tag_id, ids):
+        await self.request("DELETE", f"/tags/{tag_id}/assets", json={"ids": ids})
+
+
+@pytest.fixture
+async def rules_setup(setup, hass, tmp_path):
     manager, server = setup
+    TagApi.tags, TagApi.trashed = {}, []
+    manager._apis = {u: TagApi(server, u) for u in ("sercan", "melike")}
+    manager.mode = MODE_ALBUM
+    (tmp_path / "gungors").mkdir()
+    (tmp_path / "gungors" / "immich_rules.yaml").write_text(RULES_YAML)
+    hass.config.config_dir = str(tmp_path)
+    return manager, server
 
-    class Api(FakeApi):
-        async def request(self, method, path, **kwargs):
-            if path == "/tags":
-                return [{"id": "tg", "value": "rule/face/noface", "name": "noface"}]
-            if path.startswith("/albums/"):
-                alb = self.s.albums[path.rsplit("/", 1)[1]]
-                return {**alb, "assets": [self.s.assets[i] for i in alb["_assets"]]}
-            info = self.s.assets.get(path.rsplit("/", 1)[1])
-            if info is None or info["ownerId"] != f"id-{self.user}":
-                raise ImmichError("404")
-            return info
 
-        async def search(self, body):
-            return [a for a in self.s.assets.values() if body["tagIds"] == ["tg"] and a.get("tagged")
-                    and a["ownerId"] == f"id-{self.user}"]
+async def test_rule_run_tags_new_images_once(rules_setup) -> None:
+    from custom_components.gungors.immich_ui import run_rules
 
-    manager._apis = {u: Api(server, u) for u in ("sercan", "melike")}
-    server.asset("a1", "sercan", t(1), HOME, tagged=True)
-    server.asset("a2", "melike", t(5), HOME, tagged=True)
+    manager, server = rules_setup
+    server.asset("a1", "sercan", t(1), HOME, faces=1)
+    server.asset("a2", "sercan", t(2), HOME, faces=0)
+    server.asset("a3", "melike", t(3), HOME, faces=0)
+    server.asset("v1", "sercan", t(4), HOME, kind="VIDEO", faces=0)  # videos are not checked
+    await manager._ensure_users()
+    assert await run_rules(manager) == {"face": {"rule/face/ok": 1, "rule/face/manual": 2}}
+    assert TagApi.tags == {"rule/face/ok": {"a1"}, "rule/face/manual": {"a2", "a3"}}
+    assert await run_rules(manager) == {"face": {"rule/face/ok": 0, "rule/face/manual": 0}}  # tagged ones are skipped
+
+
+async def test_rule_run_waits_for_the_face_queue(rules_setup, monkeypatch) -> None:
+    from custom_components.gungors.immich_ui import run_rules
+
+    manager, server = rules_setup
+    server.asset("a1", "sercan", t(1), HOME, faces=0)
+
+    async def busy(self):
+        return True
+
+    monkeypatch.setattr(TagApi, "face_queue_busy", busy)
+    assert "kuyruğu" in (await run_rules(manager))["face"]
+    assert TagApi.tags == {}
+
+
+async def test_rule_buttons_swap_tags_and_trash(rules_setup, hass) -> None:
+    from custom_components.gungors.immich_ui import apply_action, load_rules
+
+    manager, server = rules_setup
+    server.asset("a1", "melike", t(1), HOME, faces=0)
+    TagApi.tags = {"rule/face/manual": {"a1"}}
+    buttons = {b["id"]: b for b in load_rules(hass)["face"]["buttons"]}
+    await apply_action(manager, buttons["keep"]["action"], "a1")
+    assert TagApi.tags == {"rule/face/manual": set(), "rule/face/ok": {"a1"}}
+    await apply_action(manager, buttons["delete"]["action"], "a1")
+    assert TagApi.trashed == ["a1"]
+    assert "action" not in buttons["later"]  # a button without action does nothing yet
+
+
+async def test_rule_lists_counts_and_assets(rules_setup, hass) -> None:
+    from custom_components.gungors.immich_ui import asset_info, list_items, load_rules, rule_lists, tagged
+
+    manager, server = rules_setup
+    server.asset("a1", "sercan", t(1), HOME)
+    server.asset("a2", "melike", t(5), HOME)
     server.asset("a3", "sercan", t(3), HOME)
     server.albums["alb"] = {"id": "alb", "albumName": "Kaan_aday", "_assets": {"a1", "a3"},
                             "_users": ["id-sercan"]}
+    TagApi.tags = {"rule/face/manual": {"a1", "a2"}, "rule/face/ok": {"a3"}}
     manager._state["trips"] = [
         {"name": "old_2024", "album": "alb", "start": "2024-01-01T00:00:00+00:00"},
         {"name": "new_2025", "album": "alb", "start": "2025-01-01T00:00:00+00:00"},
         {"name": "open_2025", "album": None, "start": "2025-02-01T00:00:00+00:00"},
     ]
-    (tmp_path / "gungors").mkdir()
-    (tmp_path / "gungors" / "immich_rules.yaml").write_text("""
-rules:
-  noface:
-    name: Yüzsüz
-    photos: {tag: rule/face/noface}
-    actions: [{id: keep, name: Sakla, style: success}, {id: delete, name: Sil, style: danger}]
-  kaan:
-    name: Kaan
-    photos: {album: Kaan_aday}
-    actions: []
-  trip:
-    name: Gezi
-    photos: {trips: true}
-    actions: []
-""")
-    hass.config.config_dir = str(tmp_path)
     rules = load_rules(hass)
-    assert rules["noface"]["actions"][1] == {
-        "id": "delete", "name": "Sil", "icon": "mdi:gesture-tap", "style": "danger"}
-
-    assert rule_lists(manager, rules["noface"], "noface") == [{"id": "noface", "name": "Yüzsüz"}]
+    assert rules["face"]["description"] == ""
     assert [x["name"][:8] for x in rule_lists(manager, rules["trip"], "trip")] == ["new_2025", "old_2024"]
-    assert await list_items(manager, rules["noface"], "noface", "noface") == ["a2", "a1"]  # newest first
+    assert await list_items(manager, rules["face"], "face", "face") == ["a2", "a1"]  # newest first
+    assert len(await tagged(manager, "rule/face/ok")) == 1
     assert await list_items(manager, rules["kaan"], "kaan", "kaan") == ["a3", "a1"]
     assert await list_items(manager, rules["trip"], "trip", "alb") == ["a3", "a1"]
     with pytest.raises(ValueError):
         await list_items(manager, rules["trip"], "trip", "other")
-    assert (await asset_info(manager, "a2"))["user"] == "melike"  # the owner's key fails, the other's works
+    info = await asset_info(manager, "a2")
+    assert info["user"] == "melike" and info["owner"] == "id-melike"
 
 
 def test_photo_rules_file_errors(hass, tmp_path) -> None:
@@ -1058,37 +1151,46 @@ def test_photo_rules_file_errors(hass, tmp_path) -> None:
         load_rules(hass)
     (tmp_path / "gungors").mkdir()
     (tmp_path / "gungors" / "immich_rules.yaml").write_text(
-        "rules: {x: {name: X, photos: {tag: a, album: b}, actions: []}}")
+        "rules: {x: {name: X, photos: {tag: a, album: b}, buttons: []}}")
     with pytest.raises(ValueError):
         load_rules(hass)
 
 
-async def test_photo_browser_websocket_and_media_view(setup, hass, hass_ws_client, hass_client, tmp_path) -> None:
+async def test_photo_browser_websocket_and_media_view(rules_setup, hass, hass_ws_client, hass_client) -> None:
     from custom_components.gungors.const import DOMAIN
     from custom_components.gungors.immich import DATA_IMMICH
     from custom_components.gungors.immich_ui import async_setup_ui
     from homeassistant.setup import async_setup_component
 
-    manager, server = setup
+    manager, server = rules_setup
     assert await async_setup_component(hass, "http", {})
     assert await async_setup_component(hass, "websocket_api", {})
     hass.data.setdefault(DOMAIN, {})[DATA_IMMICH] = manager
     async_setup_ui(hass)
     async_setup_ui(hass)  # twice is fine
-    (tmp_path / "gungors").mkdir()
-    (tmp_path / "gungors" / "immich_rules.yaml").write_text(
-        "rules: {r: {name: R, photos: {album: A}, actions: [{id: x, name: X}]}}")
-    hass.config.config_dir = str(tmp_path)
+    server.asset("a1", "sercan", t(1), HOME, faces=0)
+    server.asset("a2", "sercan", t(2), HOME, faces=0)
+    TagApi.tags = {"rule/face/manual": {"a1"}, "rule/face/ok": {"a2"}}
 
     client = await hass_ws_client(hass)
     await client.send_json({"id": 1, "type": "gungors/immich_rules"})
-    rules = (await client.receive_json())["result"]["rules"]
-    assert rules[0]["description"] == ""
-    await client.send_json({"id": 3, "type": "gungors/immich_count", "rule": "r"})
-    assert (await client.receive_json())["result"]["count"] == 0  # album A does not exist
-    assert rules[0]["id"] == "r" and rules[0]["lists"] == [{"id": "r", "name": "R"}]
-    await client.send_json({"id": 2, "type": "gungors/immich_items", "rule": "nope", "list": "x"})
+    rules = {r["id"]: r for r in (await client.receive_json())["result"]["rules"]}
+    face = rules["face"]
+    assert face["title"] == "Yüz bulunmayanlar" and face["explanation"] == "Yüz yok."
+    assert [(b["id"], b["text"], b["style"], b["ready"]) for b in face["buttons"]] == [
+        ("keep", "Sakla", "success", True), ("delete", "Sil", "danger", True), ("later", "Sonra", "plain", False)]
+    assert "action" not in face["buttons"][0]
+    await client.send_json({"id": 2, "type": "gungors/immich_count", "rule": "face"})
+    assert (await client.receive_json())["result"] == {"count": 1, "total": 2}  # (1/2)
+    await client.send_json({"id": 3, "type": "gungors/immich_items", "rule": "nope", "list": "x"})
     assert not (await client.receive_json())["success"]
+    await client.send_json({"id": 4, "type": "gungors/immich_asset", "asset": "a1"})
+    assert (await client.receive_json())["result"]["type"] == "image"
+    await client.send_json({"id": 5, "type": "gungors/immich_action", "rule": "face", "button": "later", "asset": "a1"})
+    assert not (await client.receive_json())["success"]
+    await client.send_json({"id": 6, "type": "gungors/immich_action", "rule": "face", "button": "keep", "asset": "a1"})
+    assert (await client.receive_json())["success"]
+    assert TagApi.tags["rule/face/ok"] == {"a1", "a2"} and TagApi.tags["rule/face/manual"] == set()
 
     class Resp:
         status = 200

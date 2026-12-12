@@ -1,17 +1,19 @@
-"""The Immich photo browser (Foto dashboard, `gungors-immich-card`): read-only.
+"""Immich rules: the Foto dashboard (`gungors-immich-card`) and the rules' own checks.
 
-A rule has lists of photos and videos the card steps through (prev/next) and action buttons
-that differ per rule. The card is the same for every rule. This stage only reads: the buttons
-do nothing yet. Rules are defined in YAML (`gungors/immich_rules.yaml` in the HA config folder, from
-ha-configs): per rule its name, which photos it lists (an Immich `tag`, an `album`, or `trips`: one
-list per trip album) and its buttons.
+A rule (YAML `gungors/immich_rules.yaml` in the HA config folder, from ha-configs) has the photos it
+lists (an Immich `tag`, an `album`, or `trips`: one list per trip album) that the card steps through
+(prev/next), an explanation, buttons whose `action` swaps tags or trashes the shown photo, and
+optionally a `run`: a check applied to every new image (each gungors Immich run, so after an upload
+and on the sync button) that tags it. The card is the same for every rule.
 
-Websocket: `gungors/immich_rules` (rules, their lists and buttons), `gungors/immich_count` (`rule`: photos listed), `gungors/immich_items`
-(`rule`, `list`: asset ids, newest first), `gungors/immich_asset` (`id`: type, date, name, link).
+Websocket: `gungors/immich_rules` (rules, their lists and buttons), `gungors/immich_count` (`rule`: photos listed, and out of how many), `gungors/immich_action`
+(`rule`, `button`, `asset`: a button pressed on a photo), `gungors/immich_items`
+(`rule`, `list`: asset ids, newest first), `gungors/immich_asset` (`asset`: type, date, name, link).
 Media: `/api/gungors/immich/<id>/thumbnail|video`, fetched with the card's signed path.
 """
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 import os
 from typing import Any
@@ -33,32 +35,51 @@ MAX_ITEMS = 2000
 DATA_UI = "immich_ui"
 RULES_FILE = "gungors/immich_rules.yaml"  # in the HA config folder (ha-configs gungors/immich_rules.yaml)
 
-ACTION_SCHEMA = vol.Schema({
+TAG = vol.All(cv.string, vol.Match(r"^[^/].*[^/]$"))
+BUTTON_SCHEMA = vol.Schema({
     vol.Required("id"): cv.slug,
-    vol.Required("name"): cv.string,
+    vol.Required("text"): cv.string,
     vol.Optional("icon", default="mdi:gesture-tap"): cv.icon,
     vol.Optional("style", default="plain"): vol.In(("primary", "success", "danger", "plain")),
+    vol.Optional("confirm"): cv.string,  # asked before the action runs
+    # what the button does to the shown photo: swap tags and/or move it to the Immich trash
+    vol.Optional("action"): vol.All(
+        vol.Schema({
+            vol.Optional("remove_tag"): TAG,
+            vol.Optional("add_tag"): TAG,
+            vol.Optional("trash"): True,
+        }),
+        vol.Length(min=1),
+    ),
 })
-RULES_SCHEMA = vol.Schema({
-    vol.Required("rules"): {
-        cv.slug: vol.Schema({
-            vol.Required("name"): cv.string,
-            vol.Optional("description"): cv.string,  # shown under the name on the rule's tile
-            vol.Optional("icon", default="mdi:image-multiple"): cv.icon,
-            # which photos the rule lists: those with an Immich tag, those of an album, or one list
-            # per gungors trip album
-            vol.Required("photos"): vol.All(
-                vol.Schema({
-                    vol.Exclusive("tag", "src"): cv.string,
-                    vol.Exclusive("album", "src"): cv.string,
-                    vol.Exclusive("trips", "src"): True,
-                }),
-                vol.Length(min=1),
-            ),
-            vol.Required("actions"): [ACTION_SCHEMA],
-        })
-    }
+RULE_SCHEMA = vol.Schema({
+    vol.Required("name"): cv.string,
+    vol.Optional("description", default=""): cv.string,  # under the name on the rule's tile
+    vol.Optional("icon", default="mdi:image-multiple"): cv.icon,
+    vol.Optional("title"): cv.string,        # heading of the rule's page (default: name)
+    vol.Optional("explanation", default=""): cv.string,  # between the photo and the buttons
+    # which photos the rule lists: those with an Immich tag, those of an album, or one list
+    # per gungors trip album
+    vol.Required("photos"): vol.All(
+        vol.Schema({
+            vol.Exclusive("tag", "src"): TAG,
+            vol.Exclusive("album", "src"): cv.string,
+            vol.Exclusive("trips", "src"): True,
+        }),
+        vol.Length(min=1),
+    ),
+    # progress "(listed / of)": `of` = tags whose photos together are the whole (e.g. ok + manual)
+    vol.Optional("progress"): vol.Schema({vol.Required("of"): [TAG]}),
+    vol.Required("buttons"): [BUTTON_SCHEMA],
+    # the rule itself, applied to every new image (Immich workflow) and on the sync button:
+    # an image without a tag of `found` or `missing` is checked and gets one of them
+    vol.Optional("run"): vol.Schema({
+        vol.Required("check"): vol.In(("face",)),  # a face was found (Immich's face detection)
+        vol.Required("found"): TAG,
+        vol.Required("missing"): TAG,
+    }),
 })
+RULES_SCHEMA = vol.Schema({vol.Required("rules"): {cv.slug: RULE_SCHEMA}})
 
 
 def load_rules(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
@@ -90,6 +111,17 @@ def _newest(assets: Iterable[dict[str, Any]]) -> list[str]:
     return sorted(seen, key=lambda i: seen[i], reverse=True)[:MAX_ITEMS]
 
 
+async def tagged(manager: ImmichManager, tag: str) -> list[dict[str, Any]]:
+    """Every user's own assets with the tag (none when nobody has made the tag yet)."""
+    await manager._ensure_users()
+    assets: list[dict[str, Any]] = []
+    for user, api in manager._apis.items():
+        ids = [t["id"] for t in await api.request("GET", "/tags") if t.get("value") == tag]
+        if ids:
+            assets += manager._own(user, await api.search({"tagIds": ids}))
+    return assets
+
+
 async def list_items(
     manager: ImmichManager, rule: dict[str, Any], rule_id: str, list_id: str
 ) -> list[str]:
@@ -97,14 +129,8 @@ async def list_items(
     if list_id not in {item["id"] for item in rule_lists(manager, rule, rule_id)}:
         raise ValueError(f"unknown list {list_id} of rule {rule_id}")
     photos = rule["photos"]
-    if "tag" in photos:  # every user's photos with the tag
-        assets: list[dict[str, Any]] = []
-        for api in manager._apis.values():
-            tags = [t["id"] for t in await api.request("GET", "/tags")
-                    if photos["tag"] in (t.get("value"), t.get("name"))]
-            if tags:
-                assets += await api.search({"tagIds": tags})
-        return _newest(assets)
+    if "tag" in photos:
+        return _newest(await tagged(manager, photos["tag"]))
     owner = manager._apis[manager.owner]
     album_id = list_id
     if "album" in photos:
@@ -132,6 +158,7 @@ async def asset_info(manager: ImmichManager, asset_id: str) -> dict[str, Any]:
             "date": info.get("localDateTime") or info.get("fileCreatedAt"),
             "name": info.get("originalFileName"),
             "user": user,
+            "owner": info.get("ownerId"),
             "link": f"{manager.config['url'].rstrip('/')}/photos/{asset_id}",
         }
     raise ImmichError(str(last))
@@ -155,7 +182,10 @@ async def ws_rules(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
         connection.send_error(msg["id"], "bad_rules", str(err))
         return
     connection.send_result(msg["id"], {"rules": [
-        {"id": rid, "name": r["name"], "description": r.get("description", ""), "icon": r["icon"], "actions": r["actions"],
+        {"id": rid, "name": r["name"], "description": r["description"], "icon": r["icon"],
+         "title": r.get("title", r["name"]), "explanation": r["explanation"],
+         "buttons": [{**{k: v for k, v in b.items() if k != "action"}, "ready": "action" in b}
+                     for b in r["buttons"]],
          "lists": rule_lists(manager, r, rid)}
         for rid, r in rules.items()
     ]})
@@ -186,7 +216,7 @@ async def ws_items(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
 })
 @websocket_api.async_response
 async def ws_count(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
-    """How many photos and videos a rule lists (all its lists together)."""
+    """How many photos a rule lists and, when the rule has `progress`, out of how many."""
     if (manager := _manager(hass, connection, msg)) is None:
         return
     try:
@@ -194,24 +224,109 @@ async def ws_count(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
         if msg["rule"] not in rules:
             raise ValueError(f"unknown rule {msg['rule']}")
         rule = rules[msg["rule"]]
-        total = 0
+        count = 0
         for item in rule_lists(manager, rule, msg["rule"]):
-            total += len(await list_items(manager, rule, msg["rule"], item["id"]))
+            count += len(await list_items(manager, rule, msg["rule"], item["id"]))
+        total = None
+        if "progress" in rule:
+            total = len({a["id"] for tag in rule["progress"]["of"] for a in await tagged(manager, tag)})
     except (ValueError, ImmichError) as err:
         connection.send_error(msg["id"], "failed", str(err))
         return
-    connection.send_result(msg["id"], {"count": total})
+    connection.send_result(msg["id"], {"count": count, "total": total})
 
 
 @websocket_api.websocket_command({
-    vol.Required("type"): "gungors/immich_asset", vol.Required("id"): str,
+    vol.Required("type"): "gungors/immich_action",
+    vol.Required("rule"): str,
+    vol.Required("button"): str,
+    vol.Required("asset"): str,
+})
+@websocket_api.async_response
+async def ws_action(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
+    """A rule button pressed on a photo: its `action` (tags swapped, trash)."""
+    if (manager := _manager(hass, connection, msg)) is None:
+        return
+    try:
+        rules = await hass.async_add_executor_job(load_rules, hass)
+        rule = rules.get(msg["rule"])
+        button = next((b for b in (rule or {}).get("buttons", []) if b["id"] == msg["button"]), None)
+        if button is None or "action" not in button:
+            raise ValueError(f"button {msg['button']} of rule {msg['rule']} does nothing yet")
+        await apply_action(manager, button["action"], msg["asset"])
+    except (ValueError, ImmichError) as err:
+        connection.send_error(msg["id"], "failed", str(err))
+        return
+    connection.send_result(msg["id"], {"ok": True})
+
+
+async def apply_action(manager: ImmichManager, action: dict[str, Any], asset_id: str) -> None:
+    """Run a button's action with the key of the asset's owner (a partner's key is read-only)."""
+    await manager._ensure_users()
+    info = await asset_info(manager, asset_id)
+    user = next((u for u, uid in manager._user_ids.items() if uid == info["owner"]), None)
+    if user is None:
+        raise ValueError("the photo's owner has no key in gungors")
+    api = manager._apis[user]
+    if "remove_tag" in action:
+        tag_id = (await api.tag_ids([action["remove_tag"]]))[action["remove_tag"]]
+        await api.untag_assets(tag_id, [asset_id])
+    if "add_tag" in action:
+        tag_id = (await api.tag_ids([action["add_tag"]]))[action["add_tag"]]
+        await api.tag_assets(tag_id, [asset_id])
+    if action.get("trash"):
+        await api.trash([asset_id])  # the Immich trash: restorable for 30 days
+
+
+async def run_rules(manager: ImmichManager) -> dict[str, Any]:
+    """The `run` of every rule over every image that has none of its result tags yet. Called by each
+    gungors Immich run: after an upload (Immich workflow) and on the sync button (whole library)."""
+    if not manager.writing:
+        return {}
+    try:
+        rules = await manager.hass.async_add_executor_job(load_rules, manager.hass)
+    except ValueError as err:
+        return {"hata": str(err)}
+    summary: dict[str, Any] = {}
+    await manager._ensure_users()
+    for rule_id, rule in rules.items():
+        run = rule.get("run")
+        if run is None:
+            continue
+        # faces of a new image are only known once Immich's detection queue is empty
+        if await manager._apis[manager.owner].face_queue_busy():
+            summary[rule_id] = "yüz kuyruğu dolu, sonra"
+            continue
+        counts: Counter = Counter()
+        for user, api in manager._apis.items():
+            tags = await api.tag_ids([run["found"], run["missing"]])
+            done: set[str] = set()
+            for tag in tags.values():
+                done |= {a["id"] for a in manager._own(user, await api.search({"tagIds": [tag]}))}
+            found: list[str] = []
+            missing: list[str] = []
+            for asset in manager._own(user, await api.search({"type": "IMAGE"})):
+                if (asset["id"] in done or asset.get("isTrashed")
+                        or asset.get("visibility", "timeline") != "timeline"):
+                    continue
+                (found if await api.faces(asset["id"]) else missing).append(asset["id"])
+            await api.tag_assets(tags[run["found"]], found)
+            await api.tag_assets(tags[run["missing"]], missing)
+            counts[run["found"]] += len(found)
+            counts[run["missing"]] += len(missing)
+        summary[rule_id] = dict(counts)
+    return summary
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "gungors/immich_asset", vol.Required("asset"): str,
 })
 @websocket_api.async_response
 async def ws_asset(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
     if (manager := _manager(hass, connection, msg)) is None:
         return
     try:
-        connection.send_result(msg["id"], await asset_info(manager, msg["id"]))
+        connection.send_result(msg["id"], await asset_info(manager, msg["asset"]))
     except ImmichError as err:
         connection.send_error(msg["id"], "failed", str(err))
 
@@ -257,6 +372,6 @@ def async_setup_ui(hass: HomeAssistant) -> None:
     if data.get(DATA_UI):
         return
     data[DATA_UI] = True
-    for command in (ws_rules, ws_items, ws_count, ws_asset):
+    for command in (ws_rules, ws_items, ws_count, ws_action, ws_asset):
         websocket_api.async_register_command(hass, command)
     hass.http.register_view(ImmichMediaView())

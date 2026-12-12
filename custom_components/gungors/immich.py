@@ -642,6 +642,21 @@ class ImmichApi:
         result = await self.request("POST", "/assets", data=form)
         return result["id"]
 
+    async def tag_ids(self, names: list[str]) -> dict[str, str]:
+        """Tag name (full path, `rule/face/ok`) -> id; missing tags are created."""
+        tags = await self.request("PUT", "/tags", json={"tags": names})
+        return {t["value"]: t["id"] for t in tags}
+
+    async def tag_assets(self, tag_id: str, ids: list[str]) -> None:
+        for start in range(0, len(ids), 500):
+            await self.request(
+                "PUT", "/tags/assets", json={"assetIds": ids[start:start + 500], "tagIds": [tag_id]}
+            )
+
+    async def untag_assets(self, tag_id: str, ids: list[str]) -> None:
+        for start in range(0, len(ids), 500):
+            await self.request("DELETE", f"/tags/{tag_id}/assets", json={"ids": ids[start:start + 500]})
+
     async def faces(self, asset_id: str) -> list[dict[str, Any]]:
         return await self.request("GET", "/faces", params={"id": asset_id})
 
@@ -997,6 +1012,9 @@ class ImmichManager:
             summary["people"], summary["people_users"] = await self._run_people()
             trips, summary["trips"] = await self._run_trips()
             summary["faceless"] = await self._run_faceless(now, trips)
+            from .immich_ui import run_rules  # noqa: PLC0415  (immich_ui imports this module)
+
+            summary["rules"] = await run_rules(self)
             if self.config["videos"].get("ml_url"):
                 self._start_video_scan()
             if self.config["share_albums"]:
