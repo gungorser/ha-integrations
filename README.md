@@ -496,13 +496,21 @@ cover:
 
 `immich_ui.py` (gungors 4.3.0) serves the `gungors-immich-card` of ha-dashboards and runs the rules'
 own checks. Rules live in `gungors/immich_rules.yaml` of the HA config folder (ha-configs
-`gungors/immich_rules.yaml`, read on every use; its header documents every key). Per rule: `name`,
-`description`, `icon` (tile), `title`, `explanation`, `photos` (one of `tag`, `album`, `trips: true`
-= one list per trip album), `progress: {of: [tags]}` (the "(24/155)"), `buttons` (`id`, `text`, `icon`,
-`style` primary / success / danger / plain, `confirm`, `action`: `remove_tag`, `add_tag`, `trash: true`
-= Immich trash, restorable; `ui: false` (4.8.0: no tile or page on the Foto tab, no `photos` or `buttons` needed; the `trip` rule is one: its settings `distance_km` and `advanced` are the old `trips:` section), `run.videos: true` (4.7.0) also decides videos from the multi-frame scan record (`faces` > 0 -> `found`, 0 -> `missing`; an unscanned video is left alone; the rules run again when the scan finishes); `trash: <setting slug>` lets a rule setting choose `trash` or `delete` (permanent, `force`); a button without `action` is disabled), `settings` (HA field schema like the class
-fields: `name`, `description`, `default`, `selector`; asked in Configure > Services > Immich, in one closed section per rule (name = the rule) right under Users, in file order (4.8.1),
-saved under the entry's `immich_rules`) and `run`: `check: face`, `found`
+`gungors/immich_rules.yaml`, read on every use; its header documents every key). Since 4.9.0 every rule
+derives from the file's `defaults:` (the common base; `{rule}` and `{name}` in its strings) and writes
+only what differs. Per rule: `name`, `description`, `icon` (tile), `settings` (HA field schema like the
+class fields: `name`, `description`, `default`, `selector`, `on_save`; asked in Configure > Services >
+Immich, one closed section per rule under Users, in file order; saved under the entry's
+`immich_rules`), `run` (below) and `dashboard`, the rule's page on the Foto tab: left out = the
+default dashboard, `dashboard: null` = no tile or page (the `trip` rule: its settings `distance_km` and
+`advanced` are the old `trips:` section). Dashboard keys: `title`, `explanation`, `photos` (one of
+`tag`, `album`, `trips: true` = one list per trip album), `progress: {of: [tags]}` (null = none) and
+`buttons` (`id`, `text`, `icon`, `style` primary / success / danger / plain, `confirm`, `action`:
+`remove_tag`, `add_tag`, `trash: true` = Immich trash, restorable, or `trash: <setting slug>` lets a rule
+setting choose `trash` or `delete` (permanent, `force`); a button without `action` is disabled).
+`run.videos: true` (4.7.0) also decides videos from the multi-frame scan record (`faces` > 0 -> `found`,
+0 -> `missing`; an unscanned video is left alone; the rules run again when the scan finishes).
+`run`: `check: face`, `found`
 and `missing` tags. `run` is applied by every gungors Immich run (after an upload through the Immich
 workflow, on `button.immich_sync` and on the timer) to every image of each user that has neither tag
 yet, once Immich's face detection queue is empty (a face = `GET /faces`, else a person or unassigned face on the asset); an image tagged `missing` is checked again on every run and moves to `found` when a face shows up; videos are not checked. Tags are written with the

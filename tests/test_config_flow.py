@@ -194,7 +194,7 @@ TRIP_RULES = """
 rules:
   trip:
     name: Gezi
-    ui: false
+    dashboard: null
     settings:
       distance_km: {name: Uzaklık, default: 50, selector: {number: {min: 0, max: 10000}}}
       advanced: {name: Gelişmiş, selector: {object: {}}}
@@ -271,17 +271,15 @@ async def test_video_scan_settings_sit_in_the_face_rule(hass: HomeAssistant, tmp
 rules:
   face:
     name: Yüz
-    photos: {tag: rule/face/manual}
+    dashboard: {photos: {tag: rule/face/manual}}
     settings:
       video_ml_url: {name: ML, default: "", selector: {text: {}}}
       video_every: {name: Sıklık, default: 3, selector: {number: {min: 0.5, max: 30, step: 0.5}}}
-    buttons: []
   face_kaan:
     name: Kaan
-    photos: {album: Kaan_aday}
+    dashboard: {photos: {album: Kaan_aday}}
     settings:
       video_match: {name: Skor, default: 0.5, selector: {number: {min: 0, max: 1, step: 0.01}}}
-    buttons: []
 """)
     hass.config.config_dir = str(tmp_path)
     entry = await _entry(hass, {"presets": {}, "immich": {**IMMICH, "videos": {"ml_url": "http://ml", "frames": 6, "every": 4}}})
@@ -366,16 +364,13 @@ rules:
   face:
     name: Yüz
     description: Yüzü bulunamayanlar
-    title: Yüz bulunmayanlar
-    photos: {tag: rule/face/manual}
+    dashboard: {photos: {tag: rule/face/manual}}
     settings:
       min_score: {name: Minimum skor, description: İkinci bakış eşiği, default: 0.5, selector: {number: {min: 0, max: 1, step: 0.05}}}
       detect: {name: Algıla, on_save: detect_faces, default: false, selector: {boolean: {}}}
-    buttons: []
   trip:
     name: Gezi
-    photos: {trips: true}
-    buttons: []
+    dashboard: {photos: {trips: true}}
 """)
     hass.config.config_dir = str(tmp_path)
     started = []
