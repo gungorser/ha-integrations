@@ -889,7 +889,7 @@ rules:
     explanation: Yüz yok.
     photos: {tag: rule/face/manual}
     progress: {of: [rule/face/ok, rule/face/manual]}
-    run: {check: face, found: rule/face/ok, missing: rule/face/manual}
+    run: {check: face, found: rule/face/ok, missing: rule/face/manual, videos: true}
     buttons:
       - {id: keep, text: Sakla, style: success, action: {remove_tag: rule/face/manual, add_tag: rule/face/ok}}
       - {id: delete, text: Sil, style: danger, confirm: Emin misin?, action: {trash: true}}
@@ -978,7 +978,7 @@ async def test_rule_run_tags_new_images_once(rules_setup) -> None:
     server.asset("a1", "sercan", t(1), HOME, faces=1)
     server.asset("a2", "sercan", t(2), HOME, faces=0)
     server.asset("a3", "melike", t(3), HOME, faces=0)
-    server.asset("v1", "sercan", t(4), HOME, kind="VIDEO", faces=0)  # videos are not checked
+    server.asset("v1", "sercan", t(4), HOME, kind="VIDEO", faces=0)  # no scan record: left alone
     await manager._ensure_users()
     assert await run_rules(manager) == {"face": {"rule/face/ok": 1, "rule/face/manual": 2}}
     assert TagApi.tags == {"rule/face/ok": {"a1"}, "rule/face/manual": {"a2", "a3"}}
@@ -989,6 +989,22 @@ async def test_rule_run_tags_new_images_once(rules_setup) -> None:
     server.assets["a3"]["unassignedFaces"] = [{"id": "f"}]
     assert await run_rules(manager) == {"face": {"yeniden bulundu": 2}}
     assert TagApi.tags == {"rule/face/ok": {"a1", "a2", "a3"}, "rule/face/manual": set()}
+
+
+async def test_rule_run_decides_scanned_videos(rules_setup) -> None:
+    from custom_components.gungors.immich_ui import run_rules
+
+    manager, server = rules_setup
+    server.asset("v1", "sercan", t(1), HOME, kind="VIDEO")
+    server.asset("v2", "sercan", t(2), HOME, kind="VIDEO")
+    server.asset("v3", "sercan", t(3), HOME, kind="VIDEO")
+    manager._state["videos"] = {"v1": {"faces": 3}, "v2": {"faces": 0}, "v3": {"hata": "x"}}
+    await run_rules(manager)
+    assert TagApi.tags == {"rule/face/ok": {"v1"}, "rule/face/manual": {"v2"}}  # v3 failed: left alone
+    # a later scan finds a face in the video that had none: manual -> ok
+    manager._state["videos"]["v2"] = {"faces": 1}
+    assert (await run_rules(manager))["face"]["yeniden bulundu"] == 1
+    assert TagApi.tags["rule/face/ok"] == {"v1", "v2"}
 
 
 async def test_rule_run_waits_for_the_face_queue(rules_setup, monkeypatch) -> None:

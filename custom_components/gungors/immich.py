@@ -1306,7 +1306,20 @@ class ImmichManager:
             self.summary = {**self.summary, "videos": result}
             self._notify()
             if not more:
+                await self._tag_scanned_videos()
                 return
+
+    async def _tag_scanned_videos(self) -> None:
+        """The scan is done: the rules tag the newly scanned videos (not waiting for the next run)."""
+        from .immich_ui import run_rules  # noqa: PLC0415  (immich_ui imports this module)
+
+        try:
+            rules = await run_rules(self)
+        except ImmichError as err:
+            _LOGGER.warning("Rules after the video scan failed: %s", err)
+            return
+        self.summary = {**self.summary, "rules": rules}
+        self._notify()
 
     async def _run_videos(self) -> dict[str, Any]:
         """Reference faces first, then a batch of new videos; matches into person albums.
