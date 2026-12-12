@@ -544,7 +544,7 @@ through the Immich API, with one API key per Immich user (faces and photos are p
   in that country that spans fewer calendar days is not a trip. A trip's album opens with its
   first photo and is renamed once at its end if the name changed and nobody renamed it.
 - The old faceless rule (`faceless:`, 1.25.0-4.4.0) is gone since 4.5.0: the `face` rule of `immich_rules.yaml` replaces it. A stored `faceless:` is ignored.
-- Faces in videos (`videos:` with `ml_url`, since 4.6.0 the settings are the `video_*` settings of the `face` rule (ML address, interval, frames) and of `face_kaan` (match scores), Configure > Services > Immich, the rule sections (before: its own "Videolarda yüz" section; stored values show there until saved); `video_faces.py`):
+- Faces in videos (`videos:` with `ml_url`, since 4.6.0 the settings are the `video_*` settings of the `face` rule (ML address, interval, frames) and of the `recognize` rule (`scores`: per person min/max), Configure > Services > Immich, the rule sections (before: its own "Videolarda yüz" section; stored values show there until saved); `video_faces.py`):
   Immich looks for faces on one preview frame of a video, so a video without the person in that
   frame never reaches the person album. gungors takes up to `frames` (10) frames per video, one
   every `every` (3) seconds or spread evenly (ffmpeg in HA, `nice -n 19`, one thread), sends them
@@ -553,8 +553,9 @@ through the Immich API, with one API key per Immich user (faces and photos are p
   `ref_per_month` (3) per month from the person's photos (the face Immich assigned, matched by
   box), `REFS_PER_RUN` (12) made per run, videos wait until all are made. A video's score is the
   best cosine similarity against the references within `ref_days` (120) of its date (all of them
-  when none is that close). Score >= `match` (0.5) -> the person album; >= `maybe` (0 = off) ->
-  `<album>_aday` for review. The scan runs in the background, apart from the album runs, until
+  when none is that close). Per person (`videos: scores: {Kaan: {min, max}}`, default from `match`/`maybe`): score >= max ->
+  the person album; min..max -> unsure: tagged `rule/recognize/candidate` for the "Yüz tanıma" page
+  (no `_aday` album since 4.10.0); under min: not the person. The scan runs in the background, apart from the album runs, until
   no video is left (no per-run limit; started by every run, so also at every HA or gungors
   start), newest first, albums updated every `VIDEO_BATCH` (10) videos, a pause between
   model calls; each video is scanned once (score in `.storage`), videos Immich already found for
@@ -687,3 +688,15 @@ Claude: no agent; the main session works here following [CLAUDE.md](CLAUDE.md) (
 The integration serves `/gungors_static/gungors-icons.js` and loads it in every frontend, which registers the
 `gungors` icon set. `icon: gungors:logo` (e.g. a dashboard in `lovelace:`) shows the Gungors logo (house + G) as a
 one-colour icon in the theme colour.
+
+### Face recognition rule (4.10.0)
+
+The `recognize` rule ("Yüz tanıma", `run: {recognize: {candidate, done, manual}}`) keeps the tag
+`rule/recognize/candidate` on: scanned videos inside a person's score band (min <= score < max) and
+images the `face` rule left `rule/face/manual`; ones tagged `done` are skipped. Its page
+(`dashboard: people: true`) shows the configured `people` (Configure > Immich) as chips next to the
+photo; a button with `action: assign_people: true` puts the photo into each picked person's album
+(Immich gets no faces) and `remove_tag`/`add_tag` may be lists. Button ids must not be `yes`/`no`
+(YAML reads them as booleans): the file uses `accept` / `reject` (Evet / Hayır; reject = `trash:
+delete_mode`). Websocket `gungors/immich_action` takes `people: [names]`; `gungors/immich_rules` lists
+`people` of a rule page.

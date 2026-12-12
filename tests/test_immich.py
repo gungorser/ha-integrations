@@ -665,7 +665,7 @@ async def test_video_faces_dry_run_then_album(video_setup) -> None:
     assert videos["taranan"] == 3 and videos["bekleyen"] == 0  # hidden and known left out
     assert manager._state["videos"]["v3"]["Kaan"] == 0.1
     assert videos["eşleşen"] == {"Kaan": 1}
-    assert videos["aday"] == {"Kaan_aday": 1}
+    assert videos["aday"] == {"Kaan": 1}
     assert videos["skorlar"]["Kaan"] == {"0.1": 1, "0.4": 1, "0.9": 1}
 
     manager.mode = MODE_ALBUM
@@ -673,7 +673,7 @@ async def test_video_faces_dry_run_then_album(video_setup) -> None:
     await run(manager)
     assert FakeMl.calls == calls  # nothing scanned twice
     assert album_named(server, "Kaan")["_assets"] == {"k1", "known", "v1"}
-    assert album_named(server, "Kaan_aday")["_assets"] == {"v2"}
+    assert not any(a["albumName"] == "Kaan_aday" for a in server.albums.values())  # tagged instead
 
 
 async def test_video_faces_wait_for_references(video_setup, monkeypatch) -> None:
@@ -799,15 +799,15 @@ async def test_video_without_frames_is_retried_and_old_empty_scans_rescanned(
 
 async def test_shared_album_made_by_hand_gets_the_other_users(video_setup) -> None:
     manager, server = video_setup
-    server.albums["hand"] = {"id": "hand", "albumName": "Kaan_aday", "_assets": set(),
+    server.albums["hand"] = {"id": "hand", "albumName": "Kaan", "_assets": set(),
                              "_users": ["id-sercan"]}
     server.asset("v2", "melike", t(3, 1), kind="VIDEO", duration=9000)
-    FakeMl.faces_by_image[b"frame-v2"] = kaan_face(0.45)
+    FakeMl.faces_by_image[b"frame-v2"] = kaan_face(0.9)
     manager.mode = MODE_ALBUM
     await run(manager)
     assert manager.status == "tamam"
     assert server.albums["hand"]["_users"] == ["id-sercan", "id-melike"]
-    assert server.albums["hand"]["_assets"] == {"v2"}
+    assert "v2" in server.albums["hand"]["_assets"]
 
 
 async def test_api_errors_name_the_user() -> None:
@@ -1184,3 +1184,58 @@ async def test_photo_browser_websocket_and_media_view(rules_setup, hass, hass_ws
                     ("melike", "/assets/abc-123/thumbnail", {"size": "preview"})]
     assert (await http.get("/api/gungors/immich/abc/other")).status == 404
     assert (await http.get("/api/gungors/immich/a..b/video")).status == 400
+
+
+RECOGNIZE_YAML = """
+rules:
+  face:
+    name: Yüz
+    dashboard: {photos: {tag: rule/face/manual}}
+    run: {check: face, found: rule/face/ok, missing: rule/face/manual, videos: true}
+  recognize:
+    name: Tanıma
+    run: {recognize: {candidate: rule/recognize/candidate, done: rule/recognize/ok, manual: rule/face/manual}}
+    dashboard:
+      photos: {tag: rule/recognize/candidate}
+      people: true
+      progress: null
+      buttons:
+        - id: accept
+          text: Evet
+          action:
+            assign_people: true
+            remove_tag: [rule/recognize/candidate, rule/face/manual]
+            add_tag: [rule/recognize/ok, rule/face/ok]
+"""
+
+
+async def test_recognition_page_candidates_and_yes(rules_setup, hass) -> None:
+    from custom_components.gungors.immich_ui import apply_action, load_rules, run_rules
+
+    manager, server = rules_setup
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(RECOGNIZE_YAML)
+    manager.config["videos"]["scores"] = {"Kaan": {"min": 0.4, "max": 0.5}}
+    server.asset("p1", "sercan", t(1), HOME, faces=0)                    # no face: manual photo
+    server.asset("v1", "sercan", t(2), HOME, kind="VIDEO", faces=1)
+    server.asset("v2", "sercan", t(3), HOME, kind="VIDEO", faces=1)
+    server.asset("v3", "melike", t(4), HOME, kind="VIDEO", faces=1)
+    manager._state["videos"] = {
+        "v1": {"faces": 1, "u": "sercan", "Kaan": 0.45},   # in the band
+        "v2": {"faces": 1, "u": "sercan", "Kaan": 0.9},    # sure: album, not the page
+        "v3": {"faces": 1, "u": "melike", "Kaan": 0.2},    # under min: not Kaan
+    }
+    await manager._ensure_users()
+    summary = await run_rules(manager)
+    assert summary["recognize"]["aday"] == 2
+    assert TagApi.tags["rule/recognize/candidate"] == {"p1", "v1"}
+    rule = load_rules(hass)["recognize"]
+    assert rule["people"] is True
+    # the person's choice: the photo goes into the album, tags move on
+    await apply_action(manager, rule["buttons"][0]["action"], "v1", rule, "recognize", ["Kaan"])
+    assert TagApi.tags["rule/recognize/candidate"] == {"p1"}
+    assert TagApi.tags["rule/recognize/ok"] == {"v1"} and "v1" in TagApi.tags["rule/face/ok"]
+    assert "v1" in album_named(server, "Kaan")["_assets"]
+    # the answered one does not come back
+    assert (await run_rules(manager))["recognize"]["aday"] == 1
+    with pytest.raises(ValueError):
+        await apply_action(manager, rule["buttons"][0]["action"], "p1", rule, "recognize", ["Nobody"])

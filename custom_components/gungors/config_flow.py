@@ -139,16 +139,25 @@ def _duration_selector() -> selector.DurationSelector:
 # Rule settings that drive the multi-frame video scan (video_faces.py): rule -> {setting: `videos:` key}
 VIDEO_RULE_SETTINGS = {
     "face": {"video_ml_url": "ml_url", "video_every": "every", "video_frames": "frames"},
-    "face_kaan": {"video_match": "match", "video_maybe": "maybe"},
+    "recognize": {"scores": "scores"},
 }
 
 
-def _video_values_from_conf(videos: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Stored `videos:` -> the rules' video settings (until saved there)."""
-    return {
+def _video_values_from_conf(
+    videos: dict[str, Any], people: dict[str, Any] | None = None
+) -> dict[str, dict[str, Any]]:
+    """Stored `videos:` -> the rules' video settings (until saved there). Without stored `scores`
+    each person starts from the old `maybe`/`match`."""
+    out = {
         rule: {name: videos[key] for name, key in names.items() if key in videos}
         for rule, names in VIDEO_RULE_SETTINGS.items()
     }
+    if "scores" not in videos and people:
+        match = videos.get("match", 0.5)
+        out["recognize"]["scores"] = {
+            person: {"min": videos.get("maybe") or match, "max": match} for person in people
+        }
+    return out
 
 
 def _videos_from_rules(old: dict[str, Any], saved: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
@@ -328,7 +337,7 @@ def _immich_from_form(
     settings_of = lambda rid: (rules or {}).get(rid, {}).get("settings", {})  # noqa: E731
     if "distance_km" in settings_of("trip"):  # the trip rule's settings are `trips:`
         conf["trips"] = _trips_from_rule(old, (rule_values or {}).get("trip") or {})
-    if "video_ml_url" in settings_of("face"):  # the face / face_kaan settings are `videos:`
+    if "video_ml_url" in settings_of("face"):  # the face / recognize settings are `videos:`
         videos = _videos_from_rules(old, rule_values or {})
         if videos is None:
             conf.pop("videos", None)
@@ -506,7 +515,7 @@ class GungorsOptionsFlow(OptionsFlow):
                     self._sync_after_save()
                 return self.async_create_entry(data=options)
         values = _immich_form_values(immich)
-        old_videos = _video_values_from_conf(immich.get("videos") or {})
+        old_videos = _video_values_from_conf(immich.get("videos") or {}, immich.get("people"))
         old_videos["trip"] = _trip_values_from_conf(immich.get("trips") or {})
         for rule_id, rule in rules.items():
             saved = {**old_videos.get(rule_id, {}), **((options.get("immich_rules") or {}).get(rule_id) or {})}
