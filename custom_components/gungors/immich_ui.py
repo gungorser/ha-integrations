@@ -37,7 +37,7 @@ ACTION_SCHEMA = vol.Schema({
     vol.Required("id"): cv.slug,
     vol.Required("name"): cv.string,
     vol.Optional("icon", default="mdi:gesture-tap"): cv.icon,
-    vol.Optional("style", default="plain"): vol.In(("primary", "danger", "plain")),
+    vol.Optional("style", default="plain"): vol.In(("primary", "success", "danger", "plain")),
 })
 RULES_SCHEMA = vol.Schema({
     vol.Required("rules"): {

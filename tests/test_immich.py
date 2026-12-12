@@ -1025,7 +1025,7 @@ rules:
   noface:
     name: Yüzsüz
     photos: {tag: rule/face/noface}
-    actions: [{id: keep, name: Kalsın}, {id: delete, name: Sil, style: danger}]
+    actions: [{id: keep, name: Sakla, style: success}, {id: delete, name: Sil, style: danger}]
   kaan:
     name: Kaan
     photos: {album: Kaan_aday}
