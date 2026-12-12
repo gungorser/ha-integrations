@@ -550,6 +550,13 @@ class ImmichApi:
         except aiohttp.ClientError as err:
             raise ImmichError(f"{self._user}{method} {path}: {err}") from err
 
+    def get(self, path: str, params: dict[str, Any] | None = None, headers: dict[str, str] | None = None):
+        """A streaming GET (context manager) for the media proxy (immich_ui.py)."""
+        return self._session.get(
+            self._base + path, params=params, headers={**self._headers, **(headers or {})},
+            timeout=aiohttp.ClientTimeout(total=None, sock_connect=10, sock_read=60),
+        )
+
     async def me(self) -> dict[str, Any]:
         return await self.request("GET", "/users/me")
 
