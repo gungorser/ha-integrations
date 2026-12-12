@@ -1239,3 +1239,33 @@ async def test_recognition_page_candidates_and_yes(rules_setup, hass) -> None:
     assert (await run_rules(manager))["recognize"]["aday"] == 1
     with pytest.raises(ValueError):
         await apply_action(manager, rule["buttons"][0]["action"], "p1", rule, "recognize", ["Nobody"])
+
+
+async def test_video_strip_is_made_once_and_kept(rules_setup, hass, monkeypatch) -> None:
+    from custom_components.gungors import immich_ui
+
+    manager, server = rules_setup
+    server.asset("v1", "sercan", t(1), HOME, kind="VIDEO", duration=8000)
+    await manager._ensure_users()
+    calls = {"download": 0, "frames": 0}
+
+    async def download(self, asset_id, path, max_bytes, hass_):
+        calls["download"] += 1
+        return True
+
+    async def frame(command, path, at):
+        calls["frames"] += 1
+        return b"jpeg-%d" % calls["frames"]
+
+    monkeypatch.setattr(TagApi, "download", download, raising=False)
+    monkeypatch.setattr(immich_ui, "extract_frame", frame)
+    monkeypatch.setattr(immich_ui, "ffmpeg_command", lambda: ["ffmpeg"])
+    times = await immich_ui.build_strip(manager, "v1")
+    assert len(times) == 8 and times == sorted(times) and times[-1] < 8
+    assert calls == {"download": 1, "frames": 8}
+    assert await immich_ui.build_strip(manager, "v1") == times  # from disk
+    assert calls == {"download": 1, "frames": 8}
+    assert open(hass.config.path(".storage/gungors_strips/v1-3.jpg"), "rb").read() == b"jpeg-4"
+    # a photo has no strip
+    server.asset("p1", "sercan", t(2), HOME, faces=1)
+    assert await immich_ui.build_strip(manager, "p1") == []
