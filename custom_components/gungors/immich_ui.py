@@ -278,6 +278,15 @@ async def apply_action(manager: ImmichManager, action: dict[str, Any], asset_id:
         await api.trash([asset_id])  # the Immich trash: restorable for 30 days
 
 
+async def has_face(api: Any, asset_id: str) -> bool:
+    """A face in the image by Immich: a detected face, or (when the face list is empty) a person or
+    an unassigned face on the asset itself."""
+    if await api.faces(asset_id):
+        return True
+    info = await api.request("GET", f"/assets/{asset_id}")
+    return bool(info.get("people") or info.get("unassignedFaces"))
+
+
 async def run_rules(manager: ImmichManager) -> dict[str, Any]:
     """The `run` of every rule over every image that has none of its result tags yet. Called by each
     gungors Immich run: after an upload (Immich workflow) and on the sync button (whole library)."""
@@ -300,21 +309,32 @@ async def run_rules(manager: ImmichManager) -> dict[str, Any]:
         counts: Counter = Counter()
         for user, api in manager._apis.items():
             tags = await api.tag_ids([run["found"], run["missing"]])
-            done: set[str] = set()
-            for tag in tags.values():
-                done |= {a["id"] for a in manager._own(user, await api.search({"tagIds": [tag]}))}
+            done: dict[str, str] = {}
+            for name, tag in tags.items():
+                for a in manager._own(user, await api.search({"tagIds": [tag]})):
+                    done[a["id"]] = name
             found: list[str] = []
             missing: list[str] = []
+            # an image tagged `missing` is looked at again: Immich may know its faces by now
+            recheck = [aid for aid, name in done.items() if name == run["missing"]]
             for asset in manager._own(user, await api.search({"type": "IMAGE"})):
-                if (asset["id"] in done or asset.get("isTrashed")
-                        or asset.get("visibility", "timeline") != "timeline"):
+                if asset.get("isTrashed") or asset.get("visibility", "timeline") != "timeline":
                     continue
-                (found if await api.faces(asset["id"]) else missing).append(asset["id"])
+                if asset["id"] in done and asset["id"] not in recheck:
+                    continue
+                (found if await has_face(api, asset["id"]) else missing).append(asset["id"])
+            again = [aid for aid in missing if aid in done]  # still `missing`: nothing to write
+            missing = [aid for aid in missing if aid not in done]
+            moved = [aid for aid in found if aid in done]    # `missing` before, a face now
+            if moved:
+                await api.untag_assets(tags[run["missing"]], moved)
+                counts["yeniden bulundu"] += len(moved)
             await api.tag_assets(tags[run["found"]], found)
             await api.tag_assets(tags[run["missing"]], missing)
-            counts[run["found"]] += len(found)
+            counts[run["found"]] += len(found) - len(moved)
             counts[run["missing"]] += len(missing)
-        summary[rule_id] = dict(counts)
+            counts["hala yok"] += len(again)
+        summary[rule_id] = {k: v for k, v in counts.items() if v}
     return summary
 
 
