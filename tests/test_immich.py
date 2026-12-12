@@ -1083,6 +1083,7 @@ async def test_photo_browser_websocket_and_media_view(setup, hass, hass_ws_clien
     client = await hass_ws_client(hass)
     await client.send_json({"id": 1, "type": "gungors/immich_rules"})
     rules = (await client.receive_json())["result"]["rules"]
+    assert rules[0]["alias"] == "r"  # the id unless the YAML gives an alias
     assert rules[0]["id"] == "r" and rules[0]["lists"] == [{"id": "r", "name": "R"}]
     await client.send_json({"id": 2, "type": "gungors/immich_items", "rule": "nope", "list": "x"})
     assert not (await client.receive_json())["success"]
