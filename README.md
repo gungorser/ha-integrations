@@ -561,7 +561,7 @@ through the Immich API, with one API key per Immich user (faces and photos are p
   per person album, the trips (name, dates, assets, new ones), the rule counts, the error.
   A run every `scan_interval` (600 s; `0`: no timer), on
   `button.immich_sync`, on `gungors.immich_run` and, with `on_upload`, after uploads.
-- `gungors.immich_detect_faces` (4.5.1): starts Immich's face detection job for assets it has not looked at ("Missing"); needs an admin key; returns `started` or the refusal per user.
+- `gungors.immich_detect_faces` (4.5.1; also a rule setting with `on_save: detect_faces`, a boolean ticked on save, 4.5.2): starts Immich's face detection job for assets it has not looked at ("Missing"); needs an admin key; returns `started` or the refusal per user.
 - Run on upload (`on_upload: true`, Configure > Immich > Genel "Yeni fotoğraf yüklenince
   çalış"): gungors registers an HA webhook (local only, id in `.storage`) and, with each
   user's API key, creates or updates a workflow named `gungors` in that user's Immich account

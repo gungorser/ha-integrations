@@ -78,6 +78,9 @@ RULE_SCHEMA = vol.Schema({
         vol.Optional("description", default=""): cv.string,
         vol.Optional("default"): object,
         vol.Required("selector"): dict,
+        # a boolean ticked on save runs this once (and is stored unticked): `detect_faces` starts
+        # Immich's face detection for the assets it has not looked at yet
+        vol.Optional("on_save"): vol.In(("detect_faces",)),
     })},
     vol.Required("buttons"): [BUTTON_SCHEMA],
     # the rule itself, applied to every new image (Immich workflow) and on the sync button:
@@ -214,8 +217,8 @@ async def ws_items(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
         if msg["rule"] not in rules:
             raise ValueError(f"unknown rule {msg['rule']}")
         items = await list_items(manager, rules[msg["rule"]], msg["rule"], msg["list"])
-    except (ValueError, ImmichError) as err:
-        connection.send_error(msg["id"], "failed", str(err))
+    except Exception as err:  # noqa: BLE001 - the card shows the reason instead of "Unknown error"
+        connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
         return
     connection.send_result(msg["id"], {"items": items})
 
@@ -239,8 +242,8 @@ async def ws_count(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
         total = None
         if "progress" in rule:
             total = len({a["id"] for tag in rule["progress"]["of"] for a in await tagged(manager, tag)})
-    except (ValueError, ImmichError) as err:
-        connection.send_error(msg["id"], "failed", str(err))
+    except Exception as err:  # noqa: BLE001 - the card shows the reason instead of "Unknown error"
+        connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
         return
     connection.send_result(msg["id"], {"count": count, "total": total})
 
@@ -263,8 +266,8 @@ async def ws_action(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -
         if button is None or "action" not in button:
             raise ValueError(f"button {msg['button']} of rule {msg['rule']} does nothing yet")
         await apply_action(manager, button["action"], msg["asset"], rule, msg["rule"])
-    except (ValueError, ImmichError) as err:
-        connection.send_error(msg["id"], "failed", str(err))
+    except Exception as err:  # noqa: BLE001 - the card shows the reason instead of "Unknown error"
+        connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
         return
     connection.send_result(msg["id"], {"ok": True})
 
@@ -369,7 +372,7 @@ async def ws_asset(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
     try:
         connection.send_result(msg["id"], await asset_info(manager, msg["asset"]))
     except ImmichError as err:
-        connection.send_error(msg["id"], "failed", str(err))
+        connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
 
 
 class ImmichMediaView(HomeAssistantView):

@@ -455,9 +455,15 @@ class GungorsOptionsFlow(OptionsFlow):
         options = self._options()
         saved = (options.get("immich_rules") or {}).get(rule_id) or {}
         if user_input is not None:
-            options.setdefault("immich_rules", {})[rule_id] = {
-                k: v for k, v in user_input.items() if k in settings
-            }
+            values = {k: v for k, v in user_input.items() if k in settings}
+            for key, item in settings.items():
+                if item.get("on_save") == "detect_faces" and values.get(key):
+                    values[key] = False  # a one-time action, not a stored setting
+                    if (manager := async_get_manager(self.hass)) is not None:
+                        self.hass.async_create_background_task(
+                            manager.async_detect_faces(), "gungors immich face detection"
+                        )
+            options.setdefault("immich_rules", {})[rule_id] = values
             return self.async_create_entry(data=options)
         schema: dict[Any, Any] = {}
         for key, item in settings.items():
