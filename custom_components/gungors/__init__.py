@@ -308,7 +308,7 @@ async def _async_setup_immich(hass: HomeAssistant, immich: dict[str, Any] | None
     hass.async_create_background_task(manager.async_run(), "gungors immich run")
 
     async def run(_call: ServiceCall) -> None:
-        await manager.async_run(force=True)
+        manager.async_sync()
 
     hass.services.async_register(DOMAIN, "immich_run", run)
 

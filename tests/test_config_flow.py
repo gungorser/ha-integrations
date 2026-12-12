@@ -249,8 +249,8 @@ async def test_sync_now_checkbox_saves_and_starts_the_run(hass: HomeAssistant, m
     calls = []
 
     class Manager:
-        async def async_run(self, force=False):
-            calls.append(force)
+        def async_sync(self):
+            calls.append(True)
 
     entry = await _entry(hass, {"presets": {}, "immich": dict(IMMICH)})
     monkeypatch.setattr(
