@@ -115,6 +115,8 @@ RULE_SCHEMA = vol.Schema({
             vol.Required("check"): vol.In(("face",)),  # a face was found (Immich's face detection)
             vol.Required("found"): TAG,
             vol.Required("missing"): TAG,
+            # `missing` images the user kept (button): never checked again
+            vol.Optional("kept"): TAG,
             # also decide videos, from gungors' own multi-frame scan record (video_faces.py; Immich
             # only sees one preview frame): a scanned video with a face -> `found`, none -> `missing`
             vol.Optional("videos", default=False): bool,
@@ -507,7 +509,7 @@ async def run_rules(manager: ImmichManager) -> dict[str, Any]:
             continue
         counts: Counter = Counter()
         for user, api in manager._apis.items():
-            tags = await api.tag_ids([run["found"], run["missing"]])
+            tags = await api.tag_ids([run["found"], run["missing"], *([run["kept"]] if run.get("kept") else [])])
             done: dict[str, str] = {}
             for name, tag in tags.items():
                 for a in manager._own(user, await api.search({"tagIds": [tag]})):

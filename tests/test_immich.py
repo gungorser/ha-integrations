@@ -1191,10 +1191,10 @@ rules:
   face:
     name: Yüz
     dashboard: {photos: {tag: rule/face/manual}}
-    run: {check: face, found: rule/face/ok, missing: rule/face/manual, videos: true}
+    run: {check: face, found: rule/face/ok, missing: rule/face/manual, kept: rule/face/manual_ok, videos: true}
   recognize:
     name: Tanıma
-    run: {recognize: {candidate: rule/recognize/candidate, done: rule/recognize/ok, manual: rule/face/manual}}
+    run: {recognize: {candidate: rule/recognize/candidate, done: rule/recognize/ok, manual: rule/face/manual_ok}}
     dashboard:
       photos: {tag: rule/recognize/candidate}
       people: true
@@ -1204,8 +1204,8 @@ rules:
           text: Evet
           action:
             assign_people: true
-            remove_tag: [rule/recognize/candidate, rule/face/manual]
-            add_tag: [rule/recognize/ok, rule/face/ok]
+            remove_tag: rule/recognize/candidate
+            add_tag: rule/recognize/ok
 """
 
 
@@ -1215,7 +1215,9 @@ async def test_recognition_page_candidates_and_yes(rules_setup, hass) -> None:
     manager, server = rules_setup
     open(hass.config.path("gungors/immich_rules.yaml"), "w").write(RECOGNIZE_YAML)
     manager.config["videos"]["scores"] = {"Kaan": {"min": 0.4, "max": 0.5}}
-    server.asset("p1", "sercan", t(1), HOME, faces=0)                    # no face: manual photo
+    server.asset("p1", "sercan", t(1), HOME, faces=0)                    # no face, kept by the user
+    server.asset("p2", "sercan", t(5), HOME, faces=0)                    # no face, not seen yet: manual
+    TagApi.tags = {"rule/face/manual_ok": {"p1"}}
     server.asset("v1", "sercan", t(2), HOME, kind="VIDEO", faces=1)
     server.asset("v2", "sercan", t(3), HOME, kind="VIDEO", faces=1)
     server.asset("v3", "melike", t(4), HOME, kind="VIDEO", faces=1)
@@ -1226,14 +1228,16 @@ async def test_recognition_page_candidates_and_yes(rules_setup, hass) -> None:
     }
     await manager._ensure_users()
     summary = await run_rules(manager)
-    assert summary["recognize"]["aday"] == 2
+    assert summary["recognize"]["aday"] == 2  # v1 (band) and p1 (kept)
     assert TagApi.tags["rule/recognize/candidate"] == {"p1", "v1"}
     rule = load_rules(hass)["recognize"]
     assert rule["people"] is True
     # the person's choice: the photo goes into the album, tags move on
     await apply_action(manager, rule["buttons"][0]["action"], "v1", rule, "recognize", ["Kaan"])
     assert TagApi.tags["rule/recognize/candidate"] == {"p1"}
-    assert TagApi.tags["rule/recognize/ok"] == {"v1"} and "v1" in TagApi.tags["rule/face/ok"]
+    assert TagApi.tags["rule/recognize/ok"] == {"v1"}
+    assert TagApi.tags["rule/face/manual"] == {"p2"}   # not seen by the user: not on the recognition page
+    assert TagApi.tags["rule/face/manual_ok"] == {"p1"}  # kept stays kept
     assert "v1" in album_named(server, "Kaan")["_assets"]
     # the answered one does not come back
     assert (await run_rules(manager))["recognize"]["aday"] == 1

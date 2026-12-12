@@ -712,3 +712,8 @@ sound controls; `scrubber: bar` (default) is the old player bar. The frames are 
 (ffmpeg on the downloaded original, up to 500 MB) and kept in `.storage/gungors_strips` (the newest
 300 videos). Websocket `gungors/immich_strip` (`asset` -> `times`), media `.../<id>/frame<i>`. Every
 video page shows the Immich thumbnail as poster before play.
+
+Face tags (4.12.1): `rule/face/ok` = Immich found a face; `rule/face/manual` = none found, waiting for the
+user's decision (the face page lists these); Sakla moves it to `rule/face/manual_ok` (`run: kept:`, never
+checked again). The recognition rule reads `manual_ok` (its `manual:` key), not `manual`, plus videos in a
+person's score band; its Evet only adds `rule/recognize/ok` and the person albums.
