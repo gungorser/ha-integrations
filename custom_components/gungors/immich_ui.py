@@ -179,12 +179,6 @@ RULES_SCHEMA = vol.Schema({
     vol.Optional("defaults", default=dict): dict,   # the common base every rule derives from
     vol.Required("rules"): {cv.slug: dict},
     vol.Optional("sources", default=dict): {cv.slug: dict},
-    # one-time tag root moves: every tag under `from` (except those starting with a `skip` prefix) gets its
-    # photos copied to the same name under `to`, then is deleted (remove the key once it ran)
-    vol.Optional("move_tags", default=list): [vol.Schema({
-        vol.Required("from"): cv.string, vol.Required("to"): cv.string,
-        vol.Optional("skip", default=list): [cv.string],
-    })],
 })
 
 
@@ -239,33 +233,6 @@ def load_rules(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
         return rules
     except (vol.Invalid, HomeAssistantError) as err:
         raise ValueError(f"{RULES_FILE}: {err}") from err
-
-
-def load_tag_moves(hass: HomeAssistant) -> list[dict[str, Any]]:
-    """The `move_tags:` of `gungors/immich_rules.yaml` (blocking: run in the executor)."""
-    path = hass.config.path(RULES_FILE)
-    if not os.path.exists(path):
-        return []
-    try:
-        return RULES_SCHEMA(load_yaml(path) or {})["move_tags"]
-    except (vol.Invalid, HomeAssistantError):
-        return []
-
-
-async def move_tags(manager: ImmichManager, moves: list[dict[str, Any]]) -> int:
-    moved = 0
-    for user, api in manager._apis.items():
-        for move in moves:
-            skip = tuple(move["skip"]) + (move["to"],)
-            for tag in [t for t in await api.request("GET", "/tags")
-                        if (t.get("value") or "").startswith(move["from"]) and not t["value"].startswith(skip)]:
-                new_name = move["to"] + tag["value"][len(move["from"]):]
-                ids_ = [a["id"] for a in manager._own(user, await api.search({"tagIds": [tag["id"]]}))]
-                if ids_:
-                    await api.tag_assets((await api.tag_ids([new_name]))[new_name], ids_)
-                await api.request("DELETE", f"/tags/{tag['id']}")
-                moved += 1
-    return moved
 
 
 def load_sources(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
@@ -699,8 +666,6 @@ async def run_rules(manager: ImmichManager) -> dict[str, Any]:
         return {"hata": str(err)}
     summary: dict[str, Any] = {}
     await manager._ensure_users()
-    if moves := await manager.hass.async_add_executor_job(load_tag_moves, manager.hass):
-        summary["tag taşındı"] = await move_tags(manager, moves)
     for rule_id, rule in rules.items():
         run = rule.get("run")
         if run is None:
