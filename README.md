@@ -584,11 +584,14 @@ through the Immich API, with one API key per Immich user (faces and photos are p
   user's API key, creates or updates a workflow named `gungors` in that user's Immich account
   (Immich workflows are per owner): trigger `AssetMetadataExtraction` (after EXIF, so trips
   have GPS), one step `immich-plugin-core#webhook` that POSTs to the webhook at HA's internal
-  URL. A webhook call starts a `UPLOAD_DEBOUNCE` (120 s) timer, restarted by each further call,
-  so a bulk upload is one run. Immich's workflow triggers fire before face recognition, so
-  gungors then waits until the `metadataExtraction`, `thumbnailGeneration`, `faceDetection` and
-  `facialRecognition` queues are empty on two checks in a row (`QUEUE_POLL` 60 s apart, at most
-  30 min; 10 min when the queues are not readable) and runs. A face Immich recognises later
+  URL. A webhook call starts one wait (further calls join it; no fixed delay). Immich's workflow
+  triggers fire before face recognition, so gungors checks the `metadataExtraction`,
+  `thumbnailGeneration`, `faceDetection` and `facialRecognition` queues every `QUEUE_POLL` (5 s)
+  and runs as soon as they are empty on two checks in a row (at most 30 min; 10 min when the
+  queues are not readable). An upload that arrives during the run starts another round. The wait
+  shows on `sensor.immich_processing` `upload` and on `sensor.immich_photo_queue`: `kuyruk`
+  (bekleniyor / dolu / boş / okunamadı), `son_kontrol`, `son_boşalma` (when the queues last
+  emptied, our own record: Immich gives no time). A face Immich recognises later
   (deferred faces, a manual assignment) is picked up by the next run: the person rule searches
   all assets of the person every run. The timer keeps running (missed
   calls); with `on_upload` an hour is enough. Turning it off disables the workflows. The API

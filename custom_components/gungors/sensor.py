@@ -146,7 +146,12 @@ class ImmichPhotoQueueSensor(SensorEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {q: (self._counts or {}).get(q, 0) for q in PHOTO_QUEUES}
+        manager = async_get_manager(self.hass)
+        upload = (manager.summary.get("upload") if manager else None) or {}
+        return {
+            **{q: (self._counts or {}).get(q, 0) for q in PHOTO_QUEUES},
+            **{k: upload[k] for k in ("kuyruk", "son_kontrol", "son_boşalma") if k in upload},
+        }
 
 
 async def async_setup_entry(

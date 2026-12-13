@@ -60,7 +60,7 @@ or `gungors.immich_run`:
   videos per run.
 - An asset is added to an album once: one removed by hand is not added again.
 - `on_upload: true`: an Immich workflow `gungors` per user (trigger AssetMetadataExtraction,
-  step webhook) posts to an HA webhook; gungors runs once the uploads stop and the Immich
+  step webhook) posts to an HA webhook; gungors runs as soon as the Immich
   queues up to face recognition are empty (workflows fire before faces are known).
 """
 from __future__ import annotations
@@ -89,7 +89,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_call_later, async_track_time_interval
+from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.network import NoURLAvailableError
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -114,8 +114,7 @@ OLD_FACELESS_ALBUM = "check_before_delete"  # the faceless album before 1.25.0 (
 WORKFLOW_NAME = "gungors"
 WORKFLOW_TRIGGER = "AssetMetadataExtraction"  # after EXIF (GPS for trips), before faces
 WORKFLOW_STEP = "immich-plugin-core#webhook"
-UPLOAD_DEBOUNCE = 120  # s after the last webhook: a bulk upload is one run
-QUEUE_POLL = 60  # s between queue checks
+QUEUE_POLL = 5  # s between queue checks while waiting for the queues of an upload
 SYNC_WAIT_MAX = datetime.timedelta(hours=6)  # the Sync button waits this long for Immich and the video scan
 SYNC_POLL = 30  # s between checks while waiting
 QUEUE_WAIT_MAX = datetime.timedelta(minutes=30)  # then run anyway; the timer catches the rest
@@ -774,9 +773,8 @@ class ImmichManager:
         self._video_task: asyncio.Task | None = None
         self._sync_task: asyncio.Task | None = None
         self._failed_this_scan: set[str] = set()  # failed videos wait for the next scan
-        # run on upload: webhook -> debounce -> wait for the Immich queues -> run
+        # run on upload: webhook -> wait for the Immich queues to empty -> run
         self._webhook_id: str | None = None
-        self._debounce = None
         self._waiter: asyncio.Task | None = None
         self._uploads = 0  # webhook calls since the last run
         self._upload: dict[str, Any] = {}  # on `sensor.immich_processing` as `upload`
@@ -841,9 +839,6 @@ class ImmichManager:
         if self._webhook_id:
             webhook.async_unregister(self.hass, self._webhook_id)
             self._webhook_id = None
-        if self._debounce:
-            self._debounce()
-            self._debounce = None
         if self._waiter and not self._waiter.done():
             self._waiter.cancel()
         self._waiter = None
@@ -919,39 +914,51 @@ class ImmichManager:
     async def _async_webhook(
         self, hass: HomeAssistant, webhook_id: str, request: web.Request
     ) -> None:
-        """An upload: run once the uploads stop and Immich has found the faces."""
+        """An upload: wait for the Immich queues of the pipeline to empty, then run."""
         self._uploads += 1
         self._upload["son_yükleme"] = dt_util.utcnow().isoformat()
-        if self._debounce:
-            self._debounce()
-        self._debounce = async_call_later(hass, UPLOAD_DEBOUNCE, self._upload_settled)
-
-    @callback
-    def _upload_settled(self, _now: Any) -> None:
-        self._debounce = None
         if self._waiter and not self._waiter.done():
             return  # already waiting; it runs for these uploads too
-        self._waiter = self.hass.async_create_background_task(
+        self._waiter = hass.async_create_background_task(
             self._async_wait_and_run(), "gungors immich upload run"
         )
 
+    def _queue_note(self, state: str, *, drained: bool = False) -> None:
+        """Show on `sensor.immich_processing` (`upload`): what the wait for the queues is doing."""
+        now = dt_util.utcnow().isoformat()
+        self._upload["kuyruk"] = state
+        self._upload["son_kontrol"] = now
+        if drained:
+            self._upload["son_boşalma"] = now
+        self.summary = {**self.summary, "upload": dict(self._upload)}
+        self._notify()
+
     async def _async_wait_and_run(self) -> None:
-        """Wait until the Immich queues are empty twice in a row (faces known), then run."""
+        """Wait until the Immich queues are empty twice in a row (faces known), then run. Uploads
+        that arrive meanwhile keep the queues busy (the wait goes on) or, during the run, start
+        another round."""
         api = self._apis.get(self.owner)
-        start = dt_util.utcnow()
-        idle = 0
-        while api is not None and dt_util.utcnow() - start < QUEUE_WAIT_MAX:
-            busy = await api.queues_busy(PIPELINE_QUEUES)
-            if busy is None:
-                await asyncio.sleep(QUEUE_UNREADABLE_WAIT)
-                break
-            idle = 0 if busy else idle + 1
-            if idle >= 2:
-                break
-            await asyncio.sleep(QUEUE_POLL)
-        while self._running:
-            await asyncio.sleep(QUEUE_POLL)
-        await self.async_run()
+        while True:
+            start = dt_util.utcnow()
+            idle = 0
+            self._queue_note("bekleniyor")
+            while api is not None and dt_util.utcnow() - start < QUEUE_WAIT_MAX:
+                busy = await api.queues_busy(PIPELINE_QUEUES)
+                if busy is None:
+                    self._queue_note("okunamadı")
+                    await asyncio.sleep(QUEUE_UNREADABLE_WAIT)
+                    break
+                idle = 0 if busy else idle + 1
+                self._queue_note("dolu" if busy else "bekleniyor")
+                if idle >= 2:
+                    self._queue_note("boş", drained=True)
+                    break
+                await asyncio.sleep(QUEUE_POLL)
+            while self._running:
+                await asyncio.sleep(QUEUE_POLL)
+            await self.async_run()
+            if not self._uploads:  # nothing arrived during the run
+                return
 
     async def _async_tick(self, _now: datetime.datetime) -> None:
         await self.async_run()

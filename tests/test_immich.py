@@ -755,23 +755,42 @@ async def test_on_upload_without_workflow_permission(setup, monkeypatch) -> None
     manager._stop_upload()
 
 
-async def test_upload_runs_after_the_queues_are_empty_twice(setup, monkeypatch) -> None:
+async def test_upload_runs_as_soon_as_the_queues_are_empty_twice(setup, monkeypatch) -> None:
     manager, server = setup
     monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)
     runs: list[int] = []
 
     async def fake_run(force: bool = False) -> None:
         runs.append(len(server.queue_states))
+        manager._uploads = 0
 
     monkeypatch.setattr(manager, "async_run", fake_run)
-    await manager._async_webhook(manager.hass, "id", None)
-    await manager._async_webhook(manager.hass, "id", None)
-    assert manager._uploads == 2 and manager._debounce is not None
     server.queue_states = [True, False, True, False, False, False]
-    manager._upload_settled(None)
+    await manager._async_webhook(manager.hass, "id", None)
+    await manager._async_webhook(manager.hass, "id", None)  # a second upload while waiting: one wait
+    assert manager._uploads == 2
     await manager._waiter
-    # busy, idle, busy, idle, idle -> run (one state left)
+    # busy, idle, busy, idle, idle -> run at once (one state left), no fixed delay
     assert runs == [1]
+    assert manager._upload["kuyruk"] == "boş" and "son_boşalma" in manager._upload
+    assert manager.summary["upload"]["son_boşalma"] == manager._upload["son_boşalma"]
+    manager._stop_upload()
+
+
+async def test_upload_during_the_run_starts_another_round(setup, monkeypatch) -> None:
+    manager, server = setup
+    monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)
+    runs: list[int] = []
+
+    async def fake_run(force: bool = False) -> None:
+        runs.append(1)
+        manager._uploads = 1 if len(runs) == 1 else 0  # an upload arrives during the first run
+
+    monkeypatch.setattr(manager, "async_run", fake_run)
+    server.queue_states = [False] * 20
+    await manager._async_webhook(manager.hass, "id", None)
+    await manager._waiter
+    assert runs == [1, 1]
     manager._stop_upload()
 
 
