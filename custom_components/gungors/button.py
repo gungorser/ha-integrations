@@ -31,7 +31,7 @@ class HouseSyncButton(ButtonEntity):
 
     _attr_has_entity_name = True
     _attr_name = "Evi senkronla"
-    _attr_icon = "mdi:home-sync"
+    _attr_icon = "mdi:sync"
 
     def __init__(self, entry: ConfigEntry) -> None:
         self._attr_unique_id = "house_sync"
@@ -53,7 +53,7 @@ class ImmichSyncButton(ButtonEntity):
     _attr_name = "Immich yüz tanıma tarama"
     _attr_unique_id = "immich_sync"
     entity_id = "button.immich_sync"
-    _attr_icon = "mdi:image-sync"
+    _attr_icon = "mdi:image-search"
 
     def __init__(self, entry: ConfigEntry) -> None:
         self._attr_device_info = DeviceInfo(
