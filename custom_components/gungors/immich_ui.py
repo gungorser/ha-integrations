@@ -64,7 +64,7 @@ BUTTON_SCHEMA = vol.Schema({
             # `{tag_prefix: P}`: each picked person also gets the tag `P<name, lowercase>`
             vol.Optional("assign_people"): vol.Any(True, vol.Schema({
                 vol.Required("tag_prefix"): cv.string,
-                # nobody picked = no face (or nobody of ours): this tag instead of person tags
+                # obsolete (ignored): nobody picked is no tag at all
                 vol.Optional("none"): TAG,
             })),
             # True: the Immich trash; or the slug of a rule setting whose value is `trash` or `delete`
@@ -151,7 +151,11 @@ RULE_SCHEMA = vol.Schema({
                 # one queue for faceless items too: an image Immich found no face in and a scanned
                 # video without one wait on the page; the user picks people (none = no face)
                 vol.Optional("faceless", default=False): bool,
+                # obsolete answer tag ("no face"): only read by the one-time `migrate_committed`
                 vol.Optional("none"): TAG,
+                # the page is a session: names are tagged at once, Save adds this tag to the photos
+                # looked at; a photo with it never comes back to the page
+                vol.Required("committed"): TAG,
                 # tag of every person found by the score (scan) or picked on the page: `<prefix><name>`
                 vol.Required("person_tag"): cv.string,
                 # sources whose photos never join the queue (`source/<id>` tag, e.g. partou)
@@ -336,6 +340,7 @@ async def asset_info(manager: ImmichManager, asset_id: str) -> dict[str, Any]:
             "duration": parse_duration(info.get("duration")),
             "user": user,
             "owner": info.get("ownerId"),
+            "tags": [t.get("value") or "" for t in info.get("tags") or []],
             "link": f"{manager.config['url'].rstrip('/')}/photos/{asset_id}",
         }
     raise ImmichError(str(last))
@@ -434,7 +439,7 @@ async def ws_rules(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
                      for b in r["buttons"]],
          "lists": rule_lists(manager, r, rid),
          "people": list(manager.config["people"]) if r.get("people") else [],
-         "scrubber": r["scrubber"], "delete": r.get("delete")}
+         "scrubber": r["scrubber"], "delete": r.get("delete"), "commit": commit_config(r) is not None}
         for rid, r in rules.items() if r["ui"]
     ]})
 
@@ -542,7 +547,11 @@ async def ws_items(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
     except Exception as err:  # noqa: BLE001 - the card shows the reason instead of "Unknown error"
         connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
         return
-    connection.send_result(msg["id"], {"items": items})
+    result: dict[str, Any] = {"items": items}
+    if commit_config(rules[msg["rule"]]) is not None:  # where the unfinished session stopped
+        position = (manager._state.get("face_sessions") or {}).get(msg["rule"], {}).get("position")
+        result["position"] = position if position in items else None
+    connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command({
@@ -619,9 +628,6 @@ async def apply_action(
         tag_id = (await api.tag_ids([tag]))[tag]
         await api.tag_assets(tag_id, [asset_id])
     if action.get("assign_people"):
-        if not people and isinstance(action["assign_people"], dict) and action["assign_people"].get("none"):
-            none = action["assign_people"]["none"]
-            await api.tag_assets((await api.tag_ids([none]))[none], [asset_id])
         for person in people or []:
             album_name = manager.config["people"].get(person)
             if album_name is None:
@@ -644,6 +650,213 @@ async def apply_action(
         await api.trash([asset_id], force=mode == "delete")
     for queue in manager._queues.values():  # answered: off the page at once
         queue.pop(asset_id, None)
+    if action.get("trash"):
+        for session in (manager._state.get("face_sessions") or {}).values():
+            if asset_id in session.get("visited", []):
+                session["visited"].remove(asset_id)
+
+
+def commit_config(rule: dict[str, Any]) -> dict[str, Any] | None:
+    """The `recognize` config of a rule whose page is a session (names tagged at once, Save commits)."""
+    run = rule.get("run") or {}
+    recognize = run.get("recognize") if isinstance(run, dict) else None
+    return recognize if recognize and recognize.get("committed") else None
+
+
+def picked_people(manager: ImmichManager, run: dict[str, Any], tags: list[str]) -> list[str]:
+    """The configured people whose name tag is on the photo."""
+    return [p for p in manager.config["people"] if person_tag(run["person_tag"], p) in tags]
+
+
+def _session(manager: ImmichManager, rule_id: str) -> dict[str, Any]:
+    """The unfinished session of a rule page: where it stopped and the photos looked at since the last Save."""
+    return manager._state.setdefault("face_sessions", {}).setdefault(rule_id, {"position": None, "visited": []})
+
+
+def _save_state(manager: ImmichManager) -> None:
+    manager._store.async_delay_save(lambda: manager._state, 2)
+
+
+async def _owner_api(manager: ImmichManager, asset_id: str) -> tuple[Any, dict[str, Any]]:
+    """The API of the photo's owner (a partner's key is read-only) and the photo's info."""
+    await manager._ensure_users()
+    info = await asset_info(manager, asset_id)
+    user = next((u for u, uid in manager._user_ids.items() if uid == info["owner"]), None)
+    if user is None:
+        raise ValueError("the photo's owner has no key in gungors")
+    return manager._apis[user], info
+
+
+async def set_person(manager: ImmichManager, run: dict[str, Any], rule_id: str, asset_id: str, person: str, on: bool) -> None:
+    """The person's tag on one photo (`on`) or off it. Only this photo's link to this tag changes."""
+    if person not in manager.config["people"]:
+        raise ValueError(f"unknown person {person}")
+    api, _ = await _owner_api(manager, asset_id)
+    tag = person_tag(run["person_tag"], person)
+    tag_id = (await api.tag_ids([tag]))[tag]
+    if on:
+        await api.tag_assets(tag_id, [asset_id])
+    else:
+        await api.untag_assets(tag_id, [asset_id])
+    if asset_id not in (session := _session(manager, rule_id))["visited"]:
+        session["visited"].append(asset_id)
+        _save_state(manager)
+
+
+async def _commit_rule(hass: HomeAssistant, manager: ImmichManager, rule_id: str) -> dict[str, Any]:
+    rule = (await hass.async_add_executor_job(load_rules, hass)).get(rule_id)
+    if rule is None or (run := commit_config(rule)) is None:
+        raise ValueError(f"rule {rule_id} has no session")
+    return run
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "gungors/immich_person",
+    vol.Required("rule"): str,
+    vol.Required("asset"): str,
+    vol.Required("person"): str,
+    vol.Required("on"): bool,
+})
+@websocket_api.async_response
+async def ws_person(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
+    """A name button of the session page: the person's tag goes on the photo (`on`) or off it at once.
+    Only this one photo's link to this one tag is touched; no tag is ever deleted."""
+    if (manager := _manager(hass, connection, msg)) is None:
+        return
+    try:
+        await set_person(manager, await _commit_rule(hass, manager, msg["rule"]), msg["rule"], msg["asset"], msg["person"], msg["on"])
+    except Exception as err:  # noqa: BLE001 - the card shows the reason instead of "Unknown error"
+        connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
+        return
+    connection.send_result(msg["id"], {"ok": True})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): "gungors/immich_visit", vol.Required("rule"): str, vol.Required("asset"): str,
+})
+@websocket_api.async_response
+async def ws_visit(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
+    """The page shows this photo: it is where the session stands now and part of what Save commits."""
+    if (manager := _manager(hass, connection, msg)) is None:
+        return
+    try:
+        await _commit_rule(hass, manager, msg["rule"])
+        session = _session(manager, msg["rule"])
+        session["position"] = msg["asset"]
+        if msg["asset"] not in session["visited"]:
+            session["visited"].append(msg["asset"])
+        _save_state(manager)
+    except Exception as err:  # noqa: BLE001
+        connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
+        return
+    connection.send_result(msg["id"], {"visited": len(session["visited"])})
+
+
+async def commit_session(manager: ImmichManager, run: dict[str, Any], rule_id: str) -> dict[str, int]:
+    """Save: every photo looked at in the session goes into the album of each person tagged on it and
+    gets the `committed` tag (added in bulk, last: a photo whose album step failed stays open). A failed
+    photo stays in the session; the answer says how many were written."""
+    session = _session(manager, rule_id)
+    todo = list(session["visited"])
+    ready: dict[str, list[str]] = {}   # owner user -> photos whose albums are done
+    failed = 0
+    for aid in todo:
+        try:
+            api, info = await _owner_api(manager, aid)
+            user = next(u for u, a in manager._apis.items() if a is api)
+            for person in picked_people(manager, run, info["tags"]):
+                album_id = await manager._album(f"person:{person}", manager.config["people"][person], manager.owner, True)
+                await manager._add(album_id, user, {aid})
+            ready.setdefault(user, []).append(aid)
+        except Exception:  # noqa: BLE001 - counted, the photo stays in the session
+            failed += 1
+    written: set[str] = set()
+    for user, ids in ready.items():
+        api = manager._apis[user]
+        try:
+            await api.tag_assets((await api.tag_ids([run["committed"]]))[run["committed"]], ids)
+            written |= set(ids)
+        except Exception:  # noqa: BLE001
+            failed += len(ids)
+    session["visited"] = [a for a in session["visited"] if a not in written]
+    for queue in manager._queues.values():
+        for aid in written:
+            queue.pop(aid, None)
+    await manager._store.async_save(manager._state)
+    return {"written": len(written), "failed": failed, "total": len(todo)}
+
+
+@websocket_api.websocket_command({vol.Required("type"): "gungors/immich_commit", vol.Required("rule"): str})
+@websocket_api.async_response
+async def ws_commit(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
+    if (manager := _manager(hass, connection, msg)) is None:
+        return
+    try:
+        result = await commit_session(manager, await _commit_rule(hass, manager, msg["rule"]), msg["rule"])
+    except Exception as err:  # noqa: BLE001
+        connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "gungors/immich_cancel", vol.Required("rule"): str})
+@websocket_api.async_response
+async def ws_cancel(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
+    """Cancel: the session is forgotten (position and looked-at list). Tags stay as they are and
+    nothing is committed; the photos are asked again."""
+    if (manager := _manager(hass, connection, msg)) is None:
+        return
+    try:
+        await _commit_rule(hass, manager, msg["rule"])
+        manager._state.setdefault("face_sessions", {})[msg["rule"]] = {"position": None, "visited": []}
+        await manager._store.async_save(manager._state)
+    except Exception as err:  # noqa: BLE001
+        connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
+        return
+    connection.send_result(msg["id"], {"ok": True})
+
+
+async def migrate_committed(manager: ImmichManager, run: dict[str, Any]) -> dict[str, Any]:
+    """ONE TIME: every photo that already has a name tag (or the old `none` tag) gets `committed`.
+    It only ADDS the tag (no tag is removed or moved). Guarded by a flag in the store: the second
+    call does nothing, and nothing calls it but `gungors/immich_migrate_committed` (never Sync)."""
+    if manager._state.get("committed_migrated"):
+        return {"done": True, "added": 0, "already": True}
+    added = 0
+    every: set[str] = set()
+    for user, api in manager._apis.items():
+        old = [person_tag(run["person_tag"], p) for p in manager.config["people"]]
+        if run.get("none"):
+            old.append(run["none"])
+        existing = {t["value"]: t["id"] for t in await api.request("GET", "/tags")}
+        ids: set[str] = set()
+        for name in old:
+            if name in existing:
+                ids |= {a["id"] for a in manager._own(user, await api.search({"tagIds": [existing[name]]})) if not a.get("isTrashed")}
+        if ids:
+            committed = (await api.tag_ids([run["committed"]]))[run["committed"]]
+            await api.tag_assets(committed, sorted(ids))
+        added += len(ids)
+        every |= ids
+    for queue in manager._queues.values():  # off the page now, not only after the next Sync
+        for aid in every:
+            queue.pop(aid, None)
+    manager._state["committed_migrated"] = True
+    await manager._store.async_save(manager._state)
+    return {"done": True, "added": added, "already": False}
+
+
+@websocket_api.websocket_command({vol.Required("type"): "gungors/immich_migrate_committed", vol.Required("rule"): str})
+@websocket_api.async_response
+async def ws_migrate_committed(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
+    if (manager := _manager(hass, connection, msg)) is None:
+        return
+    try:
+        result = await migrate_committed(manager, await _commit_rule(hass, manager, msg["rule"]))
+    except Exception as err:  # noqa: BLE001
+        connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
+        return
+    connection.send_result(msg["id"], result)
 
 
 async def has_face(api: Any, asset_id: str) -> bool:
@@ -768,19 +981,18 @@ async def run_face_tags(manager: ImmichManager, run: dict[str, Any]) -> dict[str
 
 
 async def run_recognition(manager: ImmichManager, run: dict[str, Any], rule_id: str = "face") -> dict[str, int]:
-    """The recognition page's queue (kept in `manager._queues[rule_id]`, nothing is tagged for it):
-    scanned videos inside a person's score band and, with `faceless`, also images Immich found no face in and scanned videos without one. An item
-    with a person tag or `none` is answered and never listed; a `none` item that now has a face
-    (Immich, or our video scan) loses `none` and is asked again."""
+    """The recognition page's queue (kept in `manager._queues[rule_id]`): built from Immich's own face
+    data and our video scan, never from name tags: scanned videos inside a person's score band and,
+    with `faceless`, also images Immich found no face in and scanned videos without one. Only the
+    `committed` tag takes a photo off the queue (the user's Save); name tags (picked on the page, or
+    written for a video the scan is sure about) do not. Tags are only ever added here."""
     counts: Counter = Counter()
     scans = manager._state.get("videos") or {}
     queue: dict[str, str] = {}
-    none_tag = run.get("none")
     for user, api in manager._apis.items():
         people = list(manager.config["people"])
         person_tags = [person_tag(run["person_tag"], p) for p in people]
-        names = [*([none_tag] if none_tag else []), *person_tags]
-        tags = await api.tag_ids(names)
+        tags = await api.tag_ids([run["committed"], *person_tags])
 
         def found_ids(found: list[dict[str, Any]]) -> set[str]:
             return {a["id"] for a in manager._own(user, found) if not a.get("isTrashed")}
@@ -789,22 +1001,7 @@ async def run_recognition(manager: ImmichManager, run: dict[str, Any], rule_id: 
             return manager._own(user, await api.search({"tagIds": [tags[name]]}))
 
         want: set[str] = set()
-        answered = {a["id"] for t in person_tags for a in await with_tag(t)}
-        none_assets = await with_tag(none_tag) if none_tag else []
-        stale = set()
-        for asset in none_assets:  # Immich's data (or our scan) wins: "no face" is stale once a face is found
-            if asset.get("isTrashed") or asset["id"] in answered:
-                continue
-            if asset.get("type") == "VIDEO":
-                record = scans.get(asset["id"]) or {}
-                if record.get("u") == user and record.get("faces"):
-                    stale.add(asset["id"])
-            elif run.get("faceless") and await has_face(api, asset["id"]):
-                stale.add(asset["id"])
-        if stale:
-            await api.untag_assets(tags[none_tag], sorted(stale))
-            counts["yüz bulundu -> yeniden"] += len(stale)
-        answered |= {a["id"] for a in none_assets} - stale
+        answered = {a["id"] for a in await with_tag(run["committed"])}
         skipped: set[str] = set()
         for source in run["exclude"]["sources"]:  # photos of these sources never join the queue
             existing = {t["value"]: t["id"] for t in await api.request("GET", "/tags")}
@@ -867,14 +1064,19 @@ async def ws_strip(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
 
 
 @websocket_api.websocket_command({
-    vol.Required("type"): "gungors/immich_asset", vol.Required("asset"): str,
+    vol.Required("type"): "gungors/immich_asset", vol.Required("asset"): str, vol.Optional("rule"): str,
 })
 @websocket_api.async_response
 async def ws_asset(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
     if (manager := _manager(hass, connection, msg)) is None:
         return
     try:
-        connection.send_result(msg["id"], await asset_info(manager, msg["asset"]))
+        info = await asset_info(manager, msg["asset"])
+        if "rule" in msg:  # the names already on the photo (a commit rule page shows them picked)
+            rule = (await hass.async_add_executor_job(load_rules, hass)).get(msg["rule"])
+            if (run := commit_config(rule or {})) is not None:
+                info["people"] = picked_people(manager, run, info["tags"])
+        connection.send_result(msg["id"], info)
     except ImmichError as err:
         connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
 
@@ -927,6 +1129,7 @@ def async_setup_ui(hass: HomeAssistant) -> None:
     if data.get(DATA_UI):
         return
     data[DATA_UI] = True
-    for command in (ws_rules, ws_sources, ws_face_check, ws_items, ws_count, ws_action, ws_asset, ws_strip):
+    for command in (ws_rules, ws_sources, ws_face_check, ws_items, ws_count, ws_action, ws_asset, ws_strip,
+                    ws_person, ws_visit, ws_commit, ws_cancel, ws_migrate_committed):
         websocket_api.async_register_command(hass, command)
     hass.http.register_view(ImmichMediaView())

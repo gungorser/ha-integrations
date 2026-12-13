@@ -935,7 +935,7 @@ class TagApi(FakeApi):
         info = self.s.assets.get(path.rsplit("/", 1)[1])
         if info is None or info["ownerId"] != f"id-{self.user}":
             raise ImmichError("404")
-        return info
+        return {**info, "tags": [{"value": v} for v, ids in self.tags.items() if info["id"] in ids]}
 
     async def search(self, body):
         mine = [a for a in self.s.assets.values() if a["ownerId"] == f"id-{self.user}"]
@@ -1197,21 +1197,16 @@ rules:
     run: {check: face, found: rule/face/ok, missing: rule/face/manual, videos: true}
   recognize:
     name: Tanıma
-    run: {recognize: {person_tag: rule/recognize/}}
+    run: {recognize: {person_tag: rule/recognize/, committed: rule/recognize/committed}}
     dashboard:
       photos: {queue: true}
       people: true
       progress: null
-      buttons:
-        - id: accept
-          text: Evet
-          action:
-            assign_people: {tag_prefix: rule/recognize/}
 """
 
 
-async def test_recognition_page_candidates_and_yes(rules_setup, hass) -> None:
-    from custom_components.gungors.immich_ui import apply_action, load_rules, run_rules
+async def test_recognition_page_names_at_once_and_save_commits(rules_setup, hass) -> None:
+    from custom_components.gungors.immich_ui import commit_session, load_rules, run_rules, set_person
 
     manager, server = rules_setup
     open(hass.config.path("gungors/immich_rules.yaml"), "w").write(RECOGNIZE_YAML)
@@ -1224,7 +1219,7 @@ async def test_recognition_page_candidates_and_yes(rules_setup, hass) -> None:
     server.asset("v3", "melike", t(4), HOME, kind="VIDEO", faces=1)
     manager._state["videos"] = {
         "v1": {"faces": 1, "u": "sercan", "Kaan": 0.45},   # in the band
-        "v2": {"faces": 1, "u": "sercan", "Kaan": 0.9},    # sure: album, not the page
+        "v2": {"faces": 1, "u": "sercan", "Kaan": 0.9},    # sure: tag and album by the scan, not the page
         "v3": {"faces": 1, "u": "melike", "Kaan": 0.2},    # under min: not Kaan
     }
     await manager._ensure_users()
@@ -1232,17 +1227,28 @@ async def test_recognition_page_candidates_and_yes(rules_setup, hass) -> None:
     assert summary["recognize"]["aday"] == 1  # v1 (band)
     assert set(manager._queues["recognize"]) == {"v1"}
     rule = load_rules(hass)["recognize"]
+    run = rule["run"]["recognize"]
     assert rule["people"] is True
-    # the person's choice: the photo goes into the album, tags move on
-    await apply_action(manager, rule["buttons"][0]["action"], "v1", rule, "recognize", ["Kaan"])
-    assert set(manager._queues["recognize"]) == set()  # answered: off the page at once
+    # a name button writes the tag at once; the photo stays on the page (only Save takes it off)
+    await set_person(manager, run, "recognize", "v1", "Kaan", True)
     assert TagApi.tags["rule/recognize/kaan"] >= {"v1"}
-    assert TagApi.tags["rule/face/manual"] == {"p1", "p2"}   # photos without a face: not on the recognition page
+    assert set(manager._queues["recognize"]) == {"v1"}
+    assert (await run_rules(manager))["recognize"]["aday"] == 1  # a name tag does not answer
+    # pressing again takes this photo's tag off; the tag itself stays
+    await set_person(manager, run, "recognize", "v1", "Kaan", False)
+    assert "v1" not in TagApi.tags["rule/recognize/kaan"] and "rule/recognize/kaan" in TagApi.tags
+    await set_person(manager, run, "recognize", "v1", "Kaan", True)
+    # Save: albums and the committed tag for the photos looked at
+    assert manager._state["face_sessions"]["recognize"]["visited"] == ["v1"]
+    assert await commit_session(manager, run, "recognize") == {"written": 1, "failed": 0, "total": 1}
+    assert TagApi.tags["rule/recognize/committed"] == {"v1"}
     assert "v1" in album_named(server, "Kaan")["_assets"]
-    # the answered one does not come back
-    assert "aday" not in (await run_rules(manager))["recognize"]
+    assert set(manager._queues["recognize"]) == set()
+    assert manager._state["face_sessions"]["recognize"]["visited"] == []
+    assert TagApi.tags["rule/face/manual"] == {"p1", "p2"}   # photos without a face: not on the recognition page
+    assert "aday" not in (await run_rules(manager))["recognize"]  # committed ones never come back
     with pytest.raises(ValueError):
-        await apply_action(manager, rule["buttons"][0]["action"], "p1", rule, "recognize", ["Nobody"])
+        await set_person(manager, run, "recognize", "p1", "Nobody", True)
 
 
 async def test_video_strip_is_made_once_and_kept(rules_setup, hass, monkeypatch) -> None:
@@ -1295,21 +1301,16 @@ rules:
       recognize:
         faceless: true
         person_tag: rule/face_recognition/
+        committed: rule/face_recognition/committed
     dashboard:
       photos: {queue: true}
       progress: null
       people: true
-      buttons:
-        - id: accept
-          text: Evet
-          needs_people: true
-          action:
-            assign_people: {tag_prefix: rule/face_recognition/}
 """
 
 
 async def test_face_tags_manual_ok_nok_and_person_tags(rules_setup, hass) -> None:
-    from custom_components.gungors.immich_ui import apply_action, list_items, load_rules, run_rules
+    from custom_components.gungors.immich_ui import apply_action, list_items, load_rules, run_rules, set_person
 
     manager, server = rules_setup
     open(hass.config.path("gungors/immich_rules.yaml"), "w").write(ANSWERED_YAML)
@@ -1335,10 +1336,10 @@ async def test_face_tags_manual_ok_nok_and_person_tags(rules_setup, hass) -> Non
     summary = await run_rules(manager)  # answered ones stay answered
     assert summary["face"] == {} and summary["face_recognition"]["aday"] == 2
     assert set(manager._queues["face_recognition"]) == {"a2", "a3"}  # faceless photos wait for names
-    btn = rules["face_recognition"]["buttons"][0]
-    assert btn["needs_people"] is True
-    await apply_action(manager, btn["action"], "a2", rules["face_recognition"], "face_recognition", ["Kaan"])
+    run = rules["face_recognition"]["run"]["recognize"]
+    await set_person(manager, run, "face_recognition", "a2", "Kaan", True)
     assert TagApi.tags["rule/face_recognition/kaan"] == {"v1", "a2"}
+    assert set(manager._queues["face_recognition"]) == {"a2", "a3"}  # named but not saved: still asked
     assert "recognized" not in manager._state  # the tags carry the result
     # Immich finds a face of a `manual` image later: it loses the tag
     server.assets["a2"]["unassignedFaces"] = []
@@ -1378,57 +1379,80 @@ rules:
         none: rule/face_recognition/none
         faceless: true
         person_tag: rule/face_recognition/
+        committed: rule/face_recognition/committed
         exclude: {sources: [partou]}
     dashboard:
       photos: {queue: true}
       progress: null
       people: true
-      buttons:
-        - id: accept
-          text: Ok
-          action:
-            assign_people: {tag_prefix: rule/face_recognition/, none: rule/face_recognition/none}
 """
 
 
-async def test_one_queue_faceless_and_nobody_means_no_face(rules_setup, hass) -> None:
-    from custom_components.gungors.immich_ui import apply_action, load_rules, run_rules
+async def test_one_queue_is_data_not_tags_and_only_save_answers(rules_setup, hass) -> None:
+    from custom_components.gungors.immich_ui import commit_session, load_rules, run_rules, set_person
 
     manager, server = rules_setup
     open(hass.config.path("gungors/immich_rules.yaml"), "w").write(MERGED_YAML)
     server.asset("a1", "sercan", t(1), HOME, faces=1)  # Immich found a face: not in the queue
     server.asset("a2", "sercan", t(2), HOME, faces=0)  # no face found: waits
-    server.asset("a3", "sercan", t(3), HOME, faces=0)  # tagged `none`: final
+    server.asset("a3", "sercan", t(3), HOME, faces=0)  # committed: final
     server.asset("a4", "sercan", t(4), HOME, faces=0)  # no face found: waits for names
     server.asset("v1", "sercan", t(5), HOME, kind="VIDEO", faces=1)  # scanned, no face
     manager._state["videos"] = {"v1": {"faces": 0, "u": "sercan"}}
     server.asset("a6", "sercan", t(8), HOME, faces=0)  # a Partou photo: never in the queue
-    TagApi.tags = {"rule/face_recognition/none": {"a3"}, "source/partou": {"a6"}}
+    server.asset("a7", "sercan", t(9), HOME, faces=0)  # an old name tag, not committed: asked again
+    TagApi.tags = {"rule/face_recognition/committed": {"a3"}, "source/partou": {"a6"},
+                   "rule/face_recognition/kaan": {"a7"}}
     await manager._ensure_users()
-    summary = await run_rules(manager)
-    assert set(manager._queues["face"]) == {"a2", "a4", "v1"}  # nothing is tagged for the queue; a3 answered, a6 (Partou) out
-    assert TagApi.tags["rule/face_recognition/none"] == {"a3"}
-    rule = load_rules(hass)["face"]
-    assert rule["buttons"][0]["needs_people"] is False
-    # Ok with nobody picked: no face
-    await apply_action(manager, rule["buttons"][0]["action"], "a2", rule, "face", [])
-    assert "a2" in TagApi.tags["rule/face_recognition/none"] and "a2" not in manager._queues["face"]
-    # Ok with a person: the person's tag, no `none`
-    await apply_action(manager, rule["buttons"][0]["action"], "a4", rule, "face", ["Kaan"])
-    assert "a4" in TagApi.tags["rule/face_recognition/kaan"] and "a4" not in TagApi.tags["rule/face_recognition/none"]
     await run_rules(manager)
-    assert set(manager._queues["face"]) == {"v1"}  # the answered ones do not come back
-    # Immich finds a face later in a photo marked "no face": the stale tag goes
+    assert set(manager._queues["face"]) == {"a2", "a4", "v1", "a7"}  # a3 committed, a6 (Partou) out
+    run = load_rules(hass)["face"]["run"]["recognize"]
+    # looking at a photo and passing on: Save commits it with no name (no face)
+    await set_person(manager, run, "face", "a4", "Kaan", True)
+    manager._state["face_sessions"]["face"]["visited"].append("a2")
+    assert await commit_session(manager, run, "face") == {"written": 2, "failed": 0, "total": 2}
+    assert TagApi.tags["rule/face_recognition/committed"] == {"a3", "a2", "a4"}
+    assert TagApi.tags["rule/face_recognition/kaan"] == {"a7", "a4"}
+    await run_rules(manager)
+    assert set(manager._queues["face"]) == {"v1", "a7"}  # the committed ones do not come back
+    # Sync never removes a tag: an old `none` on a photo stays
     server.asset("a5", "sercan", t(6), HOME, faces=1)
-    TagApi.tags["rule/face_recognition/none"].add("a5")
-    summary = await run_rules(manager)
-    assert "a5" not in TagApi.tags["rule/face_recognition/none"]
-    assert summary["face"]["yüz bulundu -> yeniden"] == 1
-    assert "a2" in TagApi.tags["rule/face_recognition/none"]  # user-confirmed with no Immich face stays
-    # a video marked "no face" that our scan found a face in: reopened too
-    server.asset("v2", "sercan", t(7), HOME, kind="VIDEO", faces=1)
-    manager._state["videos"]["v2"] = {"faces": 2, "u": "sercan"}
-    TagApi.tags["rule/face_recognition/none"].add("v2")
+    TagApi.tags["rule/face_recognition/none"] = {"a5"}
+    before = {k: set(v) for k, v in TagApi.tags.items()}
     await run_rules(manager)
-    assert "v2" not in TagApi.tags["rule/face_recognition/none"]
+    assert {k: set(v) for k, v in TagApi.tags.items()} == before
 
+
+async def test_commit_reports_partial_failure_and_keeps_failed(rules_setup, hass) -> None:
+    from custom_components.gungors.immich_ui import commit_session, load_rules
+
+    manager, server = rules_setup
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(MERGED_YAML)
+    server.asset("a2", "sercan", t(2), HOME, faces=0)
+    await manager._ensure_users()
+    run = load_rules(hass)["face"]["run"]["recognize"]
+    manager._state["face_sessions"] = {"face": {"position": "a2", "visited": ["a2", "gone"]}}
+    assert await commit_session(manager, run, "face") == {"written": 1, "failed": 1, "total": 2}
+    assert manager._state["face_sessions"]["face"]["visited"] == ["gone"]  # retried at the next Save
+
+
+async def test_migrate_committed_adds_only_and_runs_once(rules_setup, hass) -> None:
+    from custom_components.gungors.immich_ui import load_rules, migrate_committed
+
+    manager, server = rules_setup
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(MERGED_YAML)
+    for i in range(1, 5):
+        server.asset(f"a{i}", "sercan", t(i), HOME, faces=0)
+    TagApi.tags = {"rule/face_recognition/kaan": {"a1"}, "rule/face_recognition/none": {"a2"}}
+    await manager._ensure_users()
+    run = load_rules(hass)["face"]["run"]["recognize"]
+    before = {k: set(v) for k, v in TagApi.tags.items()}
+    assert await migrate_committed(manager, run) == {"done": True, "added": 2, "already": False}
+    assert TagApi.tags["rule/face_recognition/committed"] == {"a1", "a2"}
+    for k, v in before.items():  # nothing removed, nothing moved
+        assert TagApi.tags[k] == v
+    snapshot = {k: set(v) for k, v in TagApi.tags.items()}
+    TagApi.tags["rule/face_recognition/kaan"].add("a3")  # named later: the second call must not touch it
+    assert await migrate_committed(manager, run) == {"done": True, "added": 0, "already": True}
+    snapshot["rule/face_recognition/kaan"].add("a3")
+    assert TagApi.tags == snapshot

@@ -516,8 +516,18 @@ workflow, on `button.immich_sync` and on the timer) to every image of each user 
 yet, once Immich's face detection queue is empty (a face = `GET /faces`, else a person or unassigned face on the asset); an image tagged `missing` is checked again on every run and moves to `found` when a face shows up; videos are not checked. Tags are written with the
 owner's key (`PUT /tags`, `PUT /tags/assets`); the tag search uses `tagIds` (deprecated in Immich 3.2).
 Websocket `gungors/immich_rules`, `immich_items` (`rule`, `list`), `immich_count` (`rule`: listed and
-total), `immich_action` (`rule`, `button`, `asset`), `immich_asset` (`asset`); media at
+total), `immich_action` (`rule`, `button`, `asset`), `immich_asset` (`asset`, optional `rule`); media at
 `/api/gungors/immich/<asset id>/thumbnail|video` (signed path, the Immich keys stay in HA).
+
+Face page session (4.27.0, `run.recognize.committed`): the queue comes from Immich's face data and the
+video scan, never from name tags. A name chip writes / removes `<person_tag><name>` on that one photo at
+once (`immich_person`); `immich_visit` stores where the page stands and which photos were looked at
+(store `face_sessions`); Save (`immich_commit`) puts the looked-at photos into the person albums and
+adds `committed` in bulk (answer `written` / `failed` / `total`; failed ones stay in the session);
+only `committed` takes a photo off the queue. Cancel (`immich_cancel`) forgets the session and touches
+no tag. Sync only ever adds tags. `immich_migrate_committed` (`rule`) adds `committed` once to every
+photo with a name tag or the old `none` tag (adds only, guarded by the store flag
+`committed_migrated`; never called by Sync).
 
 ## Immich albums
 
