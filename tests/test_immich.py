@@ -1245,7 +1245,6 @@ async def test_recognition_page_candidates_and_yes(rules_setup, hass) -> None:
     assert TagApi.tags["rule/face/manual"] == {"p2"}   # not seen by the user: not on the recognition page
     assert TagApi.tags["rule/face/manual_ok"] == {"p1"}  # kept stays kept
     assert "v1" in album_named(server, "Kaan")["_assets"]
-    assert manager._state["recognized"]["v1"]["people"] == ["Kaan"]  # gungors' own record
     # the answered one does not come back
     assert (await run_rules(manager))["recognize"]["aday"] == 1
     with pytest.raises(ValueError):
@@ -1282,27 +1281,27 @@ async def test_video_strip_is_made_once_and_kept(rules_setup, hass, monkeypatch)
     assert await immich_ui.build_strip(manager, "p1") == []
 
 
-STORE_YAML = """
+ANSWERED_YAML = """
 defaults:
   dashboard:
     delete: {confirm: Silinsin mi?}
 rules:
   face:
     name: Yüz bulma
-    run: {check: face, store: faces, videos: true}
+    run: {check: face, missing: rule/face/manual, answered: [rule/face/ok, rule/face/nok], videos: true}
     dashboard:
-      photos: {store: {name: faces, is: manual}}
-      progress: {store: faces}
+      photos: {tag: rule/face/manual}
+      progress: {of: [rule/face/ok, rule/face/nok, rule/face/manual]}
       buttons:
-        - {id: has_face, text: Evet, action: {set: {store: faces, to: face}}}
-        - {id: no_face, text: Hayır, action: {set: {store: faces, to: noface}}}
+        - {id: has_face, text: Evet, action: {remove_tag: rule/face/manual, add_tag: rule/face/ok}}
+        - {id: no_face, text: Hayır, action: {remove_tag: rule/face/manual, add_tag: rule/face/nok}}
   face_recognition:
     name: Yüz tanıma
     run:
       recognize:
         candidate: rule/face_recognition/candidate
         done: rule/face_recognition/done
-        source: {store: faces, is: face}
+        manual: rule/face/ok
         person_tag: rule/face_recognition/
     dashboard:
       photos: {tag: rule/face_recognition/candidate}
@@ -1319,11 +1318,11 @@ rules:
 """
 
 
-async def test_face_result_in_store_buttons_and_person_tags(rules_setup, hass) -> None:
+async def test_face_tags_manual_ok_nok_and_person_tags(rules_setup, hass) -> None:
     from custom_components.gungors.immich_ui import apply_action, list_items, load_rules, run_rules
 
     manager, server = rules_setup
-    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(STORE_YAML)
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(ANSWERED_YAML)
     manager.config["videos"]["scores"] = {"Kaan": {"min": 0.4, "max": 0.5}}
     server.asset("a1", "sercan", t(1), HOME, faces=1)
     server.asset("a2", "sercan", t(2), HOME, faces=0)
@@ -1332,39 +1331,48 @@ async def test_face_result_in_store_buttons_and_person_tags(rules_setup, hass) -
     manager._state["videos"] = {"v1": {"faces": 1, "u": "sercan", "Kaan": 0.9}}  # the scan is sure
     await manager._ensure_users()
     summary = await run_rules(manager)
-    assert summary["face"] == {"ok": 2, "manual": 2}
-    assert TagApi.tags.get("rule/face/ok") is None  # nothing written to Immich for the face result
-    assert {a: r["s"] for a, r in manager._state["faces"].items()} == {"a1": "ok", "a2": "manual", "a3": "manual", "v1": "ok"}
+    assert summary["face"] == {"manual": 2}
+    assert TagApi.tags["rule/face/manual"] == {"a2", "a3"}  # a face found by Immich: no tag at all
     assert TagApi.tags["rule/face_recognition/kaan"] == {"v1"}  # a video the scan is sure about
     rules = load_rules(hass)
     assert rules["face"]["delete"] == {"confirm": "Silinsin mi?"}
     assert sorted(await list_items(manager, rules["face"], "face", "face")) == ["a2", "a3"]
-    # Evet = there is a face: the image goes to the recognition page
+    # Evet = there is a face (ok): to the recognition page; Hayır = none (nok): final
     await apply_action(manager, rules["face"]["buttons"][0]["action"], "a2", rules["face"], "face")
     await apply_action(manager, rules["face"]["buttons"][1]["action"], "a3", rules["face"], "face")
-    assert await list_items(manager, rules["face"], "face", "face") == []
-    assert manager._state["faces"]["a3"]["s"] == "noface"  # answered: not checked again
-    assert (await run_rules(manager))["face_recognition"]["aday"] == 1
+    assert TagApi.tags["rule/face/manual"] == set()
+    assert TagApi.tags["rule/face/ok"] == {"a2"} and TagApi.tags["rule/face/nok"] == {"a3"}
+    summary = await run_rules(manager)  # answered ones stay answered
+    assert summary["face"] == {} and summary["face_recognition"]["aday"] == 1
     assert TagApi.tags["rule/face_recognition/candidate"] == {"a2"}
     btn = rules["face_recognition"]["buttons"][0]
     assert btn["needs_people"] is True
     await apply_action(manager, btn["action"], "a2", rules["face_recognition"], "face_recognition", ["Kaan"])
     assert TagApi.tags["rule/face_recognition/kaan"] == {"v1", "a2"}
     assert TagApi.tags["rule/face_recognition/done"] == {"a2"}
-    assert manager._state["recognized"]["a2"]["people"] == ["Kaan"]
+    assert "recognized" not in manager._state  # the tags carry the result
+    # Immich finds a face of a `manual` image later: it loses the tag
+    server.assets["a2"]["unassignedFaces"] = []
+    server.asset("a4", "sercan", t(5), HOME, faces=0)
+    await run_rules(manager)
+    server.faces["a4"] = 1
+    assert (await run_rules(manager))["face"]["yeniden bulundu"] == 1
+    assert "a4" not in TagApi.tags["rule/face/manual"]
     # the delete icon: trash by default
     await apply_action(manager, {"trash": "delete_mode"}, "a1", rules["face"], "face")
     assert TagApi.trashed == ["a1"]
 
 
-async def test_face_store_starts_from_the_old_tags(rules_setup, hass) -> None:
+async def test_old_face_tags_are_converted_once(rules_setup, hass) -> None:
     from custom_components.gungors.immich_ui import run_rules
 
     manager, server = rules_setup
-    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(STORE_YAML)
-    server.asset("a1", "sercan", t(1), HOME, faces=0)  # tagged `ok` before: not asked again
-    server.asset("a2", "sercan", t(2), HOME, faces=0)
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(ANSWERED_YAML)
+    server.asset("a1", "sercan", t(1), HOME, faces=1)  # old `ok`: Immich found a face
+    server.asset("a2", "sercan", t(2), HOME, faces=0)  # old `manual_ok`: the user said there is one
     TagApi.tags = {"rule/face/ok": {"a1"}, "rule/face/manual_ok": {"a2"}}
     await manager._ensure_users()
-    await run_rules(manager)
-    assert {a: r["s"] for a, r in manager._state["faces"].items()} == {"a1": "ok", "a2": "face"}
+    summary = await run_rules(manager)
+    assert summary["face"]["eski ok kaldırıldı"] == 1 and summary["face"]["manual_ok -> ok"] == 1
+    assert TagApi.tags["rule/face/ok"] == {"a2"} and TagApi.tags["rule/face/manual_ok"] == set()
+    assert (await run_rules(manager))["face"] == {}  # converted once
