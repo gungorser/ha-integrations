@@ -544,10 +544,7 @@ class GungorsOptionsFlow(OptionsFlow):
             for key, item in rules[rule_id]["settings"].items():
                 if item.get("on_save") == "detect_faces" and values.get(key):
                     values[key] = False  # a one-time action, not a stored setting
-                    if (manager := async_get_manager(self.hass)) is not None:
-                        self.hass.async_create_background_task(
-                            manager.async_detect_faces(), "gungors immich face detection"
-                        )
+                    self._sync_after_save()  # the whole Sync: Immich detection + recognition + video scan
             options.setdefault("immich_rules", {})[rule_id] = values
 
     async def async_step_immich(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
