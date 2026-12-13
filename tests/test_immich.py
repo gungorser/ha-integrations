@@ -1432,20 +1432,3 @@ async def test_one_queue_faceless_and_nobody_means_no_face(rules_setup, hass) ->
     await run_rules(manager)
     assert "v2" not in TagApi.tags["rule/face_recognition/none"]
 
-
-async def test_move_tags_moves_roots_once(rules_setup, hass) -> None:
-    from custom_components.gungors.immich_ui import run_rules
-
-    manager, server = rules_setup
-    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(MERGED_YAML + """
-move_tags:
-  - {from: rule/face_recognition/, to: rule/face/by_person/, skip: [rule/face_recognition/none]}
-""")
-    server.asset("a1", "sercan", t(1), HOME, faces=1)
-    server.asset("a2", "sercan", t(2), HOME, faces=1)
-    TagApi.tags = {"rule/face_recognition/kaan": {"a1"}, "rule/face_recognition/none": {"a2"}}
-    await manager._ensure_users()
-    summary = await run_rules(manager)
-    assert summary["tag taşındı"] == 1
-    assert TagApi.tags["rule/face/by_person/kaan"] == {"a1"}
-    assert not TagApi.tags.get("rule/face_recognition/kaan")  # the old tag is gone

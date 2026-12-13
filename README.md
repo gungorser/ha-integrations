@@ -763,8 +763,7 @@ scan later finds a face loses `none` and is asked again).
 of those sources (tag `source/<id>`) out of the queue; `immich_count` answers `computing: true` until the first run has
 computed the queue (after a restart). The tags: `rule/face/by_person/<name>` and the keyword `rule/face/none`
 (4.26.0: `none` is not a person, so it stays outside `by_person`); trips `rule/trip/by_name/<name>`,
-`rule/trip/by_date/<year>`, `rule/trip/by_loc/<place>`. A top-level `move_tags: [{from, to, skip}]` list in
-`immich_rules.yaml` moves a tag root once at the next Sync (remove it afterwards). Saved settings of `face` (video scan, delete mode) and of `face_recognition`/`recognize`
+`rule/trip/by_date/<year>`, `rule/trip/by_loc/<place>`. Saved settings of `face` (video scan, delete mode) and of `face_recognition`/`recognize`
 (people) are merged into the new `face` section; the settings of the old Yüz bulma sit in it now.
 `gungors/immich_rules` and `immich_count` know only `face`; the summary key is `face`.
 
