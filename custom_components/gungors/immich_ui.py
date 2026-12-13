@@ -61,8 +61,6 @@ BUTTON_SCHEMA = vol.Schema({
             # the people picked on the page: the photo goes into each one's album (config `people`)
             # `{tag_prefix: P}`: each picked person also gets the tag `P<name, lowercase>`
             vol.Optional("assign_people"): vol.Any(True, vol.Schema({vol.Required("tag_prefix"): cv.string})),
-            # the asset's record in a gungors store (`run: store:`) is set to a state
-            vol.Optional("set"): vol.Schema({vol.Required("store"): cv.slug, vol.Required("to"): cv.string}),
             # True: the Immich trash; or the slug of a rule setting whose value is `trash` or `delete`
             vol.Optional("trash"): vol.Any(True, cv.slug),
         }),
@@ -74,8 +72,6 @@ PHOTOS = vol.All(
         vol.Exclusive("tag", "src"): TAG,
         vol.Exclusive("album", "src"): cv.string,
         vol.Exclusive("trips", "src"): True,
-        # the assets whose record in a gungors store (`run: store:`) has this state
-        vol.Exclusive("store", "src"): vol.Schema({vol.Required("name"): cv.slug, vol.Required("is"): cv.string}),
     }),
     vol.Length(min=1),
 )
@@ -87,10 +83,7 @@ DASHBOARD_SCHEMA = vol.Schema({
     # gungors trip album
     vol.Required("photos"): PHOTOS,
     # progress "(listed / of)": `of` = tags whose photos together are the whole (e.g. ok + manual)
-    vol.Optional("progress"): vol.Any(
-        None, vol.Schema({vol.Required("of"): [TAG]}),
-        vol.Schema({vol.Required("store"): cv.slug}),  # every record of that store is the whole
-    ),
+    vol.Optional("progress"): vol.Any(None, vol.Schema({vol.Required("of"): [TAG]})),
     # the delete icon at the top right of every page (default of `defaults: dashboard:`); null = none.
     # Where it goes (trash or for good) is the rule's `delete_mode` setting (default trash)
     vol.Optional("delete"): vol.Any(None, vol.Schema({vol.Optional("confirm", default="Silinsin mi?"): cv.string})),
@@ -134,11 +127,13 @@ RULE_SCHEMA = vol.Schema({
             # only sees one preview frame): a scanned video with a face -> `found`, none -> `missing`
             vol.Optional("videos", default=False): bool,
         }),
-        # same check, the result kept in gungors' own store instead of Immich tags: state `ok` (face
-        # found) or `manual` (none; waits for the user, who sets `yes` / `no`); other states are left
+        # the check with no tag for a face Immich found (its own data shows that): an image with none
+        # gets `missing` (waits for the user); the user's answers `answered` (a list of tags, e.g. ok
+        # and nok) are final and never checked again; a `missing` one Immich knows a face of now loses it
         vol.Schema({
             vol.Required("check"): vol.In(("face",)),
-            vol.Required("store"): cv.slug,
+            vol.Required("missing"): TAG,
+            vol.Required("answered"): [TAG],
             vol.Optional("videos", default=False): bool,
         }),
         # recognition: what a person's score band (min <= score < max, `videos: scores`) and the
@@ -148,9 +143,8 @@ RULE_SCHEMA = vol.Schema({
             vol.Required("recognize"): vol.Schema({
                 vol.Required("candidate"): TAG,
                 vol.Required("done"): TAG,
-                # images the user said have a face: tag `manual`, or the record state of a store
-                vol.Exclusive("manual", "from"): TAG,
-                vol.Exclusive("source", "from"): vol.Schema({vol.Required("store"): cv.slug, vol.Required("is"): cv.string}),
+                # images the user said have a face (tag)
+                vol.Required("manual"): TAG,
                 # tag of every person found by the score (scan) or picked on the page: `<prefix><name>`
                 vol.Optional("person_tag"): cv.string,
             }),
@@ -254,25 +248,6 @@ async def tagged(manager: ImmichManager, tag: str) -> list[dict[str, Any]]:
     return assets
 
 
-async def stored_ids(manager: ImmichManager, store: str, state: str) -> list[str]:
-    """Asset ids (newest first) whose record in the gungors store `store` has this state; records
-    of assets that are gone from Immich (trashed, deleted) are dropped on the way."""
-    records = manager._state.setdefault(store, {})
-    wanted = {aid for aid, rec in records.items() if rec.get("s") == state}
-    if not wanted:
-        return []
-    assets: list[dict[str, Any]] = []
-    for user, api in manager._apis.items():
-        assets += [a for a in manager._own(user, await api.search({})) if a["id"] in wanted]
-    live = [a for a in assets if not a.get("isTrashed")]
-    gone = wanted - {a["id"] for a in live}
-    for aid in gone:
-        records.pop(aid, None)
-    if gone:
-        await manager._store.async_save(manager._state)
-    return _newest(live)
-
-
 async def list_items(
     manager: ImmichManager, rule: dict[str, Any], rule_id: str, list_id: str
 ) -> list[str]:
@@ -282,8 +257,6 @@ async def list_items(
     photos = rule["photos"]
     if "tag" in photos:
         return _newest(await tagged(manager, photos["tag"]))
-    if "store" in photos:
-        return await stored_ids(manager, photos["store"]["name"], photos["store"]["is"])
     owner = manager._apis[manager.owner]
     album_id = list_id
     if "album" in photos:
@@ -458,10 +431,7 @@ async def ws_count(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
             count += len(await list_items(manager, rule, msg["rule"], item["id"]))
         total = None
         if "progress" in rule:
-            if "store" in rule["progress"]:
-                total = len(manager._state.get(rule["progress"]["store"]) or {})
-            else:
-                total = len({a["id"] for tag in rule["progress"]["of"] for a in await tagged(manager, tag)})
+            total = len({a["id"] for tag in rule["progress"]["of"] for a in await tagged(manager, tag)})
     except Exception as err:  # noqa: BLE001 - the card shows the reason instead of "Unknown error"
         connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
         return
@@ -513,17 +483,7 @@ async def apply_action(
     for tag in _as_list(action.get("add_tag")):
         tag_id = (await api.tag_ids([tag]))[tag]
         await api.tag_assets(tag_id, [asset_id])
-    if action.get("set"):
-        manager._state.setdefault(action["set"]["store"], {})[asset_id] = {
-            "s": action["set"]["to"], "u": user, "at": dt_util.utcnow().isoformat(timespec="seconds"),
-        }
-        await manager._store.async_save(manager._state)
     if action.get("assign_people"):
-        # gungors' own record first (who is in the photo; Immich gets no faces), then the albums
-        manager._state["recognized"][asset_id] = {
-            "people": sorted(people or []), "u": user, "at": dt_util.utcnow().isoformat(timespec="seconds"),
-        }
-        await manager._store.async_save(manager._state)
         for person in people or []:
             album_name = manager.config["people"].get(person)
             if album_name is None:
@@ -573,11 +533,11 @@ async def run_rules(manager: ImmichManager) -> dict[str, Any]:
         if "recognize" in run:
             summary[rule_id] = await run_recognition(manager, run["recognize"])
             continue
-        if "store" in run:
+        if "answered" in run:
             if await manager._apis[manager.owner].face_queue_busy():
                 summary[rule_id] = "yüz kuyruğu dolu, sonra"
                 continue
-            summary[rule_id] = await run_face_store(manager, run)
+            summary[rule_id] = await run_face_tags(manager, run)
             continue
         # faces of a new image are only known once Immich's detection queue is empty
         if await manager._apis[manager.owner].face_queue_busy():
@@ -626,31 +586,27 @@ async def run_rules(manager: ImmichManager) -> dict[str, Any]:
     return summary
 
 
-LEGACY_FACE_TAGS = {"rule/face/ok": "ok", "rule/face/manual": "manual", "rule/face/manual_ok": "face"}
-
-
-async def run_face_store(manager: ImmichManager, run: dict[str, Any]) -> dict[str, int]:
-    """`run: {check: face, store: S}`: every image (and scanned video) without a record in the store
-    `S` is checked and gets `ok` (a face) or `manual` (none, waits for the user); a `manual` one is
-    looked at again; `yes` / `no` (the user's answer) stay. Nothing is written to Immich."""
-    records = manager._state.setdefault(run["store"], {})
-    now = dt_util.utcnow().isoformat(timespec="seconds")
+async def run_face_tags(manager: ImmichManager, run: dict[str, Any]) -> dict[str, int]:
+    """`run: {check: face, missing, answered}`: an image (or scanned video) without a face gets
+    `missing`; with one it gets nothing (Immich's own data shows it) and loses `missing`. Answered
+    ones (`answered` tags) are left alone. The old tags (`rule/face/ok` = Immich found a face,
+    `manual_ok` = the user said so) are converted once."""
     counts: Counter = Counter()
     scans = manager._state.get("videos") or {}
-    if not records:  # first run: what the tag version of this rule (before 4.15.0) already decided
-        for user, api in manager._apis.items():
-            for tag, state in LEGACY_FACE_TAGS.items():
-                tag_ids = [t["id"] for t in await api.request("GET", "/tags") if t.get("value") == tag]
-                for asset in manager._own(user, await api.search({"tagIds": tag_ids}) if tag_ids else []):
-                    records.setdefault(asset["id"], {"s": state, "u": user, "at": now})
-                    counts["eski etiketten"] += 1
+    ok_tag = run["answered"][0]
     for user, api in manager._apis.items():
+        tags = await api.tag_ids([run["missing"], *run["answered"]])
+        if not manager._state.get("face_tags_v2"):
+            await _convert_old_face_tags(manager, user, api, ok_tag, counts)
+        missing = {a["id"] for a in manager._own(user, await api.search({"tagIds": [tags[run["missing"]]]}))}
+        answered: set[str] = set()
+        for tag in run["answered"]:
+            answered |= {a["id"] for a in manager._own(user, await api.search({"tagIds": [tags[tag]]}))}
+        gain: list[str] = []
+        lose: list[str] = []
         for asset in manager._own(user, await api.search({})):
             aid = asset["id"]
-            if asset.get("isTrashed") or asset.get("visibility", "timeline") != "timeline":
-                continue
-            old = (records.get(aid) or {}).get("s")
-            if old not in (None, "manual"):
+            if asset.get("isTrashed") or asset.get("visibility", "timeline") != "timeline" or aid in answered:
                 continue
             if asset.get("type") == "VIDEO":
                 record = scans.get(aid)
@@ -659,15 +615,38 @@ async def run_face_store(manager: ImmichManager, run: dict[str, Any]) -> dict[st
                 found = bool(record["faces"])
             else:
                 found = await has_face(api, aid)
-            state = "ok" if found else "manual"
-            if old == state:
-                counts["hala yok"] += 1
-                continue
-            records[aid] = {"s": state, "u": user, "at": now}
-            counts[state] += 1
-    if counts:
-        await manager._store.async_save(manager._state)
-    return dict(counts)
+            if found and aid in missing:
+                lose.append(aid)
+            elif not found and aid not in missing:
+                gain.append(aid)
+        if lose:
+            await api.untag_assets(tags[run["missing"]], lose)
+        if gain:
+            await api.tag_assets(tags[run["missing"]], gain)
+        counts["manual"] += len(gain) + len(missing) - len(lose)
+        counts["yeniden bulundu"] += len(lose)
+    manager._state["face_tags_v2"] = True
+    await manager._store.async_save(manager._state)
+    return {k: v for k, v in counts.items() if v}
+
+
+async def _convert_old_face_tags(manager: ImmichManager, user: str, api: Any, ok_tag: str, counts: Counter) -> None:
+    """Once: `rule/face/manual_ok` (the user kept it) becomes `ok`; the old `rule/face/ok` (Immich found
+    a face) is removed, Immich's data shows that."""
+    existing = {t["value"]: t["id"] for t in await api.request("GET", "/tags")}
+    kept_id = existing.get("rule/face/manual_ok")
+    kept = {a["id"] for a in manager._own(user, await api.search({"tagIds": [kept_id]}))} if kept_id else set()
+    ok_id = existing.get(ok_tag)
+    if ok_id:
+        old_ok = {a["id"] for a in manager._own(user, await api.search({"tagIds": [ok_id]}))}
+        if old_ok - kept:
+            await api.untag_assets(ok_id, sorted(old_ok - kept))
+            counts["eski ok kaldırıldı"] += len(old_ok - kept)
+    if kept:
+        tag = (await api.tag_ids([ok_tag]))[ok_tag]
+        await api.tag_assets(tag, sorted(kept))
+        await api.untag_assets(kept_id, sorted(kept))
+        counts["manual_ok -> ok"] += len(kept)
 
 
 async def run_recognition(manager: ImmichManager, run: dict[str, str]) -> dict[str, int]:
@@ -676,17 +655,12 @@ async def run_recognition(manager: ImmichManager, run: dict[str, str]) -> dict[s
     counts: Counter = Counter()
     scans = manager._state.get("videos") or {}
     for user, api in manager._apis.items():
-        tags = await api.tag_ids([run["candidate"], run["done"], *([run["manual"]] if run.get("manual") else [])])
+        tags = await api.tag_ids([run["candidate"], run["done"], run["manual"]])
         def ids(found: list[dict[str, Any]]) -> set[str]:
             return {a["id"] for a in manager._own(user, found) if not a.get("isTrashed")}
         done = ids(await api.search({"tagIds": [tags[run["done"]]]}))
         current = ids(await api.search({"tagIds": [tags[run["candidate"]]]}))
-        if run.get("manual"):
-            want = ids(await api.search({"tagIds": [tags[run["manual"]]]}))
-        else:  # the images the user said have a face (face rule store)
-            records = manager._state.get(run["source"]["store"]) or {}
-            wanted = {a for a, r in records.items() if r.get("s") == run["source"]["is"] and r.get("u") == user}
-            want = {a["id"] for a in manager._own(user, await api.search({})) if a["id"] in wanted and not a.get("isTrashed")}
+        want = ids(await api.search({"tagIds": [tags[run["manual"]]]}))
         sure: dict[str, set[str]] = {}
         videos = ids(await api.search({"type": "VIDEO"}))  # not trashed or deleted since the scan
         for aid, record in scans.items():
@@ -712,7 +686,6 @@ async def run_recognition(manager: ImmichManager, run: dict[str, str]) -> dict[s
         counts["aday"] += len(want)
         counts["yeni"] += len(new)
         counts["çıktı"] += len(gone)
-    counts["kayıtlı"] = len(manager._state.get("recognized") or {})
     return {k: v for k, v in counts.items() if v}
 
 

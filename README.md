@@ -728,13 +728,14 @@ run (rules, albums) follows when Immich's face queue and the scan are idle (up t
 says `sync: kısmi`). `sensor.immich_processing` stays `çalışıyor` with the stage in `summary.sync.aşama`.
 The upload hook is unchanged: Immich detects by itself, gungors runs after the queues are empty.
 
-Face result in the gungors store, delete icon, person tags (4.15.0): `run: {check: face, store: faces}`
-keeps the face result in `.storage/gungors.immich` (`faces: {asset: {s, u, at}}`; states `ok`, `manual` =
-waiting, and the user's `face` / `noface`) and writes nothing to Immich; the first run seeds it from the
-old `rule/face/*` tags. A page lists `photos: {store: {name, is}}`, a button `action: {set: {store, to}}`
-sets the state, `progress: {store}` counts the records. Every page has a delete icon at the top right
+Face result in tags, delete icon, person tags (4.16.0; 4.15.0 used a gungors store, removed again):
+`run: {check: face, missing: rule/face/manual, answered: [rule/face/ok, rule/face/nok], videos: true}`.
+Three states travel with the photo as tags: `manual` (no face found, waits for the user) and the final
+`ok` (user: there is a face) / `nok` (user: none). A face found by Immich gets no tag; a `manual` item
+that gains a face loses its tag. Answered items are skipped. The first run converts the old tags once
+(`manual_ok` -> `ok`, old Immich-found `ok` removed). Every page has a delete icon at the top right
 (`dashboard: delete: {confirm}`; `delete: null` = none), going by the rule's `delete_mode` (default
-trash). The recognition rule is `face_recognition` (before: `recognize`; its saved settings carry over): its
-source is the store state `face` plus the video score band, and each person found (Evet, or a video over
-the max score) gets the tag `rule/face_recognition/<name, lowercase>`; Hayır tags `.../none`. A button
-with `needs_people: true` stays disabled until a person is picked.
+trash). The recognition rule is `face_recognition` (before: `recognize`; saved settings carry over): its
+source is `rule/face/ok` plus the video score band, and each person found (Evet, or a video over the max
+score) gets the tag `rule/face_recognition/<name, lowercase>`; Hayır tags `.../none`. A button with
+`needs_people: true` stays disabled until a person is picked.
