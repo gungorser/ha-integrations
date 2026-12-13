@@ -60,7 +60,11 @@ BUTTON_SCHEMA = vol.Schema({
             vol.Optional("add_tag"): vol.Any(TAG, [TAG]),
             # the people picked on the page: the photo goes into each one's album (config `people`)
             # `{tag_prefix: P}`: each picked person also gets the tag `P<name, lowercase>`
-            vol.Optional("assign_people"): vol.Any(True, vol.Schema({vol.Required("tag_prefix"): cv.string})),
+            vol.Optional("assign_people"): vol.Any(True, vol.Schema({
+                vol.Required("tag_prefix"): cv.string,
+                # nobody picked = no face (or nobody of ours): this tag instead of person tags
+                vol.Optional("none"): TAG,
+            })),
             # True: the Immich trash; or the slug of a rule setting whose value is `trash` or `delete`
             vol.Optional("trash"): vol.Any(True, cv.slug),
         }),
@@ -143,8 +147,14 @@ RULE_SCHEMA = vol.Schema({
             vol.Required("recognize"): vol.Schema({
                 vol.Required("candidate"): TAG,
                 vol.Required("done"): TAG,
-                # images the user said have a face (tag)
-                vol.Required("manual"): TAG,
+                # images the user said have a face (tag; the old Yüz bulma `ok`)
+                vol.Optional("manual"): TAG,
+                # one queue for faceless items too: an image Immich found no face in and a scanned
+                # video without one wait on the page; the user picks people (none = no face)
+                vol.Optional("faceless", default=False): bool,
+                # the old Yüz bulma answer `nok` (no face): becomes `none` + `done` once
+                vol.Optional("legacy_nok"): TAG,
+                vol.Optional("none"): TAG,
                 # tag of every person found by the score (scan) or picked on the page: `<prefix><name>`
                 vol.Optional("person_tag"): cv.string,
             }),
@@ -541,6 +551,9 @@ async def apply_action(
         tag_id = (await api.tag_ids([tag]))[tag]
         await api.tag_assets(tag_id, [asset_id])
     if action.get("assign_people"):
+        if not people and isinstance(action["assign_people"], dict) and action["assign_people"].get("none"):
+            none = action["assign_people"]["none"]
+            await api.tag_assets((await api.tag_ids([none]))[none], [asset_id])
         for person in people or []:
             album_name = manager.config["people"].get(person)
             if album_name is None:
@@ -588,6 +601,9 @@ async def run_rules(manager: ImmichManager) -> dict[str, Any]:
         if run is None:
             continue
         if "recognize" in run:
+            if run["recognize"].get("faceless") and await manager._apis[manager.owner].face_queue_busy():
+                summary[rule_id] = "yüz kuyruğu dolu, sonra"
+                continue
             summary[rule_id] = await run_recognition(manager, run["recognize"])
             continue
         if "answered" in run:
@@ -681,23 +697,35 @@ async def run_face_tags(manager: ImmichManager, run: dict[str, Any]) -> dict[str
     return {k: v for k, v in counts.items() if v}
 
 
-async def run_recognition(manager: ImmichManager, run: dict[str, str]) -> dict[str, int]:
-    """The recognition page's list: scanned videos inside a person's score band and images the face
-    rule left `manual` carry `candidate`; one that is `done`, or no longer qualifies, does not."""
+async def run_recognition(manager: ImmichManager, run: dict[str, Any]) -> dict[str, int]:
+    """The recognition page's list (`candidate`): scanned videos inside a person's score band, images
+    the user said have a face (`manual`), and with `faceless` also images Immich found no face in and
+    scanned videos without one. An item that is `done` is never listed again."""
     counts: Counter = Counter()
     scans = manager._state.get("videos") or {}
     for user, api in manager._apis.items():
-        tags = await api.tag_ids([run["candidate"], run["done"], run["manual"]])
+        names = [run["candidate"], run["done"], *[run[k] for k in ("manual", "legacy_nok", "none") if run.get(k)]]
+        tags = await api.tag_ids(names)
         def ids(found: list[dict[str, Any]]) -> set[str]:
             return {a["id"] for a in manager._own(user, found) if not a.get("isTrashed")}
         done = ids(await api.search({"tagIds": [tags[run["done"]]]}))
         current = ids(await api.search({"tagIds": [tags[run["candidate"]]]}))
-        want = ids(await api.search({"tagIds": [tags[run["manual"]]]}))
+        want = ids(await api.search({"tagIds": [tags[run["manual"]]]})) if run.get("manual") else set()
+        if run.get("legacy_nok"):  # the old `nok` (no face) is final: none + done, once
+            old_nok = ids(await api.search({"tagIds": [tags[run["legacy_nok"]]]})) - done
+            if old_nok:
+                await api.tag_assets(tags[run["done"]], sorted(old_nok))
+                if run.get("none"):
+                    await api.tag_assets(tags[run["none"]], sorted(old_nok))
+                done |= old_nok
+                counts["eski nok -> none"] += len(old_nok)
         sure: dict[str, set[str]] = {}
         videos = ids(await api.search({"type": "VIDEO"}))  # not trashed or deleted since the scan
         for aid, record in scans.items():
             if record.get("u") != user or "faces" not in record or aid not in videos:
                 continue
+            if run.get("faceless") and not record["faces"]:
+                want.add(aid)
             for person in manager.config["people"]:
                 score = record.get(person)
                 low, high = person_band(manager.config["videos"], person)
@@ -705,6 +733,14 @@ async def run_recognition(manager: ImmichManager, run: dict[str, str]) -> dict[s
                     want.add(aid)
                 elif score is not None and score >= high and run.get("person_tag"):
                     sure.setdefault(person, set()).add(aid)
+        if run.get("faceless"):
+            for asset in manager._own(user, await api.search({})):
+                aid = asset["id"]
+                if (asset.get("type") == "VIDEO" or asset.get("isTrashed") or asset.get("visibility", "timeline") != "timeline"
+                        or aid in done or aid in want):
+                    continue
+                if not await has_face(api, aid):
+                    want.add(aid)
         for person, found in sure.items():  # a video the scan is sure about: the person's tag
             tag = person_tag(run["person_tag"], person)
             have = ids(await api.search({"tagIds": [(await api.tag_ids([tag]))[tag]]}))
