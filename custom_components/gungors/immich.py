@@ -1257,6 +1257,7 @@ class ImmichManager:
             new = 0
             for user, ids in trip.assets.items():
                 new += await self._add(album_id, user, ids)
+                await self._tag_trip(user, record["name"], trip, ids)
             lines.append(
                 f"{record['name']}: {trip.start.date()}..{trip.end.date()}, "
                 f"{len(trip.all_assets())} foto/video ("
@@ -1265,6 +1266,22 @@ class ImmichManager:
                 + ("" if trip.closed else ", sürüyor")
             )
         return trips, lines
+
+    async def _tag_trip(self, user: str, name: str, trip: Trip, ids: set[str]) -> None:
+        """Tags of a trip's photos: `rule/trip/<name>`, `rule/trip/by_date/<year>` and one
+        `rule/trip/by_loc/<place>` per place of the trip (the tags are the folders of the future)."""
+        if not self.writing or not ids:
+            return
+        years = {trip.start.year, trip.end.year}
+        places = {place for _, place, _ in trip.stops if place}
+        names = [f"rule/trip/{name}", *[f"rule/trip/by_date/{y}" for y in sorted(years)],
+                 *[f"rule/trip/by_loc/{p}" for p in sorted(places)]]
+        api = self._apis[user]
+        tags = await api.tag_ids(names)
+        for tag_name in names:
+            have = {a["id"] for a in self._own(user, await api.search({"tagIds": [tags[tag_name]]}))}
+            if missing := sorted(ids - have):
+                await api.tag_assets(tags[tag_name], missing)
 
     async def _rename_trip(self, record: dict[str, Any], name: str, base: str) -> None:
         """Rename a trip album that nobody renamed by hand."""
