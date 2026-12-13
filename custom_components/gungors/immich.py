@@ -1000,10 +1000,13 @@ class ImmichManager:
         self._notify()
 
     async def _sync(self) -> None:
-        self._stage("Immich yüz algılama ve video taraması")
+        self._stage("kaynaklar")
         await self._ensure_users()
         partial = False
         try:
+            if self.config.get("partou") and self.writing:  # sources first: what they bring is detected below
+                self.summary = {**self.summary, "partou": await self._run_partou(dt_util.utcnow(), True)}
+            self._stage("Immich yüz algılama ve video taraması")
             if self.writing:
                 await self.async_detect_faces()  # `Missing`; a refusal (no admin key) is not fatal
             if self.config["videos"].get("ml_url"):

@@ -6,7 +6,7 @@ lists (an Immich `tag`, an `album`, or `trips`: one list per trip album) that th
 optionally a `run`: a check applied to every new image (each gungors Immich run, so after an upload
 and on the sync button) that tags it. The card is the same for every rule.
 
-Websocket: `gungors/immich_rules` (rules, their lists and buttons), `gungors/immich_count` (`rule`: photos listed, and out of how many), `gungors/immich_action`
+Websocket: `gungors/immich_rules` (rules, their lists and buttons), `gungors/immich_sources` (sources), `gungors/immich_count` (`rule`: photos listed, and out of how many), `gungors/immich_action`
 (`rule`, `button`, `asset`: a button pressed on a photo), `gungors/immich_items`
 (`rule`, `list`: asset ids, newest first), `gungors/immich_asset` (`asset`: type, date, name, link).
 `gungors/immich_strip` (`asset`: seconds of the strip frames of a video, made on first use).
@@ -151,9 +151,25 @@ RULE_SCHEMA = vol.Schema({
         }),
     ),
 })
+SETTING_SCHEMA = vol.Schema({
+    vol.Required("name"): cv.string,
+    vol.Optional("description", default=""): cv.string,
+    vol.Optional("default"): object,
+    vol.Required("selector"): dict,
+})
+# A source brings photos and videos INTO Immich from outside (a web service), before the rules run.
+# Its settings are asked in Configure > Services > Immich (one section per source) and stored under
+# the entry's `immich` option, key = the source id (`partou`).
+SOURCE_SCHEMA = vol.Schema({
+    vol.Required("name"): cv.string,
+    vol.Optional("description", default=""): cv.string,
+    vol.Optional("icon", default="mdi:cloud-download"): cv.icon,
+    vol.Optional("settings", default={}): {cv.slug: SETTING_SCHEMA},
+})
 RULES_SCHEMA = vol.Schema({
     vol.Optional("defaults", default=dict): dict,   # the common base every rule derives from
     vol.Required("rules"): {cv.slug: dict},
+    vol.Optional("sources", default=dict): {cv.slug: dict},
 })
 
 
@@ -206,6 +222,18 @@ def load_rules(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
                 rule["progress"] = flat["progress"]
             rules[rule_id] = rule
         return rules
+    except (vol.Invalid, HomeAssistantError) as err:
+        raise ValueError(f"{RULES_FILE}: {err}") from err
+
+
+def load_sources(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
+    """The `sources:` of `gungors/immich_rules.yaml` (blocking: run in the executor)."""
+    path = hass.config.path(RULES_FILE)
+    if not os.path.exists(path):
+        raise ValueError(f"{RULES_FILE} yok")
+    try:
+        loaded = RULES_SCHEMA(load_yaml(path) or {})
+        return {sid: SOURCE_SCHEMA(raw or {}) for sid, raw in loaded["sources"].items()}
     except (vol.Invalid, HomeAssistantError) as err:
         raise ValueError(f"{RULES_FILE}: {err}") from err
 
@@ -386,6 +414,24 @@ async def ws_rules(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
          "people": list(manager.config["people"]) if r.get("people") else [],
          "scrubber": r["scrubber"], "delete": r.get("delete")}
         for rid, r in rules.items() if r["ui"]
+    ]})
+
+
+@websocket_api.websocket_command({vol.Required("type"): "gungors/immich_sources"})
+@websocket_api.async_response
+async def ws_sources(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
+    """The sources (Partou, ...): name, icon, whether it is set up, and its last run."""
+    if (manager := _manager(hass, connection, msg)) is None:
+        return
+    try:
+        sources = await hass.async_add_executor_job(load_sources, hass)
+    except ValueError as err:
+        connection.send_error(msg["id"], "bad_rules", str(err))
+        return
+    connection.send_result(msg["id"], {"sources": [
+        {"id": sid, "name": src["name"], "description": src["description"], "icon": src["icon"],
+         "enabled": bool(manager.config.get(sid)), "last": manager.summary.get(sid)}
+        for sid, src in sources.items()
     ]})
 
 
@@ -741,6 +787,6 @@ def async_setup_ui(hass: HomeAssistant) -> None:
     if data.get(DATA_UI):
         return
     data[DATA_UI] = True
-    for command in (ws_rules, ws_items, ws_count, ws_action, ws_asset, ws_strip):
+    for command in (ws_rules, ws_sources, ws_items, ws_count, ws_action, ws_asset, ws_strip):
         websocket_api.async_register_command(hass, command)
     hass.http.register_view(ImmichMediaView())

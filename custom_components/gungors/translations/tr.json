@@ -120,7 +120,7 @@
               "advanced": "İsteğe bağlı. min_days: bir ülkedeki en kısa tatil (ör. netherlands: 2 = Hollanda içinde günübirlik gezi tatil sayılmaz); detail: hangi ülkede il ya da şehir adı kullanılsın; names: ülke adlarının albümdeki yazımı."
             }
           },
-          "partou": {
+          "source_partou": {
             "name": "Partou",
             "data": {
               "username": "Partou e-postası",

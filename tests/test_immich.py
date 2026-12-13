@@ -1361,3 +1361,20 @@ async def test_face_tags_manual_ok_nok_and_person_tags(rules_setup, hass) -> Non
     # the delete icon: trash by default
     await apply_action(manager, {"trash": "delete_mode"}, "a1", rules["face"], "face")
     assert TagApi.trashed == ["a1"]
+
+
+async def test_sources_are_listed_from_the_rules_file(rules_setup, hass) -> None:
+    from custom_components.gungors.immich_ui import load_sources
+
+    manager, _ = rules_setup
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(
+        ANSWERED_YAML + """
+sources:
+  partou:
+    name: Partou
+    settings:
+      username: {name: E-posta, selector: {text: {}}}
+""")
+    sources = await hass.async_add_executor_job(load_sources, hass)
+    assert sources["partou"]["name"] == "Partou" and sources["partou"]["icon"] == "mdi:cloud-download"
+    assert list(sources["partou"]["settings"]) == ["username"]

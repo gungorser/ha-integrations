@@ -250,7 +250,32 @@ def _rule_sections(rules: dict[str, dict[str, Any]]) -> dict[Any, Any]:
     return out
 
 
-def _immich_schema(conf: dict[str, Any], rules: dict[str, dict[str, Any]] | None = None) -> vol.Schema:
+# Partou's form when immich_rules.yaml has no `sources:` (a broken or old file must not hide it).
+PARTOU_FALLBACK: dict[str, dict[str, Any]] = {"partou": {"settings": {
+    "username": {"selector": {"text": {"type": "email"}}},
+    "password": {"selector": {"text": {"type": "password"}}},
+    "after": {"default": "18:00", "selector": {"time": {}}},
+}}}
+
+
+def _source_sections(sources: dict[str, dict[str, Any]]) -> dict[Any, Any]:
+    """One closed section per source of immich_rules.yaml (`sources:`), after the rules."""
+    out: dict[Any, Any] = {}
+    for source_id, source in sources.items():
+        inner: dict[Any, Any] = {}
+        for key, item in (source.get("settings") or {}).items():
+            default = item.get("default")
+            marker = vol.Optional(key, default=default) if default is not None else vol.Optional(key)
+            inner[marker] = selector.selector(item["selector"])
+        if inner:
+            out[vol.Required(f"source_{source_id}")] = section(vol.Schema(inner), {"collapsed": True})
+    return out
+
+
+def _immich_schema(
+    conf: dict[str, Any], rules: dict[str, dict[str, Any]] | None = None,
+    sources: dict[str, dict[str, Any]] | None = None,
+) -> vol.Schema:
     users = list((conf.get("users") or {}).keys())
     password = selector.TextSelector(
         selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
@@ -295,18 +320,7 @@ def _immich_schema(conf: dict[str, Any], rules: dict[str, dict[str, Any]] | None
                     vol.Schema({vol.Optional("people"): selector.ObjectSelector()}),
                     {"collapsed": True},
                 )}),
-            vol.Required("partou"): section(
-                vol.Schema(
-                    {
-                        vol.Optional("username"): selector.TextSelector(
-                            selector.TextSelectorConfig(type=selector.TextSelectorType.EMAIL)
-                        ),
-                        vol.Optional("password"): password,
-                        vol.Optional("after", default="18:00"): selector.TimeSelector(),
-                    }
-                ),
-                {"collapsed": True},
-            ),
+            **_source_sections(sources or {}),
             vol.Optional("sync_now", default=False): selector.BooleanSelector(),
         }
     )
@@ -324,7 +338,7 @@ def _immich_form_values(conf: dict[str, Any]) -> dict[str, Any]:
         # only an admin can open it
         "users": {"users": [{"name": u, "key": k} for u, k in (conf.get("users") or {}).items()]},
         "people": {"people": conf.get("people") or {}},
-        "partou": {
+        "source_partou": {
             **{k: partou[k] for k in ("username", "after") if k in partou},
             **({"password": partou["password"]} if partou.get("password") else {}),
         },
@@ -378,7 +392,12 @@ def _immich_from_form(
             conf.pop("videos", None)
         else:
             conf["videos"] = videos
-    partou_in = user_input.get("partou") or {}
+    if "source_partou" not in user_input:  # sources file broken: the stored source stays
+        if old.get("partou"):
+            conf["partou"] = old["partou"]
+        IMMICH_SCHEMA(copy.deepcopy(conf))
+        return conf
+    partou_in = user_input.get("source_partou") or {}
     username = (partou_in.get("username") or "").strip()
     if username:
         old_partou = old.get("partou") or {}
@@ -495,6 +514,15 @@ class GungorsOptionsFlow(OptionsFlow):
 
         return await self.hass.async_add_executor_job(load_rules, self.hass)
 
+    async def _sources(self) -> dict[str, dict[str, Any]]:
+        from .immich_ui import load_sources  # noqa: PLC0415
+
+        try:
+            found = await self.hass.async_add_executor_job(load_sources, self.hass)
+        except ValueError:  # the rules error is already shown
+            found = {}
+        return found or PARTOU_FALLBACK  # no `sources:` in the file: the form keeps Partou
+
     # --- services
 
     def _sync_after_save(self) -> None:
@@ -532,6 +560,7 @@ class GungorsOptionsFlow(OptionsFlow):
         except ValueError as err:  # a broken rules file must not lock the Immich form
             rules = {}
             placeholders["error"] = str(err)
+        sources = await self._sources()
         if user_input is not None:
             try:
                 conf = _immich_from_form(immich, user_input, _rule_inputs(rules, user_input), rules)
@@ -560,7 +589,7 @@ class GungorsOptionsFlow(OptionsFlow):
         return self.async_show_form(
             step_id="immich",
             data_schema=self.add_suggested_values_to_schema(
-                _immich_schema(immich, rules),
+                _immich_schema(immich, rules, sources),
                 user_input if user_input is not None else values,
             ),
             errors=errors,
