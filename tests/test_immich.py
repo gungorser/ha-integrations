@@ -313,7 +313,7 @@ async def test_albums_written_once(setup) -> None:
     assert album_named(server, "antalya_2025")["_assets"] == {"a1", "a2"}
     assert server.tags["rule/trip/antalya_2025"] == {"a1", "a2"}
     assert server.tags["rule/trip/by_date/2025"] == {"a1", "a2"}
-    assert server.tags["rule/trip/by_loc/antalya"] == {"a1", "a2"}
+    assert server.tags["rule/trip/by_loc/antalya"] == {"a1", "a2"}  # the name antalya_2025 split in two
 
     kaan["_assets"].discard("k1")  # removed by hand: not added again
     writes = server.writes

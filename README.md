@@ -767,5 +767,5 @@ computed the queue (after a restart). The tags sit under
 `gungors/immich_rules` and `immich_count` know only `face`; the summary key is `face`.
 
 Trip tags (4.25.0): every trip's photos and videos also get `rule/trip/<trip name>`, `rule/trip/by_date/<year>`
-(each year the trip touches) and `rule/trip/by_loc/<place>` (each place of the trip), next to the album: the
-tags are the way to browse trips without album folders. Written in every mode that writes (not `Deneme`).
+and `rule/trip/by_loc/<place>`: the trip's name split in its year and its place part (`ispanya_2026` ->
+`2026`, `ispanya`), next to the album: the tags are the way to browse trips without album folders. Written in every mode that writes (not `Deneme`).
