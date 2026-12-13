@@ -147,7 +147,7 @@ def _immich_input(without: tuple = (), **changes) -> dict:
                     "share_albums": True},
         "users": {"users": [{"name": "sercan", "key": ""}, {"name": "melike", "key": ""}]},
         "people": {"people": {"Kaan": "Kaan"}},
-        "partou": {"username": "a@b.c", "password": "********", "after": "18:00:00"},
+        "source_partou": {"username": "a@b.c", "password": "********", "after": "18:00:00"},
     }
     for key, value in changes.items():
         data[key] = {**data.get(key, {}), **value}
@@ -240,7 +240,7 @@ async def test_immich_form_holds_secrets_and_durations(hass: HomeAssistant) -> N
     from custom_components.gungors.config_flow import _immich_form_values
 
     values = _immich_form_values({**IMMICH, "scan_interval": 600})
-    assert values["partou"]["password"] == "pw"
+    assert values["source_partou"]["password"] == "pw"
     assert values["users"]["users"][0] == {"name": "sercan", "key": "k1"}
     assert values["general"]["scan_interval"] == {"hours": 0, "minutes": 10, "seconds": 0}
 
@@ -290,7 +290,7 @@ rules:
     assert "rule_face" in schema and "rule_face_recognition" in schema and "videos" not in schema and "people" not in schema
     # the old values show in the face section until saved there
     assert result["data_schema"]({"general": _immich_input()["general"], "users": _immich_input()["users"],
-                                  "partou": _immich_input()["partou"], "rule_face": {}, "rule_face_recognition": {}})["rule_face"]
+                                  "source_partou": _immich_input()["source_partou"], "rule_face": {}, "rule_face_recognition": {}})["rule_face"]
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
         _immich_input(without=("people",), rule_face={"video_ml_url": "http://ml2", "video_every": 2}, rule_face_recognition={"people": [{"name": "Kaan", "album": "Kaan", "min": 0.4, "max": 0.55}, {"name": "Melike", "min": 0.3}]}),

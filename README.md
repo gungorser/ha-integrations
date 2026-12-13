@@ -738,3 +738,10 @@ trash). The recognition rule is `face_recognition` (before: `recognize`; saved s
 source is `rule/face/ok` plus the video score band, and each person found (Evet, or a video over the max
 score) gets the tag `rule/face_recognition/<name, lowercase>`; Hayır tags `.../none`. A button with
 `needs_people: true` stays disabled until a person is picked.
+
+Sources (4.18.0): `sources:` in `gungors/immich_rules.yaml` (next to `rules:`) lists what brings photos and videos
+INTO Immich from outside; `partou` is the first (name, description, icon, `settings` like a rule's). Each source
+has its own section `source_<id>` in Configure > Services > Immich; the values stay under the entry's `immich`
+option, key = the source id (so Partou's saved settings carry over). Sync pulls the sources first, then Immich face
+detection and the video scan, then the rules (`sync.aşama`: `kaynaklar`). Websocket `gungors/immich_sources` lists
+them (`id`, `name`, `description`, `icon`, `enabled`, `last`). Without `sources:` in the file the form keeps Partou.
