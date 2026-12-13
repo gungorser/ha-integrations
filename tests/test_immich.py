@@ -1437,3 +1437,18 @@ async def test_one_queue_faceless_and_nobody_means_no_face(rules_setup, hass) ->
     assert "a4" in TagApi.tags["rule/face_recognition/kaan"] and "a4" not in TagApi.tags["rule/face_recognition/none"]
     await run_rules(manager)
     assert TagApi.tags["rule/face_recognition/candidate"] == {"v1"}  # the answered ones do not come back
+    # Immich finds a face later in a photo marked "no face": the stale tags go
+    server.asset("a5", "sercan", t(6), HOME, faces=1)
+    TagApi.tags["rule/face_recognition/none"].add("a5")
+    TagApi.tags["rule/face_recognition/done"].add("a5")
+    summary = await run_rules(manager)
+    assert "a5" not in TagApi.tags["rule/face_recognition/none"] and "a5" not in TagApi.tags["rule/face_recognition/done"]
+    assert summary["face"]["yüz bulundu -> yeniden"] == 1
+    # a video marked "no face" that our scan found a face in: reopened too
+    server.asset("v2", "sercan", t(7), HOME, kind="VIDEO", faces=1)
+    manager._state["videos"]["v2"] = {"faces": 2, "u": "sercan"}
+    TagApi.tags["rule/face_recognition/none"].add("v2")
+    TagApi.tags["rule/face_recognition/done"].add("v2")
+    await run_rules(manager)
+    assert "v2" not in TagApi.tags["rule/face_recognition/none"] and "v2" not in TagApi.tags["rule/face_recognition/done"]
+    assert "a2" in TagApi.tags["rule/face_recognition/none"]  # user-confirmed with no Immich face stays

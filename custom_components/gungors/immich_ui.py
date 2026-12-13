@@ -787,6 +787,22 @@ async def run_recognition(manager: ImmichManager, run: dict[str, Any]) -> dict[s
                     await api.tag_assets(tags[run["none"]], sorted(old_nok))
                 done |= old_nok
                 counts["eski nok -> none"] += len(old_nok)
+        if run.get("none") and run.get("faceless"):  # Immich's data wins: "no face" is stale once it found one
+            stale = set()
+            for asset in manager._own(user, await api.search({"tagIds": [tags[run["none"]]]})):
+                if asset["id"] not in done or asset.get("isTrashed"):
+                    continue
+                if asset.get("type") == "VIDEO":  # our own scan (storage) found a face in it
+                    record = scans.get(asset["id"]) or {}
+                    if record.get("u") == user and record.get("faces"):
+                        stale.add(asset["id"])
+                elif await has_face(api, asset["id"]):
+                    stale.add(asset["id"])
+            if stale:
+                await api.untag_assets(tags[run["none"]], sorted(stale))
+                await api.untag_assets(tags[run["done"]], sorted(stale))
+                done -= stale
+                counts["yüz bulundu -> yeniden"] += len(stale)
         sure: dict[str, set[str]] = {}
         videos = ids(await api.search({"type": "VIDEO"}))  # not trashed or deleted since the scan
         for aid, record in scans.items():
