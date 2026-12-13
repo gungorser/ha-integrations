@@ -743,6 +743,9 @@ def async_get_manager(hass: HomeAssistant) -> ImmichManager | None:
     return hass.data.get(DOMAIN, {}).get(DATA_IMMICH)
 
 
+PARTOU_TAG = "source/partou"  # on every photo and video the Partou source uploaded
+
+
 class ImmichManager:
     """Runs the album rules; state in `.storage/gungors.immich`."""
 
@@ -1315,6 +1318,11 @@ class ImmichManager:
         self._partou_writing = True
         try:
             await api.login()
+            tag = (await immich.tag_ids([PARTOU_TAG]))[PARTOU_TAG]
+            if not self._state["partou"].get("_tagged"):  # once: the photos uploaded before the tag existed
+                if uploaded:
+                    await immich.tag_assets(tag, sorted(uploaded.values()))
+                self._state["partou"]["_tagged"] = True
             for child in await api.children():
                 first = child.get("firstName") or child["id"]
                 prefix = conf["albums"].get(first) or f"{slug(first)}_partou"
@@ -1329,6 +1337,7 @@ class ImmichManager:
                     taken = taken or item_day(item, tz)
                     asset_id = await immich.upload(data, file_name(item), taken)
                     uploaded[item["id"]] = asset_id
+                    await immich.tag_assets(tag, [asset_id])
                     month = f"{prefix}_{MONTHS[taken.month - 1]}_{taken.year}"
                     months.setdefault(month, set()).add(asset_id)
                     if len(uploaded) % 25 == 0:

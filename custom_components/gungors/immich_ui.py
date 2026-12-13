@@ -306,8 +306,19 @@ async def asset_info(manager: ImmichManager, asset_id: str) -> dict[str, Any]:
         except ImmichError as err:
             last = err
             continue
+        await manager._ensure_users()
+        owner_name = next((u for u, uid in manager._user_ids.items() if uid == info.get("ownerId")), None)
+        source_id = next((v[7:] for t in info.get("tags") or [] if (v := t.get("value") or "").startswith("source/")), None)
+        source_name = None
+        if source_id:
+            try:
+                source_name = (await manager.hass.async_add_executor_job(load_sources, manager.hass))[source_id]["name"]
+            except (ValueError, KeyError):
+                source_name = source_id.replace("_", " ").title()
         return {
             "id": asset_id,
+            "owner_name": owner_name,  # the gungors user (Immich account) that owns the asset
+            "source": source_name,  # a `source/<id>` tag wins over the owner (the card shows this first)
             "type": "video" if info.get("type") == "VIDEO" else "image",
             "date": info.get("localDateTime") or info.get("fileCreatedAt"),
             "name": info.get("originalFileName"),

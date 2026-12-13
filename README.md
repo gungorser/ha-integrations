@@ -745,3 +745,8 @@ has its own section `source_<id>` in Configure > Services > Immich; the values s
 option, key = the source id (so Partou's saved settings carry over). Sync pulls the sources first, then Immich face
 detection and the video scan, then the rules (`sync.aşama`: `kaynaklar`). Websocket `gungors/immich_sources` lists
 them (`id`, `name`, `description`, `icon`, `enabled`, `last`). Without `sources:` in the file the form keeps Partou.
+
+Owner / source badge (4.19.0): `gungors/immich_asset` also returns `owner_name` (the gungors user that owns the asset,
+from `ownerId`) and `source` (the name of the source when the asset has a `source/<id>` tag; it wins over the owner).
+Photos the Partou source uploads get the tag `source/partou`; the photos uploaded before are tagged once on the next
+Partou run (`partou._tagged`). The card (1.6.0) shows the badge on the photo.
