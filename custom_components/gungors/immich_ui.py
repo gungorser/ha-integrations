@@ -463,6 +463,7 @@ async def ws_sources(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) 
     vol.Optional("count", default=10): vol.All(int, vol.Range(min=1, max=40)),
     vol.Optional("offset", default=0): vol.All(int, vol.Range(min=0)),
     vol.Optional("user"): str,  # sample this user's library instead of the page's queue
+    vol.Optional("min_score", default=0.7): vol.All(vol.Coerce(float), vol.Range(min=0.1, max=0.99)),
 })
 @websocket_api.async_response
 async def ws_face_check(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
@@ -479,7 +480,7 @@ async def ws_face_check(hass: HomeAssistant, connection: Any, msg: dict[str, Any
         if msg.get("user"):
             ids = sorted(manager._index.get(msg["user"], {}))
         ml_url = (manager.config.get("videos") or {}).get("ml_url")
-        ml = MlApi(async_get_clientsession(hass), ml_url) if ml_url else None
+        ml = MlApi(async_get_clientsession(hass), ml_url, min_score=msg["min_score"]) if ml_url else None
         owner = manager._apis[manager.owner]
         out: list[dict[str, Any]] = []
         for aid in ids[msg["offset"]:]:
