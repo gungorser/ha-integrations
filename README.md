@@ -781,3 +781,10 @@ computed the queue (after a restart). The tags: `rule/face/by_person/<name>` and
 Trip tags (4.25.0): every trip's photos and videos also get `rule/trip/<trip name>`, `rule/trip/by_date/<year>`
 and `rule/trip/by_loc/<place>`: the trip's name split in its year and its place part (`ispanya_2026` ->
 `2026`, `ispanya`), next to the album: the tags are the way to browse trips without album folders. Written in every mode that writes (not `Deneme`).
+
+Sync redesign (4.28.0): the timer only pulls Partou (a full run if `on_upload` is off). `async_sync` runs at
+HA start (`force=False`, catches what was missed while HA was down) and on `button.immich_sync`; it no longer
+starts Immich's `Missing` face detection (`gungors.immich_detect_faces` stays as a service). Uploads wait for
+the Immich queues (polled every 5 s, idle twice), then the video scan, then one rule run; `sensor.immich_photo_queue`
+shows `kuyruk`. A second workflow `gungors-tagged` (trigger `AssetTagged`) takes a photo with the
+`committed` tag off the in-memory face queue without a run.
