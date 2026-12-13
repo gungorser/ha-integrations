@@ -18,9 +18,9 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import UnitOfEnergy, UnitOfVolume
+from homeassistant.const import EntityCategory, UnitOfEnergy, UnitOfVolume
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -29,28 +29,6 @@ from .const import DOMAIN
 from .immich import SIGNAL_UPDATE, async_get_manager
 
 
-async def async_setup_platform(
-    hass: HomeAssistant,
-    config: dict[str, Any],
-    async_add_entities: AddEntitiesCallback,
-    discovery_info: dict[str, Any] | None = None,
-) -> None:
-    if discovery_info is None or async_get_manager(hass) is None:
-        return
-    # English entity ids since 1.34.0 (labels stay Turkish): rename the old ones in place
-    registry = er.async_get(hass)
-    for unique_id, entity_id in RENAMED.items():
-        old = registry.async_get_entity_id("sensor", DOMAIN, unique_id)
-        if old and old != entity_id and registry.async_get(entity_id) is None:
-            registry.async_update_entity(old, new_entity_id=entity_id)
-    async_add_entities([ImmichSensor(), ImmichVideoQueueSensor(), ImmichPhotoQueueSensor()], True)
-
-
-# unique_id -> entity_id
-RENAMED = {
-    "immich_status": "sensor.immich_processing",
-    "immich_video_queue": "sensor.immich_video_queue",
-}
 # Immich queues that hold a new photo before it reaches the person albums
 PHOTO_QUEUES = ("metadataExtraction", "thumbnailGeneration", "faceDetection", "facialRecognition")
 _LOGGER = logging.getLogger(__name__)
@@ -59,6 +37,11 @@ SCAN_INTERVAL = timedelta(minutes=1)  # the photo queue sensor
 
 class ImmichSensor(SensorEntity):
     """Result (or plan) of the last Immich album run: çalışıyor / tamam / hata."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        self._attr_device_info = _device(entry)
 
     _attr_name = "Immich işleme"
     _attr_unique_id = "immich_status"
@@ -73,6 +56,10 @@ class ImmichSensor(SensorEntity):
         )
 
     @property
+    def available(self) -> bool:
+        return async_get_manager(self.hass) is not None
+
+    @property
     def native_value(self) -> str | None:
         manager = async_get_manager(self.hass)
         return manager.status if manager else None
@@ -85,6 +72,11 @@ class ImmichSensor(SensorEntity):
 
 class ImmichVideoQueueSensor(SensorEntity):
     """Videos waiting for the face scan; updated after each scanned video."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        self._attr_device_info = _device(entry)
 
     _attr_name = "Immich video kuyruğu"
     _attr_unique_id = "immich_video_queue"
@@ -123,6 +115,11 @@ class ImmichPhotoQueueSensor(SensorEntity):
     A new photo reaches the person albums only after these; polled every minute.
     """
 
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        self._attr_device_info = _device(entry)
+
     _attr_name = "Immich fotoğraf kuyruğu"
     _attr_unique_id = "immich_photo_queue"
     entity_id = "sensor.immich_photo_queue"
@@ -155,8 +152,18 @@ class ImmichPhotoQueueSensor(SensorEntity):
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    """Budget Thuis: unavailable while it is not configured."""
+    """Budget Thuis (unavailable while it is not configured) and the Immich status sensors
+    (unavailable while Immich is not configured), all on the integration's service device."""
     async_add_entities([BudgetThuisSensor(kind) for kind in budget_thuis.KINDS])
+    async_add_entities(
+        [ImmichSensor(entry), ImmichVideoQueueSensor(entry), ImmichPhotoQueueSensor(entry)], True
+    )
+
+
+def _device(entry: ConfigEntry) -> DeviceInfo:
+    return DeviceInfo(
+        identifiers={(DOMAIN, entry.entry_id)}, name="Gungor Customizations", entry_type=DeviceEntryType.SERVICE
+    )
 
 
 class BudgetThuisSensor(SensorEntity):

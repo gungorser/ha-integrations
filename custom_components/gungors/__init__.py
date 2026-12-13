@@ -318,10 +318,3 @@ async def _async_setup_immich(hass: HomeAssistant, immich: dict[str, Any] | None
     hass.services.async_register(
         DOMAIN, "immich_detect_faces", detect_faces, supports_response=SupportsResponse.OPTIONAL
     )
-    for platform in (Platform.BUTTON, Platform.SENSOR):
-        hass.async_create_task(
-            discovery.async_load_platform(
-                hass, platform, DOMAIN, {}, data.get(DATA_HASS_CONFIG) or {}
-            ),
-            f"gungors immich {platform}",
-        )

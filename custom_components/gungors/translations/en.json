@@ -62,7 +62,6 @@
             "name": "Yüz tanıma",
             "description": "Tanınacak kişiler ve video skorları.",
             "data": {
-              "detect_faces": "Yüz taramasını şimdi başlat (tüm kullanıcılar)",
               "video_ml_url": "Videoda yüz arama: Immich makine öğrenmesi adresi",
               "video_every": "Videoda yüz arama: kare sıklığı (saniye)",
               "video_frames": "Videoda yüz arama: en çok kaç kare",
@@ -70,7 +69,6 @@
               "delete_mode": "Silinen fotoğraflar nereye gitsin"
             },
             "data_description": {
-              "detect_faces": "Kaydedince, tüm kullanıcıların fotoğraf ve videoları için sırayla: 1) Immich yüz algılama (henüz taranmamışlar), 2) Immich yüz tanıma (yüzleri kişilerle eşleştirir), 3) videolarda bizim kare kare yüz taramamız. Üçü bitince kurallar çalışır ve Yüz tanıma sayfası güncellenir. Sync düğmesi de aynısını yapar.",
               "video_ml_url": "Immich videoda yüzü tek karede arar. Dolu olursa gungors her videodan birkaç kare alıp Immich'in kendi yüz modeline sorar (dışarıya bir şey gitmez). Boş = video taraması kapalı.",
               "video_every": "Kaç saniyede bir kare alınsın (varsayılan 3). Düşürmek taramayı yavaşlatır ve işlemciyi yorar. Değişiklik sadece henüz taranmamış videolarda geçerli; taranmış videolar yeniden taranmaz.",
               "video_frames": "Bir videodan alınacak en çok kare sayısı (varsayılan 10).",
