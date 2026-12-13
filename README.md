@@ -727,3 +727,14 @@ Sync (4.14.0): `button.immich_sync`, `gungors.immich_run` and "sync now" after s
 run (rules, albums) follows when Immich's face queue and the scan are idle (up to 6 h, then the summary
 says `sync: kısmi`). `sensor.immich_processing` stays `çalışıyor` with the stage in `summary.sync.aşama`.
 The upload hook is unchanged: Immich detects by itself, gungors runs after the queues are empty.
+
+Face result in the gungors store, delete icon, person tags (4.15.0): `run: {check: face, store: faces}`
+keeps the face result in `.storage/gungors.immich` (`faces: {asset: {s, u, at}}`; states `ok`, `manual` =
+waiting, and the user's `face` / `noface`) and writes nothing to Immich; the first run seeds it from the
+old `rule/face/*` tags. A page lists `photos: {store: {name, is}}`, a button `action: {set: {store, to}}`
+sets the state, `progress: {store}` counts the records. Every page has a delete icon at the top right
+(`dashboard: delete: {confirm}`; `delete: null` = none), going by the rule's `delete_mode` (default
+trash). The recognition rule is `face_recognition` (before: `recognize`; its saved settings carry over): its
+source is the store state `face` plus the video score band, and each person found (Evet, or a video over
+the max score) gets the tag `rule/face_recognition/<name, lowercase>`; Hayır tags `.../none`. A button
+with `needs_people: true` stays disabled until a person is picked.

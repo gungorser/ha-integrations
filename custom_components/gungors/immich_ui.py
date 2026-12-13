@@ -52,13 +52,17 @@ BUTTON_SCHEMA = vol.Schema({
     vol.Optional("icon", default="mdi:gesture-tap"): cv.icon,
     vol.Optional("style", default="plain"): vol.In(("primary", "success", "danger", "plain")),
     vol.Optional("confirm"): cv.string,  # asked before the action runs
+    vol.Optional("needs_people", default=False): bool,  # disabled until a person is picked
     # what the button does to the shown photo: swap tags and/or move it to the Immich trash
     vol.Optional("action"): vol.All(
         vol.Schema({
             vol.Optional("remove_tag"): vol.Any(TAG, [TAG]),
             vol.Optional("add_tag"): vol.Any(TAG, [TAG]),
             # the people picked on the page: the photo goes into each one's album (config `people`)
-            vol.Optional("assign_people"): True,
+            # `{tag_prefix: P}`: each picked person also gets the tag `P<name, lowercase>`
+            vol.Optional("assign_people"): vol.Any(True, vol.Schema({vol.Required("tag_prefix"): cv.string})),
+            # the asset's record in a gungors store (`run: store:`) is set to a state
+            vol.Optional("set"): vol.Schema({vol.Required("store"): cv.slug, vol.Required("to"): cv.string}),
             # True: the Immich trash; or the slug of a rule setting whose value is `trash` or `delete`
             vol.Optional("trash"): vol.Any(True, cv.slug),
         }),
@@ -70,6 +74,8 @@ PHOTOS = vol.All(
         vol.Exclusive("tag", "src"): TAG,
         vol.Exclusive("album", "src"): cv.string,
         vol.Exclusive("trips", "src"): True,
+        # the assets whose record in a gungors store (`run: store:`) has this state
+        vol.Exclusive("store", "src"): vol.Schema({vol.Required("name"): cv.slug, vol.Required("is"): cv.string}),
     }),
     vol.Length(min=1),
 )
@@ -81,7 +87,13 @@ DASHBOARD_SCHEMA = vol.Schema({
     # gungors trip album
     vol.Required("photos"): PHOTOS,
     # progress "(listed / of)": `of` = tags whose photos together are the whole (e.g. ok + manual)
-    vol.Optional("progress"): vol.Any(None, vol.Schema({vol.Required("of"): [TAG]})),
+    vol.Optional("progress"): vol.Any(
+        None, vol.Schema({vol.Required("of"): [TAG]}),
+        vol.Schema({vol.Required("store"): cv.slug}),  # every record of that store is the whole
+    ),
+    # the delete icon at the top right of every page (default of `defaults: dashboard:`); null = none.
+    # Where it goes (trash or for good) is the rule's `delete_mode` setting (default trash)
+    vol.Optional("delete"): vol.Any(None, vol.Schema({vol.Optional("confirm", default="Silinsin mi?"): cv.string})),
     vol.Optional("buttons", default=list): [BUTTON_SCHEMA],
     # the page asks which of the configured people are in the photo (chips, several allowed); the
     # picked names go with the button press (`assign_people`)
@@ -122,6 +134,13 @@ RULE_SCHEMA = vol.Schema({
             # only sees one preview frame): a scanned video with a face -> `found`, none -> `missing`
             vol.Optional("videos", default=False): bool,
         }),
+        # same check, the result kept in gungors' own store instead of Immich tags: state `ok` (face
+        # found) or `manual` (none; waits for the user, who sets `yes` / `no`); other states are left
+        vol.Schema({
+            vol.Required("check"): vol.In(("face",)),
+            vol.Required("store"): cv.slug,
+            vol.Optional("videos", default=False): bool,
+        }),
         # recognition: what a person's score band (min <= score < max, `videos: scores`) and the
         # images the face rule could not decide (`manual`) put on the page (`candidate`); an answered
         # one carries `done`
@@ -129,7 +148,11 @@ RULE_SCHEMA = vol.Schema({
             vol.Required("recognize"): vol.Schema({
                 vol.Required("candidate"): TAG,
                 vol.Required("done"): TAG,
-                vol.Required("manual"): TAG,
+                # images the user said have a face: tag `manual`, or the record state of a store
+                vol.Exclusive("manual", "from"): TAG,
+                vol.Exclusive("source", "from"): vol.Schema({vol.Required("store"): cv.slug, vol.Required("is"): cv.string}),
+                # tag of every person found by the score (scan) or picked on the page: `<prefix><name>`
+                vol.Optional("person_tag"): cv.string,
             }),
         }),
     ),
@@ -183,6 +206,7 @@ def load_rules(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
             rule.update(
                 photos=flat["photos"], buttons=flat["buttons"], explanation=flat["explanation"],
                 title=flat.get("title", rule["name"]), people=bool(flat.get("people")), scrubber=flat.get("scrubber", "bar"),
+                delete=flat.get("delete"),
             )
             if flat.get("progress"):
                 rule["progress"] = flat["progress"]
@@ -190,6 +214,11 @@ def load_rules(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
         return rules
     except (vol.Invalid, HomeAssistantError) as err:
         raise ValueError(f"{RULES_FILE}: {err}") from err
+
+
+def person_tag(prefix: str, person: str) -> str:
+    """`<prefix><name>`: the name in lowercase, spaces as `_`."""
+    return prefix + "_".join(person.strip().lower().split())
 
 
 def _as_list(value: Any) -> list[str]:
@@ -225,6 +254,25 @@ async def tagged(manager: ImmichManager, tag: str) -> list[dict[str, Any]]:
     return assets
 
 
+async def stored_ids(manager: ImmichManager, store: str, state: str) -> list[str]:
+    """Asset ids (newest first) whose record in the gungors store `store` has this state; records
+    of assets that are gone from Immich (trashed, deleted) are dropped on the way."""
+    records = manager._state.setdefault(store, {})
+    wanted = {aid for aid, rec in records.items() if rec.get("s") == state}
+    if not wanted:
+        return []
+    assets: list[dict[str, Any]] = []
+    for user, api in manager._apis.items():
+        assets += [a for a in manager._own(user, await api.search({})) if a["id"] in wanted]
+    live = [a for a in assets if not a.get("isTrashed")]
+    gone = wanted - {a["id"] for a in live}
+    for aid in gone:
+        records.pop(aid, None)
+    if gone:
+        await manager._store.async_save(manager._state)
+    return _newest(live)
+
+
 async def list_items(
     manager: ImmichManager, rule: dict[str, Any], rule_id: str, list_id: str
 ) -> list[str]:
@@ -234,6 +282,8 @@ async def list_items(
     photos = rule["photos"]
     if "tag" in photos:
         return _newest(await tagged(manager, photos["tag"]))
+    if "store" in photos:
+        return await stored_ids(manager, photos["store"]["name"], photos["store"]["is"])
     owner = manager._apis[manager.owner]
     album_id = list_id
     if "album" in photos:
@@ -361,7 +411,7 @@ async def ws_rules(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
                      for b in r["buttons"]],
          "lists": rule_lists(manager, r, rid),
          "people": list(manager.config["people"]) if r.get("people") else [],
-         "scrubber": r["scrubber"]}
+         "scrubber": r["scrubber"], "delete": r.get("delete")}
         for rid, r in rules.items() if r["ui"]
     ]})
 
@@ -408,7 +458,10 @@ async def ws_count(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
             count += len(await list_items(manager, rule, msg["rule"], item["id"]))
         total = None
         if "progress" in rule:
-            total = len({a["id"] for tag in rule["progress"]["of"] for a in await tagged(manager, tag)})
+            if "store" in rule["progress"]:
+                total = len(manager._state.get(rule["progress"]["store"]) or {})
+            else:
+                total = len({a["id"] for tag in rule["progress"]["of"] for a in await tagged(manager, tag)})
     except Exception as err:  # noqa: BLE001 - the card shows the reason instead of "Unknown error"
         connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
         return
@@ -430,7 +483,10 @@ async def ws_action(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -
     try:
         rules = await hass.async_add_executor_job(load_rules, hass)
         rule = rules.get(msg["rule"])
-        button = next((b for b in (rule or {}).get("buttons", []) if b["id"] == msg["button"]), None)
+        if msg["button"] == "_delete" and (rule or {}).get("delete") is not None:
+            button = {"id": "_delete", "action": {"trash": "delete_mode"}}
+        else:
+            button = next((b for b in (rule or {}).get("buttons", []) if b["id"] == msg["button"]), None)
         if button is None or "action" not in button:
             raise ValueError(f"button {msg['button']} of rule {msg['rule']} does nothing yet")
         await apply_action(manager, button["action"], msg["asset"], rule, msg["rule"], msg["people"])
@@ -457,6 +513,11 @@ async def apply_action(
     for tag in _as_list(action.get("add_tag")):
         tag_id = (await api.tag_ids([tag]))[tag]
         await api.tag_assets(tag_id, [asset_id])
+    if action.get("set"):
+        manager._state.setdefault(action["set"]["store"], {})[asset_id] = {
+            "s": action["set"]["to"], "u": user, "at": dt_util.utcnow().isoformat(timespec="seconds"),
+        }
+        await manager._store.async_save(manager._state)
     if action.get("assign_people"):
         # gungors' own record first (who is in the photo; Immich gets no faces), then the albums
         manager._state["recognized"][asset_id] = {
@@ -467,6 +528,9 @@ async def apply_action(
             album_name = manager.config["people"].get(person)
             if album_name is None:
                 raise ValueError(f"unknown person {person}")
+            if isinstance(action["assign_people"], dict):
+                tag = person_tag(action["assign_people"]["tag_prefix"], person)
+                await api.tag_assets((await api.tag_ids([tag]))[tag], [asset_id])
             album_id = await manager._album(f"person:{person}", album_name, manager.owner, True)
             await manager._add(album_id, user, {asset_id})
     if action.get("trash"):
@@ -508,6 +572,12 @@ async def run_rules(manager: ImmichManager) -> dict[str, Any]:
             continue
         if "recognize" in run:
             summary[rule_id] = await run_recognition(manager, run["recognize"])
+            continue
+        if "store" in run:
+            if await manager._apis[manager.owner].face_queue_busy():
+                summary[rule_id] = "yüz kuyruğu dolu, sonra"
+                continue
+            summary[rule_id] = await run_face_store(manager, run)
             continue
         # faces of a new image are only known once Immich's detection queue is empty
         if await manager._apis[manager.owner].face_queue_busy():
@@ -556,18 +626,68 @@ async def run_rules(manager: ImmichManager) -> dict[str, Any]:
     return summary
 
 
+LEGACY_FACE_TAGS = {"rule/face/ok": "ok", "rule/face/manual": "manual", "rule/face/manual_ok": "face"}
+
+
+async def run_face_store(manager: ImmichManager, run: dict[str, Any]) -> dict[str, int]:
+    """`run: {check: face, store: S}`: every image (and scanned video) without a record in the store
+    `S` is checked and gets `ok` (a face) or `manual` (none, waits for the user); a `manual` one is
+    looked at again; `yes` / `no` (the user's answer) stay. Nothing is written to Immich."""
+    records = manager._state.setdefault(run["store"], {})
+    now = dt_util.utcnow().isoformat(timespec="seconds")
+    counts: Counter = Counter()
+    scans = manager._state.get("videos") or {}
+    if not records:  # first run: what the tag version of this rule (before 4.15.0) already decided
+        for user, api in manager._apis.items():
+            for tag, state in LEGACY_FACE_TAGS.items():
+                tag_ids = [t["id"] for t in await api.request("GET", "/tags") if t.get("value") == tag]
+                for asset in manager._own(user, await api.search({"tagIds": tag_ids}) if tag_ids else []):
+                    records.setdefault(asset["id"], {"s": state, "u": user, "at": now})
+                    counts["eski etiketten"] += 1
+    for user, api in manager._apis.items():
+        for asset in manager._own(user, await api.search({})):
+            aid = asset["id"]
+            if asset.get("isTrashed") or asset.get("visibility", "timeline") != "timeline":
+                continue
+            old = (records.get(aid) or {}).get("s")
+            if old not in (None, "manual"):
+                continue
+            if asset.get("type") == "VIDEO":
+                record = scans.get(aid)
+                if not run["videos"] or not record or "faces" not in record:
+                    continue  # not scanned yet (or too big / failed): left alone
+                found = bool(record["faces"])
+            else:
+                found = await has_face(api, aid)
+            state = "ok" if found else "manual"
+            if old == state:
+                counts["hala yok"] += 1
+                continue
+            records[aid] = {"s": state, "u": user, "at": now}
+            counts[state] += 1
+    if counts:
+        await manager._store.async_save(manager._state)
+    return dict(counts)
+
+
 async def run_recognition(manager: ImmichManager, run: dict[str, str]) -> dict[str, int]:
     """The recognition page's list: scanned videos inside a person's score band and images the face
     rule left `manual` carry `candidate`; one that is `done`, or no longer qualifies, does not."""
     counts: Counter = Counter()
     scans = manager._state.get("videos") or {}
     for user, api in manager._apis.items():
-        tags = await api.tag_ids([run["candidate"], run["done"], run["manual"]])
+        tags = await api.tag_ids([run["candidate"], run["done"], *([run["manual"]] if run.get("manual") else [])])
         def ids(found: list[dict[str, Any]]) -> set[str]:
             return {a["id"] for a in manager._own(user, found) if not a.get("isTrashed")}
         done = ids(await api.search({"tagIds": [tags[run["done"]]]}))
         current = ids(await api.search({"tagIds": [tags[run["candidate"]]]}))
-        want = ids(await api.search({"tagIds": [tags[run["manual"]]]}))
+        if run.get("manual"):
+            want = ids(await api.search({"tagIds": [tags[run["manual"]]]}))
+        else:  # the images the user said have a face (face rule store)
+            records = manager._state.get(run["source"]["store"]) or {}
+            wanted = {a for a, r in records.items() if r.get("s") == run["source"]["is"] and r.get("u") == user}
+            want = {a["id"] for a in manager._own(user, await api.search({})) if a["id"] in wanted and not a.get("isTrashed")}
+        sure: dict[str, set[str]] = {}
         videos = ids(await api.search({"type": "VIDEO"}))  # not trashed or deleted since the scan
         for aid, record in scans.items():
             if record.get("u") != user or "faces" not in record or aid not in videos:
@@ -577,6 +697,13 @@ async def run_recognition(manager: ImmichManager, run: dict[str, str]) -> dict[s
                 low, high = person_band(manager.config["videos"], person)
                 if score is not None and low <= score < high:
                     want.add(aid)
+                elif score is not None and score >= high and run.get("person_tag"):
+                    sure.setdefault(person, set()).add(aid)
+        for person, found in sure.items():  # a video the scan is sure about: the person's tag
+            tag = person_tag(run["person_tag"], person)
+            have = ids(await api.search({"tagIds": [(await api.tag_ids([tag]))[tag]]}))
+            if new_ids := found - have:
+                await api.tag_assets((await api.tag_ids([tag]))[tag], sorted(new_ids))
         want -= done
         if gone := current - want:
             await api.untag_assets(tags[run["candidate"]], sorted(gone))

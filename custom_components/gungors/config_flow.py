@@ -136,6 +136,8 @@ def _duration_selector() -> selector.DurationSelector:
     return selector.DurationSelector(selector.DurationSelectorConfig())
 
 
+LEGACY_RULE_IDS = {"face_recognition": "recognize"}  # rule id -> its id before the rename (4.15.0)
+
 # Rule settings that drive the multi-frame video scan (video_faces.py): rule -> {setting: `videos:` key}
 VIDEO_RULE_SETTINGS = {
     "face": {"video_ml_url": "ml_url", "video_every": "every", "video_frames": "frames"},
@@ -165,7 +167,7 @@ def _video_values_from_conf(
     }
     match = videos.get("match", 0.5)
     scores = videos.get("scores") or {}
-    out["recognize"] = {"people": [
+    out["face_recognition"] = {"people": [
         {"name": name, "album": album,
          "min": (scores.get(name) or {}).get("min", videos.get("maybe") or match),
          "max": (scores.get(name) or {}).get("max", match)}
@@ -194,8 +196,8 @@ def _videos_from_rules(old: dict[str, Any], saved: dict[str, dict[str, Any]]) ->
         return None
     videos = {k: v for k, v in (old.get("videos") or {}).items() if k != "per_run"}
     videos["ml_url"] = ml_url
-    if "people" in saved.get("recognize", {}):
-        videos["scores"] = _people_from_rule(saved["recognize"])[1]
+    if "people" in saved.get("face_recognition", {}):
+        videos["scores"] = _people_from_rule(saved["face_recognition"])[1]
     for rule, names in VIDEO_RULE_SETTINGS.items():
         for name, key in names.items():
             if key != "ml_url" and saved.get(rule, {}).get(name) is not None:
@@ -288,7 +290,7 @@ def _immich_schema(conf: dict[str, Any], rules: dict[str, dict[str, Any]] | None
             ),
             vol.Required("users"): section(vol.Schema(user_fields), {"collapsed": True}),
             **_rule_sections(rules or {}),
-            **({} if "people" in ((rules or {}).get("recognize", {}).get("settings") or {}) else {
+            **({} if "people" in ((rules or {}).get("face_recognition", {}).get("settings") or {}) else {
                 vol.Required("people"): section(
                     vol.Schema({vol.Optional("people"): selector.ObjectSelector()}),
                     {"collapsed": True},
@@ -360,9 +362,9 @@ def _immich_from_form(
         "on_upload": bool(general.get("on_upload", False)),
         "people": (user_input.get("people") or {}).get("people") or {},
     }
-    if "people" in ((rules or {}).get("recognize", {}).get("settings") or {}):
+    if "people" in ((rules or {}).get("face_recognition", {}).get("settings") or {}):
         # the people list is a setting of the recognition rule (rows: name, album, min, max)
-        conf["people"] = _people_from_rule((rule_values or {}).get("recognize") or {})[0]
+        conf["people"] = _people_from_rule((rule_values or {}).get("face_recognition") or {})[0]
     owner = general.get("owner")
     if owner and owner in users:
         conf["owner"] = owner
@@ -549,7 +551,9 @@ class GungorsOptionsFlow(OptionsFlow):
         old_videos = _video_values_from_conf(immich.get("videos") or {}, immich.get("people"))
         old_videos["trip"] = _trip_values_from_conf(immich.get("trips") or {})
         for rule_id, rule in rules.items():
-            saved = {**old_videos.get(rule_id, {}), **((options.get("immich_rules") or {}).get(rule_id) or {})}
+            stored = options.get("immich_rules") or {}
+            legacy = stored.get(LEGACY_RULE_IDS.get(rule_id, ""), {})  # a renamed rule keeps its saved settings
+            saved = {**old_videos.get(rule_id, {}), **legacy, **(stored.get(rule_id) or {})}
             found = {k: saved[k] for k in rule.get("settings") or {} if k in saved}
             if found:
                 values[f"rule_{rule_id}"] = found
