@@ -589,16 +589,11 @@ async def run_rules(manager: ImmichManager) -> dict[str, Any]:
 async def run_face_tags(manager: ImmichManager, run: dict[str, Any]) -> dict[str, int]:
     """`run: {check: face, missing, answered}`: an image (or scanned video) without a face gets
     `missing`; with one it gets nothing (Immich's own data shows it) and loses `missing`. Answered
-    ones (`answered` tags) are left alone. The old tags (`rule/face/ok` = Immich found a face,
-    `manual_ok` = the user said so) are converted once."""
+    ones (`answered` tags) are left alone."""
     counts: Counter = Counter()
     scans = manager._state.get("videos") or {}
-    ok_tag = run["answered"][0]
     for user, api in manager._apis.items():
         tags = await api.tag_ids([run["missing"], *run["answered"]])
-        if not manager._state.get("face_tags_v2"):
-            await _convert_old_face_tags(manager, user, api, ok_tag, counts)
-        await _migrate_face_store(manager, user, api, run["answered"], counts)
         missing = {a["id"] for a in manager._own(user, await api.search({"tagIds": [tags[run["missing"]]]}))}
         answered: set[str] = set()
         for tag in run["answered"]:
@@ -626,63 +621,7 @@ async def run_face_tags(manager: ImmichManager, run: dict[str, Any]) -> dict[str
             await api.tag_assets(tags[run["missing"]], gain)
         counts["manual"] += len(gain) + len(missing) - len(lose)
         counts["yeniden bulundu"] += len(lose)
-    manager._state["face_tags_v2"] = True
-    manager._state["face_store_gone"] = True
-    for key in ("faces", "recognized"):  # the 4.15.0 store is not used any more
-        if manager._state.pop(key, None):
-            counts["depo kaldırıldı"] += 1
-    await manager._store.async_save(manager._state)
     return {k: v for k, v in counts.items() if v}
-
-
-async def _convert_old_face_tags(manager: ImmichManager, user: str, api: Any, ok_tag: str, counts: Counter) -> None:
-    """Once: `rule/face/manual_ok` (the user kept it) becomes `ok`; the old `rule/face/ok` (Immich found
-    a face) is removed, Immich's data shows that."""
-    existing = {t["value"]: t["id"] for t in await api.request("GET", "/tags")}
-    kept_id = existing.get("rule/face/manual_ok")
-    kept = {a["id"] for a in manager._own(user, await api.search({"tagIds": [kept_id]}))} if kept_id else set()
-    ok_id = existing.get(ok_tag)
-    if ok_id:
-        old_ok = {a["id"] for a in manager._own(user, await api.search({"tagIds": [ok_id]}))}
-        if old_ok - kept:
-            await api.untag_assets(ok_id, sorted(old_ok - kept))
-            counts["eski ok kaldırıldı"] += len(old_ok - kept)
-    if kept:
-        tag = (await api.tag_ids([ok_tag]))[ok_tag]
-        await api.tag_assets(tag, sorted(kept))
-        await api.untag_assets(kept_id, sorted(kept))
-        counts["manual_ok -> ok"] += len(kept)
-
-
-async def _migrate_face_store(manager: ImmichManager, user: str, api: Any, answered: list[str], counts: Counter) -> None:
-    """The 4.15.0 store `faces` (user answers `face` / `noface`) and `recognized` are gone: the answers
-    become the `ok` / `nok` tags and the keys are dropped from `.storage`. Other `rule/face/*` tags
-    are only counted (`eski etiket`), never touched."""
-    state = manager._state
-    store = state.get("faces") or {}
-    if store:
-        tag_for = {"face": answered[0], "noface": answered[1]}
-        for status, tag in tag_for.items():
-            ids = sorted(a for a, rec in store.items() if rec.get("s") == status and rec.get("u") == user)
-            if ids:
-                tag_id = (await api.tag_ids([tag]))[tag]
-                await api.tag_assets(tag_id, ids)
-                counts[f"depodan {status}"] += len(ids)
-    if state.get("face_store_gone"):
-        return
-    existing = {t["value"]: t["id"] for t in await api.request("GET", "/tags")}
-    ok_id = existing.get("rule/face_recognition/ok")  # briefly the recognition's finished tag (now `done`)
-    if ok_id:
-        ids = sorted(a["id"] for a in manager._own(user, await api.search({"tagIds": [ok_id]})))
-        if ids:
-            done = (await api.tag_ids(["rule/face_recognition/done"]))["rule/face_recognition/done"]
-            await api.tag_assets(done, ids)
-            await api.untag_assets(ok_id, ids)
-            counts["recognition ok -> done"] += len(ids)
-    known = {*answered, "rule/face/manual", "rule/face/manual_ok"}
-    for t in await api.request("GET", "/tags"):
-        if t["value"].startswith("rule/face/") and t["value"] not in known:
-            counts[f"eski etiket {t['value']}"] += 1
 
 
 async def run_recognition(manager: ImmichManager, run: dict[str, str]) -> dict[str, int]:
