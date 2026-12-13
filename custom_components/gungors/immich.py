@@ -757,6 +757,7 @@ class ImmichManager:
         self.summary: dict[str, Any] = {}
         self._store: Store = Store(hass, 1, f"{DOMAIN}.immich")
         self._state: dict[str, Any] = {}
+        self._queues: dict[str, dict[str, str]] = {}  # rule id -> {asset id: capture time}, computed by the rule run
         self._apis: dict[str, ImmichApi] = {}
         self._user_ids: dict[str, str] = {}
         self._accounts: dict[str, str | None] = {}

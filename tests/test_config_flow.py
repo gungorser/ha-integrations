@@ -273,7 +273,7 @@ async def test_video_scan_settings_sit_in_the_face_rule(hass: HomeAssistant, tmp
 rules:
   face:
     name: Tanıma
-    dashboard: {photos: {tag: rule/face_recognition/candidate}}
+    dashboard: {photos: {queue: true}}
     settings:
       video_ml_url: {name: ML, default: "", selector: {text: {}}}
       video_every: {name: Sıklık, default: 3, selector: {number: {min: 0.5, max: 30, step: 0.5}}}
