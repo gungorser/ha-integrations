@@ -590,8 +590,8 @@ through the Immich API, with one API key per Immich user (faces and photos are p
   and runs as soon as they are empty on two checks in a row (at most 30 min; 10 min when the
   queues are not readable). An upload that arrives during the run starts another round. The wait
   shows on `sensor.immich_processing` `upload` and on `sensor.immich_photo_queue`: `kuyruk`
-  (bekleniyor / dolu / boş / okunamadı), `son_kontrol`, `son_boşalma` (when the queues last
-  emptied, our own record: Immich gives no time). A face Immich recognises later
+  (bekleniyor / dolu / boş / okunamadı). The video scan (`sensor.immich_video_queue`) runs after the
+  run and re-runs the rules when it is done, so the face page queue includes its result. A face Immich recognises later
   (deferred faces, a manual assignment) is picked up by the next run: the person rule searches
   all assets of the person every run. The timer keeps running (missed
   calls); with `on_upload` an hour is enough. Turning it off disables the workflows. The API

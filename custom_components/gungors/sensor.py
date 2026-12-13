@@ -150,7 +150,7 @@ class ImmichPhotoQueueSensor(SensorEntity):
         upload = (manager.summary.get("upload") if manager else None) or {}
         return {
             **{q: (self._counts or {}).get(q, 0) for q in PHOTO_QUEUES},
-            **{k: upload[k] for k in ("kuyruk", "son_kontrol", "son_boşalma") if k in upload},
+            **{k: upload[k] for k in ("kuyruk",) if k in upload},
         }
 
 

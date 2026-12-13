@@ -923,13 +923,9 @@ class ImmichManager:
             self._async_wait_and_run(), "gungors immich upload run"
         )
 
-    def _queue_note(self, state: str, *, drained: bool = False) -> None:
+    def _queue_note(self, state: str) -> None:
         """Show on `sensor.immich_processing` (`upload`): what the wait for the queues is doing."""
-        now = dt_util.utcnow().isoformat()
         self._upload["kuyruk"] = state
-        self._upload["son_kontrol"] = now
-        if drained:
-            self._upload["son_boşalma"] = now
         self.summary = {**self.summary, "upload": dict(self._upload)}
         self._notify()
 
@@ -951,7 +947,7 @@ class ImmichManager:
                 idle = 0 if busy else idle + 1
                 self._queue_note("dolu" if busy else "bekleniyor")
                 if idle >= 2:
-                    self._queue_note("boş", drained=True)
+                    self._queue_note("boş")
                     break
                 await asyncio.sleep(QUEUE_POLL)
             while self._running:

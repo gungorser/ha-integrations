@@ -772,8 +772,8 @@ async def test_upload_runs_as_soon_as_the_queues_are_empty_twice(setup, monkeypa
     await manager._waiter
     # busy, idle, busy, idle, idle -> run at once (one state left), no fixed delay
     assert runs == [1]
-    assert manager._upload["kuyruk"] == "boş" and "son_boşalma" in manager._upload
-    assert manager.summary["upload"]["son_boşalma"] == manager._upload["son_boşalma"]
+    assert manager._upload["kuyruk"] == "boş" and manager.summary["upload"]["kuyruk"] == "boş"
+    assert "son_boşalma" not in manager._upload and "son_kontrol" not in manager._upload
     manager._stop_upload()
 
 
