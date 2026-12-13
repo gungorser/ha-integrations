@@ -372,11 +372,8 @@ rules:
     hass.config.config_dir = str(tmp_path)
     started = []
 
-    async def detect(self):
-        started.append(1)
-        return {}
-
-    monkeypatch.setattr("custom_components.gungors.immich.ImmichManager.async_detect_faces", detect)
+    monkeypatch.setattr("custom_components.gungors.config_flow.async_call_later",
+                        lambda hass, delay, action: started.append(1))
     monkeypatch.setattr("custom_components.gungors.config_flow.async_get_manager",
                         lambda hass: __import__("custom_components.gungors.immich", fromlist=["x"]).ImmichManager.__new__(
                             __import__("custom_components.gungors.immich", fromlist=["x"]).ImmichManager))

@@ -62,20 +62,20 @@
             "name": "Yüz tanıma",
             "description": "Tanınacak kişiler ve video skorları.",
             "data": {
-              "detect_faces": "Immich yüz algılamayı başlat",
+              "detect_faces": "Yüz taramasını şimdi başlat (tüm kullanıcılar)",
               "video_ml_url": "Videoda yüz arama: Immich makine öğrenmesi adresi",
               "video_every": "Videoda yüz arama: kare sıklığı (saniye)",
               "video_frames": "Videoda yüz arama: en çok kaç kare",
               "people": "Kişiler",
-              "delete_mode": "Hayır ile silinen fotoğraflar nereye gitsin"
+              "delete_mode": "Silinen fotoğraflar nereye gitsin"
             },
             "data_description": {
-              "detect_faces": "Kaydedince Immich'te Face Detection işi \"Missing\" modunda başlar: sadece henüz taranmamış fotoğraflar. Bittikten sonra Sync'e bas.",
+              "detect_faces": "Kaydedince, tüm kullanıcıların fotoğraf ve videoları için sırayla: 1) Immich yüz algılama (henüz taranmamışlar), 2) Immich yüz tanıma (yüzleri kişilerle eşleştirir), 3) videolarda bizim kare kare yüz taramamız. Üçü bitince kurallar çalışır ve Yüz tanıma sayfası güncellenir. Sync düğmesi de aynısını yapar.",
               "video_ml_url": "Immich videoda yüzü tek karede arar. Dolu olursa gungors her videodan birkaç kare alıp Immich'in kendi yüz modeline sorar (dışarıya bir şey gitmez). Boş = video taraması kapalı.",
               "video_every": "Kaç saniyede bir kare alınsın (varsayılan 3). Düşürmek taramayı yavaşlatır ve işlemciyi yorar. Değişiklik sadece henüz taranmamış videolarda geçerli; taranmış videolar yeniden taranmaz.",
               "video_frames": "Bir videodan alınacak en çok kare sayısı (varsayılan 10).",
               "people": "Satır ekleyip çıkarabilirsin. Kişi: Immich'te yüzü tanınan kişinin adı. Albüm: fotoğraflarının toplanacağı albüm (boşsa kişi adı). Videoda skor max ve üstü: kişinin albümüne girer; min ile max arası: Yüz tanıma sayfasına düşer; min altı: kişi değil. Fotoğraflarda skor yok.",
-              "delete_mode": "Hayır butonuna basılınca fotoğraf: çöp kutusuna gider ya da kalıcı silinir."
+              "delete_mode": "Çöp simgesine basılınca fotoğraf: çöp kutusuna gider (Immich'te ayarlı süre içinde geri alınır) ya da kalıcı silinir (geri alınamaz)."
             }
           },
           "rule_trip": {
