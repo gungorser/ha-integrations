@@ -1057,7 +1057,10 @@ async def test_detect_faces_starts_the_job(rules_setup, monkeypatch) -> None:
     monkeypatch.setattr(TagApi, "request", request, raising=False)
     result = await manager.async_detect_faces()
     assert list(result.values())[-1] == "started"
-    assert calls[-1] == ("PUT", "/jobs/faceDetection", {"command": "start", "force": False})
+    assert calls[-2:] == [
+        ("PUT", "/jobs/faceDetection", {"command": "start", "force": False}),
+        ("PUT", "/jobs/facialRecognition", {"command": "start", "force": False}),  # then the matching
+    ]
 
 
 async def test_rule_delete_mode_setting(rules_setup, monkeypatch) -> None:
