@@ -1361,35 +1361,3 @@ async def test_face_tags_manual_ok_nok_and_person_tags(rules_setup, hass) -> Non
     # the delete icon: trash by default
     await apply_action(manager, {"trash": "delete_mode"}, "a1", rules["face"], "face")
     assert TagApi.trashed == ["a1"]
-
-
-async def test_old_face_tags_are_converted_once(rules_setup, hass) -> None:
-    from custom_components.gungors.immich_ui import run_rules
-
-    manager, server = rules_setup
-    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(ANSWERED_YAML)
-    server.asset("a1", "sercan", t(1), HOME, faces=1)  # old `ok`: Immich found a face
-    server.asset("a2", "sercan", t(2), HOME, faces=0)  # old `manual_ok`: the user said there is one
-    TagApi.tags = {"rule/face/ok": {"a1"}, "rule/face/manual_ok": {"a2"}}
-    await manager._ensure_users()
-    summary = await run_rules(manager)
-    assert summary["face"]["eski ok kaldırıldı"] == 1 and summary["face"]["manual_ok -> ok"] == 1
-    assert TagApi.tags["rule/face/ok"] == {"a2"} and TagApi.tags["rule/face/manual_ok"] == set()
-    assert (await run_rules(manager))["face"] == {}  # converted once
-
-
-async def test_old_store_answers_become_tags_and_store_is_dropped(rules_setup, hass) -> None:
-    from custom_components.gungors.immich_ui import run_rules
-
-    manager, server = rules_setup
-    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(ANSWERED_YAML)
-    server.asset("a1", "sercan", t(1), HOME, faces=0)
-    server.asset("a2", "sercan", t(2), HOME, faces=0)
-    manager._state["face_tags_v2"] = True
-    manager._state["faces"] = {"a1": {"s": "face", "u": "sercan"}, "a2": {"s": "noface", "u": "sercan"}}
-    manager._state["recognized"] = {"a1": {"people": ["Kaan"]}}
-    await manager._ensure_users()
-    summary = await run_rules(manager)
-    assert TagApi.tags["rule/face/ok"] == {"a1"} and TagApi.tags["rule/face/nok"] == {"a2"}
-    assert summary["face"]["depo kaldırıldı"] == 2
-    assert "faces" not in manager._state and "recognized" not in manager._state

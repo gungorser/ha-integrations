@@ -732,16 +732,9 @@ Face result in tags, delete icon, person tags (4.16.0; 4.15.0 used a gungors sto
 `run: {check: face, missing: rule/face/manual, answered: [rule/face/ok, rule/face/nok], videos: true}`.
 Three states travel with the photo as tags: `manual` (no face found, waits for the user) and the final
 `ok` (user: there is a face) / `nok` (user: none). A face found by Immich gets no tag; a `manual` item
-that gains a face loses its tag. Answered items are skipped. The first run converts the old tags once
-(`manual_ok` -> `ok`, old Immich-found `ok` removed). Every page has a delete icon at the top right
+that gains a face loses its tag. Answered items are skipped. Every page has a delete icon at the top right
 (`dashboard: delete: {confirm}`; `delete: null` = none), going by the rule's `delete_mode` (default
 trash). The recognition rule is `face_recognition` (before: `recognize`; saved settings carry over): its
 source is `rule/face/ok` plus the video score band, and each person found (Evet, or a video over the max
 score) gets the tag `rule/face_recognition/<name, lowercase>`; Hayır tags `.../none`. A button with
 `needs_people: true` stays disabled until a person is picked.
-
-4.17.0: the 4.15.0 store keys `faces` and `recognized` in `.storage/gungors.immich` are dropped on the next
-face run. Answers in the store (`face` / `noface`) become the `rule/face/ok` / `nok` tags first
-(`depodan face`, `depodan noface` in the summary), tags `rule/face_recognition/ok` become `done`, and other
-`rule/face/*` tags are only counted (`eski etiket <tag>`), never changed. What stays in `.storage`: the video scan
-(`videos`, per-frame scores: not a result, a cache of work) and the strip frames (`.storage/gungors_strips`, cache).
