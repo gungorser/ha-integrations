@@ -1150,7 +1150,7 @@ async def test_photo_browser_websocket_and_media_view(rules_setup, hass, hass_ws
         ("keep", "Sakla", "success", True), ("delete", "Sil", "danger", True), ("later", "Sonra", "plain", False)]
     assert "action" not in face["buttons"][0]
     await client.send_json({"id": 2, "type": "gungors/immich_count", "rule": "face"})
-    assert (await client.receive_json())["result"] == {"count": 1, "total": 2}  # (1/2)
+    assert (await client.receive_json())["result"] == {"count": 1, "total": 2, "computing": False}  # (1/2)
     await client.send_json({"id": 3, "type": "gungors/immich_items", "rule": "nope", "list": "x"})
     assert not (await client.receive_json())["success"]
     await client.send_json({"id": 4, "type": "gungors/immich_asset", "asset": "a1"})
@@ -1390,6 +1390,7 @@ rules:
         none: rule/face_recognition/none
         faceless: true
         person_tag: rule/face_recognition/
+        exclude: {sources: [partou]}
         legacy_tags: [rule/face_recognition/candidate, rule/face_recognition/done]
     dashboard:
       photos: {queue: true}
@@ -1414,11 +1415,12 @@ async def test_one_queue_faceless_and_nobody_means_no_face(rules_setup, hass) ->
     server.asset("a4", "sercan", t(4), HOME, faces=0)  # the old `ok`: a face, waits for names
     server.asset("v1", "sercan", t(5), HOME, kind="VIDEO", faces=1)  # scanned, no face
     manager._state["videos"] = {"v1": {"faces": 0, "u": "sercan"}}
+    server.asset("a6", "sercan", t(8), HOME, faces=0)  # a Partou photo: never in the queue
     TagApi.tags = {"rule/face/nok": {"a3"}, "rule/face/ok": {"a4"}, "rule/face_recognition/candidate": {"a2"},
-                   "rule/face_recognition/done": {"a3"}}
+                   "rule/face_recognition/done": {"a3"}, "source/partou": {"a6"}}
     await manager._ensure_users()
     summary = await run_rules(manager)
-    assert set(manager._queues["face"]) == {"a2", "a4", "v1"}  # nothing is tagged for the queue
+    assert set(manager._queues["face"]) == {"a2", "a4", "v1"}  # nothing is tagged for the queue; a6 (Partou) is out
     assert TagApi.tags["rule/face_recognition/none"] == {"a3"}
     assert "rule/face_recognition/candidate" not in TagApi.tags and "rule/face_recognition/done" not in TagApi.tags
     assert summary["face"]["eski nok -> none"] == 1 and summary["face"]["eski tag silindi"] == 2

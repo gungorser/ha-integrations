@@ -158,6 +158,8 @@ RULE_SCHEMA = vol.Schema({
                 vol.Optional("none"): TAG,
                 # tag of every person found by the score (scan) or picked on the page: `<prefix><name>`
                 vol.Required("person_tag"): cv.string,
+                # sources whose photos never join the queue (`source/<id>` tag, e.g. partou)
+                vol.Optional("exclude", default=dict): vol.Schema({vol.Optional("sources", default=list): [cv.string]}),
                 # tags of earlier versions (candidate, done, ...): deleted from Immich once they exist
                 vol.Optional("legacy_tags", default=list): [TAG],
             }),
@@ -573,7 +575,8 @@ async def ws_count(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
     except Exception as err:  # noqa: BLE001 - the card shows the reason instead of "Unknown error"
         connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
         return
-    connection.send_result(msg["id"], {"count": count, "total": total})
+    computing = "queue" in rule["photos"] and msg["rule"] not in manager._queues  # first run not done yet
+    connection.send_result(msg["id"], {"count": count, "total": total, "computing": computing})
 
 
 @websocket_api.websocket_command({
@@ -814,6 +817,12 @@ async def run_recognition(manager: ImmichManager, run: dict[str, Any], rule_id: 
             await api.untag_assets(tags[none_tag], sorted(stale))
             counts["yüz bulundu -> yeniden"] += len(stale)
         answered |= {a["id"] for a in none_assets} - stale
+        skipped: set[str] = set()
+        for source in run["exclude"]["sources"]:  # photos of these sources never join the queue
+            existing = {t["value"]: t["id"] for t in await api.request("GET", "/tags")}
+            if (tag_id := existing.get(f"source/{source}")):
+                skipped |= found_ids(await api.search({"tagIds": [tag_id]}))
+        answered |= skipped  # not asked, not scanned for faces, no person tag
         sure: dict[str, set[str]] = {}
         videos = found_ids(await api.search({"type": "VIDEO"}))  # not trashed or deleted since the scan
         for aid, record in scans.items():
@@ -839,7 +848,7 @@ async def run_recognition(manager: ImmichManager, run: dict[str, Any], rule_id: 
                     want.add(aid)
         for person, ids_ in sure.items():  # a video the scan is sure about: the person's tag
             tag = person_tag(run["person_tag"], person)
-            if new_ids := ids_ - {a["id"] for a in await with_tag(tag)}:
+            if new_ids := ids_ - skipped - {a["id"] for a in await with_tag(tag)}:
                 await api.tag_assets(tags[tag], sorted(new_ids))
             answered |= ids_
         want -= answered
