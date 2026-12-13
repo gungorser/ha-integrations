@@ -35,8 +35,10 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.yaml import load_yaml
 
 from .const import DOMAIN
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
 from .immich import ImmichError, ImmichManager, async_get_manager, person_band
-from .video_faces import MlError, extract_frame, ffmpeg_command, frame_times, parse_duration
+from .video_faces import MlApi, MlError, extract_frame, ffmpeg_command, frame_times, parse_duration
 
 MAX_ITEMS = 2000
 STRIP_FRAMES = 8        # frames of a video's strip (recognition page)
@@ -457,6 +459,71 @@ async def ws_sources(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) 
 
 
 @websocket_api.websocket_command({
+    vol.Required("type"): "gungors/immich_face_check",
+    vol.Optional("count", default=10): vol.All(int, vol.Range(min=1, max=40)),
+    vol.Optional("offset", default=0): vol.All(int, vol.Range(min=0)),
+    vol.Optional("user"): str,  # sample this user's library instead of the page's queue
+})
+@websocket_api.async_response
+async def ws_face_check(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
+    """Sanity check of the face page: for some images of its queue, what Immich knows (faces, people,
+    unassigned faces, upload time) next to what the machine-learning server finds in the preview.
+    Read only; no keys or secrets in the answer."""
+    if (manager := _manager(hass, connection, msg)) is None:
+        return
+    try:
+        rules = await hass.async_add_executor_job(load_rules, hass)
+        rule = rules["face"]
+        list_id = rule_lists(manager, rule, "face")[0]["id"]
+        ids = await list_items(manager, rule, "face", list_id)
+        if msg.get("user"):
+            ids = sorted(manager._index.get(msg["user"], {}))
+        ml_url = (manager.config.get("videos") or {}).get("ml_url")
+        ml = MlApi(async_get_clientsession(hass), ml_url) if ml_url else None
+        owner = manager._apis[manager.owner]
+        out: list[dict[str, Any]] = []
+        for aid in ids[msg["offset"]:]:
+            if len(out) >= msg["count"]:
+                break
+            info = None
+            api = owner
+            for api in sorted(manager._apis.values(), key=lambda a: a is not owner):
+                try:
+                    info = await api.request("GET", f"/assets/{aid}")
+                    break
+                except ImmichError:
+                    continue
+            if info is None or info.get("type") == "VIDEO":
+                continue
+            row: dict[str, Any] = {
+                "id": aid,
+                "uploaded": info.get("createdAt"),
+                "taken": info.get("fileCreatedAt"),
+                "tags": [t.get("value") for t in info.get("tags") or []],
+                "faces": len(await api.faces(aid)),
+                "people": len(info.get("people") or []),
+                "unassigned": len(info.get("unassignedFaces") or []),
+                "size": [info.get("exifInfo", {}).get("exifImageWidth"), info.get("exifInfo", {}).get("exifImageHeight")],
+            }
+            if ml is not None:
+                try:
+                    found = await ml.faces(await api.thumbnail(aid))
+                    row["ml_faces"] = len(found)
+                    row["ml_widest"] = round(max((f["box"][2] - f["box"][0] for f in found), default=0), 2)
+                except (MlError, ImmichError) as err:
+                    row["ml_error"] = str(err)
+            out.append(row)
+        queue = None
+        try:
+            queue = [q for q in await owner.request("GET", "/queues") if q.get("name") == "faceDetection"]
+        except ImmichError:
+            pass
+        connection.send_result(msg["id"], {"queue_total": len(ids), "face_queue": queue, "assets": out})
+    except Exception as err:  # noqa: BLE001 - the answer names the reason
+        connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
+
+
+@websocket_api.websocket_command({
     vol.Required("type"): "gungors/immich_items",
     vol.Required("rule"): str,
     vol.Required("list"): str,
@@ -834,6 +901,6 @@ def async_setup_ui(hass: HomeAssistant) -> None:
     if data.get(DATA_UI):
         return
     data[DATA_UI] = True
-    for command in (ws_rules, ws_sources, ws_items, ws_count, ws_action, ws_asset, ws_strip):
+    for command in (ws_rules, ws_sources, ws_face_check, ws_items, ws_count, ws_action, ws_asset, ws_strip):
         websocket_api.async_register_command(hass, command)
     hass.http.register_view(ImmichMediaView())
