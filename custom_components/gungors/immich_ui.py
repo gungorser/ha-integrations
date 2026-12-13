@@ -151,7 +151,7 @@ RULE_SCHEMA = vol.Schema({
                 # one queue for faceless items too: an image Immich found no face in and a scanned
                 # video without one wait on the page; the user picks people (none = no face)
                 vol.Optional("faceless", default=False): bool,
-                # obsolete answer tag ("no face"): only read by the one-time `migrate_committed`
+                # obsolete answer tag ("no face"): ignored
                 vol.Optional("none"): TAG,
                 # the page is a session: names are tagged at once, Save adds this tag to the photos
                 # looked at; a photo with it never comes back to the page
@@ -816,49 +816,6 @@ async def ws_cancel(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -
     connection.send_result(msg["id"], {"ok": True})
 
 
-async def migrate_committed(manager: ImmichManager, run: dict[str, Any]) -> dict[str, Any]:
-    """ONE TIME: every photo that already has a name tag (or the old `none` tag) gets `committed`.
-    It only ADDS the tag (no tag is removed or moved). Guarded by a flag in the store: the second
-    call does nothing, and nothing calls it but `gungors/immich_migrate_committed` (never Sync)."""
-    if manager._state.get("committed_migrated"):
-        return {"done": True, "added": 0, "already": True}
-    added = 0
-    every: set[str] = set()
-    for user, api in manager._apis.items():
-        old = [person_tag(run["person_tag"], p) for p in manager.config["people"]]
-        if run.get("none"):
-            old.append(run["none"])
-        existing = {t["value"]: t["id"] for t in await api.request("GET", "/tags")}
-        ids: set[str] = set()
-        for name in old:
-            if name in existing:
-                ids |= {a["id"] for a in manager._own(user, await api.search({"tagIds": [existing[name]]})) if not a.get("isTrashed")}
-        if ids:
-            committed = (await api.tag_ids([run["committed"]]))[run["committed"]]
-            await api.tag_assets(committed, sorted(ids))
-        added += len(ids)
-        every |= ids
-    for queue in manager._queues.values():  # off the page now, not only after the next Sync
-        for aid in every:
-            queue.pop(aid, None)
-    manager._state["committed_migrated"] = True
-    await manager._store.async_save(manager._state)
-    return {"done": True, "added": added, "already": False}
-
-
-@websocket_api.websocket_command({vol.Required("type"): "gungors/immich_migrate_committed", vol.Required("rule"): str})
-@websocket_api.async_response
-async def ws_migrate_committed(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
-    if (manager := _manager(hass, connection, msg)) is None:
-        return
-    try:
-        result = await migrate_committed(manager, await _commit_rule(hass, manager, msg["rule"]))
-    except Exception as err:  # noqa: BLE001
-        connection.send_error(msg["id"], "failed", f"{type(err).__name__}: {err}")
-        return
-    connection.send_result(msg["id"], result)
-
-
 async def has_face(api: Any, asset_id: str) -> bool:
     """A face in the image by Immich: a detected face, or (when the face list is empty) a person or
     an unassigned face on the asset itself."""
@@ -1130,6 +1087,6 @@ def async_setup_ui(hass: HomeAssistant) -> None:
         return
     data[DATA_UI] = True
     for command in (ws_rules, ws_sources, ws_face_check, ws_items, ws_count, ws_action, ws_asset, ws_strip,
-                    ws_person, ws_visit, ws_commit, ws_cancel, ws_migrate_committed):
+                    ws_person, ws_visit, ws_commit, ws_cancel):
         websocket_api.async_register_command(hass, command)
     hass.http.register_view(ImmichMediaView())

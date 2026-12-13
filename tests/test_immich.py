@@ -1434,25 +1434,3 @@ async def test_commit_reports_partial_failure_and_keeps_failed(rules_setup, hass
     manager._state["face_sessions"] = {"face": {"position": "a2", "visited": ["a2", "gone"]}}
     assert await commit_session(manager, run, "face") == {"written": 1, "failed": 1, "total": 2}
     assert manager._state["face_sessions"]["face"]["visited"] == ["gone"]  # retried at the next Save
-
-
-async def test_migrate_committed_adds_only_and_runs_once(rules_setup, hass) -> None:
-    from custom_components.gungors.immich_ui import load_rules, migrate_committed
-
-    manager, server = rules_setup
-    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(MERGED_YAML)
-    for i in range(1, 5):
-        server.asset(f"a{i}", "sercan", t(i), HOME, faces=0)
-    TagApi.tags = {"rule/face_recognition/kaan": {"a1"}, "rule/face_recognition/none": {"a2"}}
-    await manager._ensure_users()
-    run = load_rules(hass)["face"]["run"]["recognize"]
-    before = {k: set(v) for k, v in TagApi.tags.items()}
-    assert await migrate_committed(manager, run) == {"done": True, "added": 2, "already": False}
-    assert TagApi.tags["rule/face_recognition/committed"] == {"a1", "a2"}
-    for k, v in before.items():  # nothing removed, nothing moved
-        assert TagApi.tags[k] == v
-    snapshot = {k: set(v) for k, v in TagApi.tags.items()}
-    TagApi.tags["rule/face_recognition/kaan"].add("a3")  # named later: the second call must not touch it
-    assert await migrate_committed(manager, run) == {"done": True, "added": 0, "already": True}
-    snapshot["rule/face_recognition/kaan"].add("a3")
-    assert TagApi.tags == snapshot
