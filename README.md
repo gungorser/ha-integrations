@@ -525,9 +525,7 @@ once (`immich_person`); `immich_visit` stores where the page stands and which ph
 (store `face_sessions`); Save (`immich_commit`) puts the looked-at photos into the person albums and
 adds `committed` in bulk (answer `written` / `failed` / `total`; failed ones stay in the session);
 only `committed` takes a photo off the queue. Cancel (`immich_cancel`) forgets the session and touches
-no tag. Sync only ever adds tags. `immich_migrate_committed` (`rule`) adds `committed` once to every
-photo with a name tag or the old `none` tag (adds only, guarded by the store flag
-`committed_migrated`; never called by Sync).
+no tag. Sync only ever adds tags.
 
 ## Immich albums
 
