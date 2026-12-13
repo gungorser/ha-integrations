@@ -76,7 +76,7 @@
               "video_frames": "Bir videodan alınacak en çok kare sayısı (varsayılan 10)."
             }
           },
-          "rule_recognize": {
+          "rule_face_recognition": {
             "name": "Yüz tanıma",
             "description": "Tanınacak kişiler ve video skorları.",
             "data": {
