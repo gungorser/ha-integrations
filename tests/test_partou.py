@@ -63,6 +63,14 @@ class FakePartou:
 
 
 class UploadApi(FakeApi):
+    tagged: dict[str, set[str]] = {}
+
+    async def tag_ids(self, names):
+        return {n: n for n in names}
+
+    async def tag_assets(self, tag_id, ids):
+        UploadApi.tagged.setdefault(tag_id, set()).update(ids)
+
     async def upload(self, data, name, taken):
         self.s.writes += 1
         aid = "im-partou-" + name.removeprefix("IMG-").rsplit(".", 1)[0]
@@ -109,6 +117,7 @@ async def test_uploads_once_into_monthly_albums_also_in_dry_run(setup) -> None:
     assert len([a for a in server.assets if a.startswith("im-")]) == 3
     assert album_named(server, "kaan_partou_kasim_2026")["_assets"] == {"im-partou-b", "im-partou-c"}
     assert manager.writing is False
+    assert UploadApi.tagged["source/partou"] == {"im-partou-a", "im-partou-b", "im-partou-c"}
 
 
 async def test_off_mode_does_nothing(setup) -> None:
