@@ -950,9 +950,13 @@ class ImmichManager:
                     self._queue_note("boş")
                     break
                 await asyncio.sleep(QUEUE_POLL)
+            if self.config["videos"].get("ml_url"):
+                self._queue_note("video taranıyor")
+                await self._scan_videos_first()  # the ML results are part of what the rules decide on
+                self._queue_note("boş")
             while self._running:
                 await asyncio.sleep(QUEUE_POLL)
-            await self.async_run()
+            await self.async_run(scan_videos=False)
             if not self._uploads:  # nothing arrived during the run
                 return
 
@@ -1043,8 +1047,9 @@ class ImmichManager:
             self.summary = {**self.summary, "sync": {"aşama": "kısmi: kuyruk hâlâ çalışıyor"}}
             self._notify()
 
-    async def async_run(self, force: bool = False) -> None:
-        """One run; `force` (gungors.immich_run) also checks Partou outside its daily time."""
+    async def async_run(self, force: bool = False, scan_videos: bool = True) -> None:
+        """One run; `force` (gungors.immich_run) also checks Partou outside its daily time.
+        `scan_videos` False: the video scan has been done before (run after an upload)."""
         if self.mode == MODE_OFF or self._running:
             return
         self._running = True
@@ -1068,7 +1073,7 @@ class ImmichManager:
             from .immich_ui import run_rules  # noqa: PLC0415  (immich_ui imports this module)
 
             summary["rules"] = await run_rules(self)
-            if self.config["videos"].get("ml_url"):
+            if scan_videos and self.config["videos"].get("ml_url"):
                 self._start_video_scan()
             if self.config["share_albums"]:
                 summary["shared"] = await self._run_share()
@@ -1394,7 +1399,22 @@ class ImmichManager:
             self._video_worker(), "gungors immich video scan"
         )
 
-    async def _video_worker(self) -> None:
+    async def _scan_videos_first(self) -> None:
+        """The video scan to its end (waiting for one that is already running), before the rules."""
+        if self.mode == MODE_OFF or not self.config["videos"].get("ml_url"):
+            return
+        if not (self._video_task and not self._video_task.done()):
+            self._video_task = self.hass.async_create_background_task(
+                self._video_worker(tag=False), "gungors immich video scan"
+            )
+        try:
+            await self._video_task
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the rules still run on what is scanned
+            _LOGGER.exception("Video scan before the rules failed")
+
+    async def _video_worker(self, tag: bool = True) -> None:
         self._failed_this_scan = set()
         while self.mode != MODE_OFF and self.config["videos"].get("ml_url"):
             try:
@@ -1408,7 +1428,8 @@ class ImmichManager:
             self.summary = {**self.summary, "videos": result}
             self._notify()
             if not more:
-                await self._tag_scanned_videos()
+                if tag:  # the rules run once more for the newly scanned videos
+                    await self._tag_scanned_videos()
                 return
 
     async def _tag_scanned_videos(self) -> None:

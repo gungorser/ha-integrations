@@ -760,7 +760,7 @@ async def test_upload_runs_as_soon_as_the_queues_are_empty_twice(setup, monkeypa
     monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)
     runs: list[int] = []
 
-    async def fake_run(force: bool = False) -> None:
+    async def fake_run(force: bool = False, scan_videos: bool = True) -> None:
         runs.append(len(server.queue_states))
         manager._uploads = 0
 
@@ -782,7 +782,7 @@ async def test_upload_during_the_run_starts_another_round(setup, monkeypatch) ->
     monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)
     runs: list[int] = []
 
-    async def fake_run(force: bool = False) -> None:
+    async def fake_run(force: bool = False, scan_videos: bool = True) -> None:
         runs.append(1)
         manager._uploads = 1 if len(runs) == 1 else 0  # an upload arrives during the first run
 
@@ -799,7 +799,7 @@ async def test_upload_run_when_queues_unreadable(setup, monkeypatch) -> None:
     monkeypatch.setattr("custom_components.gungors.immich.QUEUE_UNREADABLE_WAIT", 0)
     runs: list[bool] = []
 
-    async def fake_run(force: bool = False) -> None:
+    async def fake_run(force: bool = False, scan_videos: bool = True) -> None:
         runs.append(True)
 
     monkeypatch.setattr(manager, "async_run", fake_run)
@@ -1453,3 +1453,48 @@ async def test_commit_reports_partial_failure_and_keeps_failed(rules_setup, hass
     manager._state["face_sessions"] = {"face": {"position": "a2", "visited": ["a2", "gone"]}}
     assert await commit_session(manager, run, "face") == {"written": 1, "failed": 1, "total": 2}
     assert manager._state["face_sessions"]["face"]["visited"] == ["gone"]  # retried at the next Save
+
+
+async def test_upload_scans_videos_before_the_rules_once(video_setup, monkeypatch) -> None:
+    manager, server = video_setup
+    monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)
+    order: list[str] = []
+
+    async def fake_videos(self_=None):
+        order.append("scan")
+        return {"bekleyen": 0}
+
+    async def fake_run(force: bool = False, scan_videos: bool = True) -> None:
+        order.append(f"run scan_videos={scan_videos}")
+        manager._uploads = 0
+
+    async def fake_scan(*a, **k):
+        order.append("scan")
+        manager._video_summary = {}
+
+    monkeypatch.setattr(manager, "_scan_videos_first", fake_scan)
+    monkeypatch.setattr(manager, "async_run", fake_run)
+    server.queue_states = [False] * 10
+    await manager._async_webhook(manager.hass, "id", None)
+    await manager._waiter
+    assert order == ["scan", "run scan_videos=False"]  # the ML results first, rules once, no second scan
+    assert manager._upload["kuyruk"] == "boş"
+    manager._stop_upload()
+
+
+async def test_scan_before_the_rules_does_not_run_the_rules_itself(video_setup, monkeypatch) -> None:
+    manager, server = video_setup
+    tagged: list[bool] = []
+
+    async def no_videos():
+        return {"bekleyen": 0}
+
+    async def fake_tag():
+        tagged.append(True)
+
+    monkeypatch.setattr(manager, "_run_videos", no_videos)
+    monkeypatch.setattr(manager, "_tag_scanned_videos", fake_tag)
+    await manager._scan_videos_first()
+    assert tagged == []  # the run after the scan runs the rules once
+    await manager._video_worker()  # the plain background scan still re-runs them
+    assert tagged == [True]
