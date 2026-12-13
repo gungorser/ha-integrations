@@ -20,6 +20,8 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from homeassistant.util import slugify
+
 from .const import DOMAIN
 from .program import async_get_manager
 
@@ -29,6 +31,16 @@ def _device(entry: ConfigEntry) -> DeviceInfo:
         identifiers={(DOMAIN, entry.entry_id)},
         name="Gungor Customizations",
         entry_type=DeviceEntryType.SERVICE,
+    )
+
+
+def _programs_device(entry: ConfigEntry) -> DeviceInfo:
+    """The room programs grouped on a device of their own under the integration's."""
+    return DeviceInfo(
+        identifiers={(DOMAIN, f"{entry.entry_id}_programs")},
+        name="Programlar",
+        entry_type=DeviceEntryType.SERVICE,
+        via_device=(DOMAIN, entry.entry_id),
     )
 
 
@@ -55,7 +67,7 @@ async def async_setup_entry(
         new = []
         for unique_id, uid in wanted.items():
             if unique_id not in known:
-                known[unique_id] = switch = ProgramSwitch(entry, unique_id, uid)
+                known[unique_id] = switch = ProgramSwitch(entry, unique_id, uid, manager.runnable[uid]["summary"])
                 new.append(switch)
         if new:
             async_add_entities(new)
@@ -98,10 +110,12 @@ class ProgramSwitch(SwitchEntity):
     _attr_should_poll = False
     _attr_icon = "mdi:calendar-check"
 
-    def __init__(self, entry: ConfigEntry, unique_id: str, uid: str) -> None:
+    def __init__(self, entry: ConfigEntry, unique_id: str, uid: str, summary: str) -> None:
         self._attr_unique_id = unique_id
         self._uid = uid
-        self._attr_device_info = _device(entry)
+        self._attr_device_info = _programs_device(entry)
+        # the id of a new program keeps the old `switch.gungor_customizations_<name>` form
+        self.entity_id = f"switch.gungor_customizations_{slugify(summary)}"
 
     @property
     def name(self) -> str:
