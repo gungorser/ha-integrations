@@ -752,17 +752,19 @@ Photos the Partou source uploads get the tag `source/partou`; the photos uploade
 Partou run (`partou._tagged`). The card (1.6.0) shows the badge on the photo.
 
 One face rule (4.20.0): Yüz bulma and Yüz tanıma are the single rule `face` ("Yüz tanıma", one page).
-`run: recognize: {manual, faceless, legacy_nok, none, person_tag, exclude}`: the queue (no tag, no storage: computed
+`run: recognize: {faceless, none, person_tag, exclude}`: the queue (no tag, no storage: computed
 from Immich and the video scan at every Sync, kept in memory; `photos: {queue: true}`) holds scanned
-videos in a person's score band, images the user answered `ok` in the old Yüz bulma (`manual`) and, with
+videos in a person's score band and, with
 `faceless: true`, images Immich found no face in and scanned videos without one. The button's
 `assign_people: {tag_prefix, none}` tags the picked people, or `none` when nobody is picked (no face); with
 a person tag or `none` the item is answered and leaves the queue (a `none` item in which Immich or the video
-scan later finds a face loses `none` and is asked again). The old `nok` (`legacy_nok`) becomes `none` once;
+scan later finds a face loses `none` and is asked again). 
 `exclude: {sources: [id]}` keeps the photos
 of those sources (tag `source/<id>`) out of the queue; `immich_count` answers `computing: true` until the first run has
-computed the queue (after a restart). The tags sit under
-`rule/face/`. Saved settings of `face` (video scan, delete mode) and of `face_recognition`/`recognize`
+computed the queue (after a restart). The tags: `rule/face/by_person/<name>` and the keyword `rule/face/none`
+(4.26.0: `none` is not a person, so it stays outside `by_person`); trips `rule/trip/by_name/<name>`,
+`rule/trip/by_date/<year>`, `rule/trip/by_loc/<place>`. A top-level `move_tags: [{from, to, skip}]` list in
+`immich_rules.yaml` moves a tag root once at the next Sync (remove it afterwards). Saved settings of `face` (video scan, delete mode) and of `face_recognition`/`recognize`
 (people) are merged into the new `face` section; the settings of the old Yüz bulma sit in it now.
 `gungors/immich_rules` and `immich_count` know only `face`; the summary key is `face`.
 

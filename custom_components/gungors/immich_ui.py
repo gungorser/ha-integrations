@@ -144,17 +144,13 @@ RULE_SCHEMA = vol.Schema({
             vol.Optional("videos", default=False): bool,
         }),
         # recognition: the page's queue is computed (kept in memory): scanned videos inside a person's
-        # score band (min <= score < max), images the user said have a face (`manual`) and, with
-        # `faceless`, items without a face. An item with a person tag or `none` is answered
+        # score band (min <= score < max) and, with `faceless`, items without a face. An item with a
+        # person tag or `none` is answered
         vol.Schema({
             vol.Required("recognize"): vol.Schema({
-                # images the user said have a face (tag; the old Yüz bulma `ok`)
-                vol.Optional("manual"): TAG,
                 # one queue for faceless items too: an image Immich found no face in and a scanned
                 # video without one wait on the page; the user picks people (none = no face)
                 vol.Optional("faceless", default=False): bool,
-                # the old Yüz bulma answer `nok` (no face): becomes `none` once
-                vol.Optional("legacy_nok"): TAG,
                 vol.Optional("none"): TAG,
                 # tag of every person found by the score (scan) or picked on the page: `<prefix><name>`
                 vol.Required("person_tag"): cv.string,
@@ -183,6 +179,12 @@ RULES_SCHEMA = vol.Schema({
     vol.Optional("defaults", default=dict): dict,   # the common base every rule derives from
     vol.Required("rules"): {cv.slug: dict},
     vol.Optional("sources", default=dict): {cv.slug: dict},
+    # one-time tag root moves: every tag under `from` (except those starting with a `skip` prefix) gets its
+    # photos copied to the same name under `to`, then is deleted (remove the key once it ran)
+    vol.Optional("move_tags", default=list): [vol.Schema({
+        vol.Required("from"): cv.string, vol.Required("to"): cv.string,
+        vol.Optional("skip", default=list): [cv.string],
+    })],
 })
 
 
@@ -237,6 +239,33 @@ def load_rules(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
         return rules
     except (vol.Invalid, HomeAssistantError) as err:
         raise ValueError(f"{RULES_FILE}: {err}") from err
+
+
+def load_tag_moves(hass: HomeAssistant) -> list[dict[str, Any]]:
+    """The `move_tags:` of `gungors/immich_rules.yaml` (blocking: run in the executor)."""
+    path = hass.config.path(RULES_FILE)
+    if not os.path.exists(path):
+        return []
+    try:
+        return RULES_SCHEMA(load_yaml(path) or {})["move_tags"]
+    except (vol.Invalid, HomeAssistantError):
+        return []
+
+
+async def move_tags(manager: ImmichManager, moves: list[dict[str, Any]]) -> int:
+    moved = 0
+    for user, api in manager._apis.items():
+        for move in moves:
+            skip = tuple(move["skip"]) + (move["to"],)
+            for tag in [t for t in await api.request("GET", "/tags")
+                        if (t.get("value") or "").startswith(move["from"]) and not t["value"].startswith(skip)]:
+                new_name = move["to"] + tag["value"][len(move["from"]):]
+                ids_ = [a["id"] for a in manager._own(user, await api.search({"tagIds": [tag["id"]]}))]
+                if ids_:
+                    await api.tag_assets((await api.tag_ids([new_name]))[new_name], ids_)
+                await api.request("DELETE", f"/tags/{tag['id']}")
+                moved += 1
+    return moved
 
 
 def load_sources(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
@@ -670,6 +699,8 @@ async def run_rules(manager: ImmichManager) -> dict[str, Any]:
         return {"hata": str(err)}
     summary: dict[str, Any] = {}
     await manager._ensure_users()
+    if moves := await manager.hass.async_add_executor_job(load_tag_moves, manager.hass):
+        summary["tag taşındı"] = await move_tags(manager, moves)
     for rule_id, rule in rules.items():
         run = rule.get("run")
         if run is None:
@@ -773,8 +804,7 @@ async def run_face_tags(manager: ImmichManager, run: dict[str, Any]) -> dict[str
 
 async def run_recognition(manager: ImmichManager, run: dict[str, Any], rule_id: str = "face") -> dict[str, int]:
     """The recognition page's queue (kept in `manager._queues[rule_id]`, nothing is tagged for it):
-    scanned videos inside a person's score band, images the user said have a face (`manual`) and
-    with `faceless` also images Immich found no face in and scanned videos without one. An item
+    scanned videos inside a person's score band and, with `faceless`, also images Immich found no face in and scanned videos without one. An item
     with a person tag or `none` is answered and never listed; a `none` item that now has a face
     (Immich, or our video scan) loses `none` and is asked again."""
     counts: Counter = Counter()
@@ -784,7 +814,7 @@ async def run_recognition(manager: ImmichManager, run: dict[str, Any], rule_id: 
     for user, api in manager._apis.items():
         people = list(manager.config["people"])
         person_tags = [person_tag(run["person_tag"], p) for p in people]
-        names = [*[run[k] for k in ("manual", "legacy_nok") if run.get(k)], *([none_tag] if none_tag else []), *person_tags]
+        names = [*([none_tag] if none_tag else []), *person_tags]
         tags = await api.tag_ids(names)
 
         def found_ids(found: list[dict[str, Any]]) -> set[str]:
@@ -793,12 +823,7 @@ async def run_recognition(manager: ImmichManager, run: dict[str, Any], rule_id: 
         async def with_tag(name: str) -> list[dict[str, Any]]:
             return manager._own(user, await api.search({"tagIds": [tags[name]]}))
 
-        want = found_ids(await with_tag(run["manual"])) if run.get("manual") else set()
-        if run.get("legacy_nok") and none_tag:  # the old `nok` (no face) is final: `none`, once
-            old_nok = found_ids(await with_tag(run["legacy_nok"]))
-            if old_nok:
-                await api.tag_assets(tags[none_tag], sorted(old_nok))
-                counts["eski nok -> none"] += len(old_nok)
+        want: set[str] = set()
         answered = {a["id"] for t in person_tags for a in await with_tag(t)}
         none_assets = await with_tag(none_tag) if none_tag else []
         stale = set()

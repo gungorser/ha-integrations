@@ -1268,14 +1268,14 @@ class ImmichManager:
         return trips, lines
 
     async def _tag_trip(self, user: str, record: dict[str, Any], trip: Trip, ids: set[str]) -> None:
-        """Tags of a trip's photos: `rule/trip/<name>` and the name split in two:
+        """Tags of a trip's photos: `rule/trip/by_name/<name>` and the name split in two:
         `rule/trip/by_date/<year>` and `rule/trip/by_loc/<place part of the name>` (the tags are the
         folders of the future)."""
         if not self.writing or not ids:
             return
         base = record.get("base") or record["name"]
         loc = base[: -len(f"_{trip.year}")] if base.endswith(f"_{trip.year}") else base
-        names = [f"rule/trip/{record['name']}", f"rule/trip/by_date/{trip.year}", f"rule/trip/by_loc/{loc}"]
+        names = [f"rule/trip/by_name/{record['name']}", f"rule/trip/by_date/{trip.year}", f"rule/trip/by_loc/{loc}"]
         api = self._apis[user]
         tags = await api.tag_ids(names)
         for tag_name in names:
