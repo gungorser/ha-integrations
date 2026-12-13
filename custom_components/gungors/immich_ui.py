@@ -160,11 +160,6 @@ RULE_SCHEMA = vol.Schema({
                 vol.Required("person_tag"): cv.string,
                 # sources whose photos never join the queue (`source/<id>` tag, e.g. partou)
                 vol.Optional("exclude", default=dict): vol.Schema({vol.Optional("sources", default=list): [cv.string]}),
-                # one-time move of a tag root: every tag under `from` gets its photos copied to the same name
-                # under `to`, then is deleted (remove the key once it ran)
-                vol.Optional("move_tags"): vol.Schema({vol.Required("from"): cv.string, vol.Required("to"): cv.string}),
-                # tags of earlier versions (candidate, done, ...): deleted from Immich once they exist
-                vol.Optional("legacy_tags", default=list): [TAG],
             }),
         }),
     ),
@@ -787,15 +782,6 @@ async def run_recognition(manager: ImmichManager, run: dict[str, Any], rule_id: 
     queue: dict[str, str] = {}
     none_tag = run.get("none")
     for user, api in manager._apis.items():
-        if move := run.get("move_tags"):
-            for tag in [t for t in await api.request("GET", "/tags") if (t.get("value") or "").startswith(move["from"])]:
-                new_name = move["to"] + tag["value"][len(move["from"]):]
-                ids_ = [a["id"] for a in manager._own(user, await api.search({"tagIds": [tag["id"]]}))]
-                if ids_:
-                    await api.tag_assets((await api.tag_ids([new_name]))[new_name], ids_)
-                await api.request("DELETE", f"/tags/{tag['id']}")
-                counts["tag taşındı"] += 1
-    for user, api in manager._apis.items():
         people = list(manager.config["people"])
         person_tags = [person_tag(run["person_tag"], p) for p in people]
         names = [*[run[k] for k in ("manual", "legacy_nok") if run.get(k)], *([none_tag] if none_tag else []), *person_tags]
@@ -866,12 +852,6 @@ async def run_recognition(manager: ImmichManager, run: dict[str, Any], rule_id: 
         want -= answered
         created = {a["id"]: a.get("fileCreatedAt") or "" for a in library}
         queue.update({aid: created.get(aid, "") for aid in want})
-        if run.get("legacy_tags"):  # tags of earlier versions: removed from Immich
-            existing = {t["value"]: t["id"] for t in await api.request("GET", "/tags")}
-            for name in run["legacy_tags"]:
-                if name in existing:
-                    await api.request("DELETE", f"/tags/{existing[name]}")
-                    counts["eski tag silindi"] += 1
     before = manager._queues.get(rule_id, {})
     manager._queues[rule_id] = queue
     counts["aday"] = len(queue)

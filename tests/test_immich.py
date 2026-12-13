@@ -132,6 +132,7 @@ class FakeImmich:
         self.workflow_error: str | None = None
         self.partners = False  # searches also return the other user's assets
         self.writes = 0
+        self.tags: dict[str, set[str]] = {}
 
     def asset(self, aid: str, user: str, taken: datetime.datetime, where=None, *,
               uploaded: datetime.datetime | None = None, kind="IMAGE", faces=1,
@@ -163,12 +164,21 @@ class FakeApi:
                 continue
             if "personIds" in body and not set(body["personIds"]) & a["_people"]:
                 continue
+            if "tagIds" in body and not any(a["id"] in self.s.tags.get(t[2:], ()) for t in body["tagIds"]):
+                continue
             if body.get("type") and a["type"] != body["type"]:
                 continue
             if body.get("createdAfter") and a["createdAt"] <= body["createdAfter"]:
                 continue
             out.append(a)
         return out
+
+    async def tag_ids(self, names):
+        return {n: f"t:{n}" for n in names}
+
+    async def tag_assets(self, tag_id, ids):
+        self.s.writes += 1
+        self.s.tags.setdefault(tag_id[2:], set()).update(ids)
 
     async def people(self):
         return self.s.people[self.user]
@@ -301,6 +311,9 @@ async def test_albums_written_once(setup) -> None:
     assert kaan["_assets"] == {"k1", "k2"}
     assert kaan["_users"] == ["id-sercan", "id-melike"]
     assert album_named(server, "antalya_2025")["_assets"] == {"a1", "a2"}
+    assert server.tags["rule/trip/antalya_2025"] == {"a1", "a2"}
+    assert server.tags["rule/trip/by_date/2025"] == {"a1", "a2"}
+    assert server.tags["rule/trip/by_loc/antalya"] == {"a1", "a2"}
 
     kaan["_assets"].discard("k1")  # removed by hand: not added again
     writes = server.writes
@@ -1369,7 +1382,6 @@ rules:
         faceless: true
         person_tag: rule/face_recognition/
         exclude: {sources: [partou]}
-        legacy_tags: [rule/face_recognition/candidate, rule/face_recognition/done]
     dashboard:
       photos: {queue: true}
       progress: null
@@ -1394,14 +1406,12 @@ async def test_one_queue_faceless_and_nobody_means_no_face(rules_setup, hass) ->
     server.asset("v1", "sercan", t(5), HOME, kind="VIDEO", faces=1)  # scanned, no face
     manager._state["videos"] = {"v1": {"faces": 0, "u": "sercan"}}
     server.asset("a6", "sercan", t(8), HOME, faces=0)  # a Partou photo: never in the queue
-    TagApi.tags = {"rule/face/nok": {"a3"}, "rule/face/ok": {"a4"}, "rule/face_recognition/candidate": {"a2"},
-                   "rule/face_recognition/done": {"a3"}, "source/partou": {"a6"}}
+    TagApi.tags = {"rule/face/nok": {"a3"}, "rule/face/ok": {"a4"}, "source/partou": {"a6"}}
     await manager._ensure_users()
     summary = await run_rules(manager)
     assert set(manager._queues["face"]) == {"a2", "a4", "v1"}  # nothing is tagged for the queue; a6 (Partou) is out
     assert TagApi.tags["rule/face_recognition/none"] == {"a3"}
-    assert "rule/face_recognition/candidate" not in TagApi.tags and "rule/face_recognition/done" not in TagApi.tags
-    assert summary["face"]["eski nok -> none"] == 1 and summary["face"]["eski tag silindi"] == 2
+    assert summary["face"]["eski nok -> none"] == 1
     rule = load_rules(hass)["face"]
     assert rule["buttons"][0]["needs_people"] is False
     # Ok with nobody picked: no face
@@ -1425,22 +1435,3 @@ async def test_one_queue_faceless_and_nobody_means_no_face(rules_setup, hass) ->
     TagApi.tags["rule/face_recognition/none"].add("v2")
     await run_rules(manager)
     assert "v2" not in TagApi.tags["rule/face_recognition/none"]
-
-
-async def test_move_tags_renames_a_tag_root_once(rules_setup, hass) -> None:
-    from custom_components.gungors.immich_ui import run_rules
-
-    manager, server = rules_setup
-    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(
-        MERGED_YAML.replace("person_tag: rule/face_recognition/", "person_tag: rule/face/")
-        .replace("none: rule/face_recognition/none", "none: rule/face/none")
-        .replace("legacy_tags: [rule/face_recognition/candidate, rule/face_recognition/done]",
-                 "move_tags: {from: rule/face_recognition/, to: rule/face/}"))
-    server.asset("a1", "sercan", t(1), HOME, faces=1)
-    server.asset("a2", "sercan", t(2), HOME, faces=0)
-    TagApi.tags = {"rule/face_recognition/kaan": {"a1"}, "rule/face_recognition/none": {"a2"}}
-    await manager._ensure_users()
-    summary = await run_rules(manager)
-    assert TagApi.tags["rule/face/kaan"] == {"a1"} and TagApi.tags["rule/face/none"] == {"a2"}
-    assert not any(k.startswith("rule/face_recognition/") for k in TagApi.tags)
-    assert summary["face"]["tag taşındı"] == 2
