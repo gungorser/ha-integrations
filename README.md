@@ -739,3 +739,9 @@ trash). The recognition rule is `face_recognition` (before: `recognize`; saved s
 source is `rule/face/ok` plus the video score band, and each person found (Evet, or a video over the max
 score) gets the tag `rule/face_recognition/<name, lowercase>`; Hayır tags `.../none`. A button with
 `needs_people: true` stays disabled until a person is picked.
+
+4.17.0: the 4.15.0 store keys `faces` and `recognized` in `.storage/gungors.immich` are dropped on the next
+face run. Answers in the store (`face` / `noface`) become the `rule/face/ok` / `nok` tags first
+(`depodan face`, `depodan noface` in the summary), tags `rule/face_recognition/ok` become `done`, and other
+`rule/face/*` tags are only counted (`eski etiket <tag>`), never changed. What stays in `.storage`: the video scan
+(`videos`, per-frame scores: not a result, a cache of work) and the strip frames (`.storage/gungors_strips`, cache).
