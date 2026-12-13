@@ -692,8 +692,8 @@ class ImmichApi:
         await self.request("DELETE", "/assets", json={"ids": ids, "force": force})
 
     async def face_queue_busy(self) -> bool | None:
-        """True while face detection has jobs; None when the queues are not readable."""
-        return await self.queues_busy(("faceDetection",))
+        """True while face detection or recognition (clustering) has jobs; None when not readable."""
+        return await self.queues_busy(("faceDetection", "facialRecognition"))
 
     async def queues_busy(self, names: Iterable[str]) -> bool | None:
         """True while any of these queues has jobs; None when none of them is readable."""
@@ -976,13 +976,15 @@ class ImmichManager:
     # one run
 
     async def async_detect_faces(self) -> dict[str, str]:
-        """Queue Immich's face detection for every asset it has not looked at yet (admin keys only);
+        """Queue Immich's face detection and then face recognition for every asset not done yet (admin keys only; the queues are server-wide, so every user's library);
         per user: `started` or the refusal."""
         await self._ensure_users()
         result: dict[str, str] = {}
         for user, api in self._apis.items():
             try:
                 await api.request("PUT", "/jobs/faceDetection", json={"command": "start", "force": False})
+                # recognition (matching faces to people) of every face detected so far and not yet matched
+                await api.request("PUT", "/jobs/facialRecognition", json={"command": "start", "force": False})
                 result[user] = "started"
                 break  # the queue is server-wide: one admin key is enough
             except ImmichError as err:
