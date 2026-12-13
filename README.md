@@ -759,7 +759,9 @@ videos in a person's score band, images the user answered `ok` in the old Yüz b
 `assign_people: {tag_prefix, none}` tags the picked people, or `none` when nobody is picked (no face); with
 a person tag or `none` the item is answered and leaves the queue (a `none` item in which Immich or the video
 scan later finds a face loses `none` and is asked again). The old `nok` (`legacy_nok`) becomes `none` once;
-`legacy_tags` (`candidate`, `done`, ...) are deleted from Immich. The tags stay under
+`legacy_tags` (`candidate`, `done`, ...) are deleted from Immich. `exclude: {sources: [id]}` keeps the photos
+of those sources (tag `source/<id>`) out of the queue; `immich_count` answers `computing: true` until the first run has
+computed the queue (after a restart). The tags stay under
 `rule/face_recognition/`. Saved settings of `face` (video scan, delete mode) and of `face_recognition`/`recognize`
 (people) are merged into the new `face` section; the settings of the old Yüz bulma sit in it now.
 `gungors/immich_rules` and `immich_count` know only `face`; the summary key is `face`.
