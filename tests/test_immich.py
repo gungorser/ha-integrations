@@ -1425,3 +1425,22 @@ async def test_one_queue_faceless_and_nobody_means_no_face(rules_setup, hass) ->
     TagApi.tags["rule/face_recognition/none"].add("v2")
     await run_rules(manager)
     assert "v2" not in TagApi.tags["rule/face_recognition/none"]
+
+
+async def test_move_tags_renames_a_tag_root_once(rules_setup, hass) -> None:
+    from custom_components.gungors.immich_ui import run_rules
+
+    manager, server = rules_setup
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(
+        MERGED_YAML.replace("person_tag: rule/face_recognition/", "person_tag: rule/face/")
+        .replace("none: rule/face_recognition/none", "none: rule/face/none")
+        .replace("legacy_tags: [rule/face_recognition/candidate, rule/face_recognition/done]",
+                 "move_tags: {from: rule/face_recognition/, to: rule/face/}"))
+    server.asset("a1", "sercan", t(1), HOME, faces=1)
+    server.asset("a2", "sercan", t(2), HOME, faces=0)
+    TagApi.tags = {"rule/face_recognition/kaan": {"a1"}, "rule/face_recognition/none": {"a2"}}
+    await manager._ensure_users()
+    summary = await run_rules(manager)
+    assert TagApi.tags["rule/face/kaan"] == {"a1"} and TagApi.tags["rule/face/none"] == {"a2"}
+    assert not any(k.startswith("rule/face_recognition/") for k in TagApi.tags)
+    assert summary["face"]["tag taşındı"] == 2
