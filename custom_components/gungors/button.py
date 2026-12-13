@@ -2,8 +2,8 @@
 
 - `button.evi_senkronla` (config entry, on the integration's service device): the whole-house
   sync, every device to the `on_sync` of the layer on its top (`gungors.sync`).
-- `button.immich_sync`: an Immich run now. Loaded only when Immich is configured (immich.py);
-  does what `gungors.immich_run` does.
+- `button.immich_sync` ("Immich yüz tanıma tarama", same device, unavailable while Immich is not
+  configured): the whole Immich Sync, what `gungors.immich_run` does.
 """
 from __future__ import annotations
 
@@ -22,8 +22,8 @@ from .immich import async_get_manager
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    """The whole-house sync button, on the integration's page (its service device)."""
-    async_add_entities([HouseSyncButton(entry)])
+    """The sync buttons, on the integration's page (its service device)."""
+    async_add_entities([HouseSyncButton(entry), ImmichSyncButton(entry)])
 
 
 class HouseSyncButton(ButtonEntity):
@@ -47,23 +47,24 @@ class HouseSyncButton(ButtonEntity):
         await program_manager(self.hass).async_sync_all()
 
 
-async def async_setup_platform(
-    hass: HomeAssistant,
-    config: dict[str, Any],
-    async_add_entities: AddEntitiesCallback,
-    discovery_info: dict[str, Any] | None = None,
-) -> None:
-    if discovery_info is None or async_get_manager(hass) is None:
-        return
-    async_add_entities([ImmichSyncButton()])
-
-
 class ImmichSyncButton(ButtonEntity):
-    """Sync the Immich albums now."""
+    """The whole Immich Sync now (face detection and recognition, video scan, rules, albums)."""
 
-    _attr_name = "immich sync"
+    _attr_name = "Immich yüz tanıma tarama"
     _attr_unique_id = "immich_sync"
-    _attr_icon = "mdi:sync"
+    entity_id = "button.immich_sync"
+    _attr_icon = "mdi:image-sync"
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name="Gungor Customizations",
+            entry_type=DeviceEntryType.SERVICE,
+        )
+
+    @property
+    def available(self) -> bool:
+        return async_get_manager(self.hass) is not None
 
     async def async_press(self) -> None:
         manager = async_get_manager(self.hass)
