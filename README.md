@@ -750,3 +750,13 @@ Owner / source badge (4.19.0): `gungors/immich_asset` also returns `owner_name` 
 from `ownerId`) and `source` (the name of the source when the asset has a `source/<id>` tag; it wins over the owner).
 Photos the Partou source uploads get the tag `source/partou`; the photos uploaded before are tagged once on the next
 Partou run (`partou._tagged`). The card (1.6.0) shows the badge on the photo.
+
+One face rule (4.20.0): Yüz bulma and Yüz tanıma are the single rule `face` ("Yüz tanıma", one page).
+`run: recognize: {candidate, done, manual, faceless, legacy_nok, none, person_tag}`: the queue holds scanned
+videos in a person's score band, images the user answered `ok` in the old Yüz bulma (`manual`) and, with
+`faceless: true`, images Immich found no face in and scanned videos without one. The button's
+`assign_people: {tag_prefix, none}` tags the picked people, or `none` when nobody is picked (no face); with
+`done` the item leaves the queue. The old `nok` (`legacy_nok`) becomes `none` + `done` once. The tags stay under
+`rule/face_recognition/`. Saved settings of `face` (video scan, delete mode) and of `face_recognition`/`recognize`
+(people) are merged into the new `face` section; the settings of the old Yüz bulma sit in it now.
+`gungors/immich_rules` and `immich_count` know only `face`; the summary key is `face`.

@@ -1378,3 +1378,59 @@ sources:
     sources = await hass.async_add_executor_job(load_sources, hass)
     assert sources["partou"]["name"] == "Partou" and sources["partou"]["icon"] == "mdi:cloud-download"
     assert list(sources["partou"]["settings"]) == ["username"]
+
+
+MERGED_YAML = """
+rules:
+  face:
+    name: Yüz tanıma
+    run:
+      recognize:
+        candidate: rule/face_recognition/candidate
+        done: rule/face_recognition/done
+        manual: rule/face/ok
+        legacy_nok: rule/face/nok
+        none: rule/face_recognition/none
+        faceless: true
+        person_tag: rule/face_recognition/
+    dashboard:
+      photos: {tag: rule/face_recognition/candidate}
+      progress: null
+      people: true
+      buttons:
+        - id: accept
+          text: Ok
+          action:
+            assign_people: {tag_prefix: rule/face_recognition/, none: rule/face_recognition/none}
+            remove_tag: rule/face_recognition/candidate
+            add_tag: rule/face_recognition/done
+"""
+
+
+async def test_one_queue_faceless_and_nobody_means_no_face(rules_setup, hass) -> None:
+    from custom_components.gungors.immich_ui import apply_action, load_rules, run_rules
+
+    manager, server = rules_setup
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(MERGED_YAML)
+    server.asset("a1", "sercan", t(1), HOME, faces=1)  # Immich found a face: not in the queue
+    server.asset("a2", "sercan", t(2), HOME, faces=0)  # no face found: waits
+    server.asset("a3", "sercan", t(3), HOME, faces=0)  # the old `nok`: final
+    server.asset("a4", "sercan", t(4), HOME, faces=0)  # the old `ok`: a face, waits for names
+    server.asset("v1", "sercan", t(5), HOME, kind="VIDEO", faces=1)  # scanned, no face
+    manager._state["videos"] = {"v1": {"faces": 0, "u": "sercan"}}
+    TagApi.tags = {"rule/face/nok": {"a3"}, "rule/face/ok": {"a4"}}
+    await manager._ensure_users()
+    summary = await run_rules(manager)
+    assert TagApi.tags["rule/face_recognition/candidate"] == {"a2", "a4", "v1"}
+    assert TagApi.tags["rule/face_recognition/none"] == {"a3"} and TagApi.tags["rule/face_recognition/done"] == {"a3"}
+    assert summary["face"]["eski nok -> none"] == 1
+    rule = load_rules(hass)["face"]
+    assert rule["buttons"][0]["needs_people"] is False
+    # Ok with nobody picked: no face
+    await apply_action(manager, rule["buttons"][0]["action"], "a2", rule, "face", [])
+    assert "a2" in TagApi.tags["rule/face_recognition/none"] and "a2" in TagApi.tags["rule/face_recognition/done"]
+    # Ok with a person: the person's tag, no `none`
+    await apply_action(manager, rule["buttons"][0]["action"], "a4", rule, "face", ["Kaan"])
+    assert "a4" in TagApi.tags["rule/face_recognition/kaan"] and "a4" not in TagApi.tags["rule/face_recognition/none"]
+    await run_rules(manager)
+    assert TagApi.tags["rule/face_recognition/candidate"] == {"v1"}  # the answered ones do not come back
