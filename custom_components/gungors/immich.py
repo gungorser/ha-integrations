@@ -1001,7 +1001,7 @@ class ImmichManager:
 
     def _stage(self, stage: str) -> None:
         self.status = "çalışıyor"
-        self.summary = {**self.summary, "sync": {"aşama": stage}}
+        self.summary = {**self.summary, "sync": {**(self.summary.get("sync") or {}), "aşama": stage}}
         self._notify()
 
     async def _sync(self) -> None:
@@ -1013,7 +1013,8 @@ class ImmichManager:
                 self.summary = {**self.summary, "partou": await self._run_partou(dt_util.utcnow(), True)}
             self._stage("Immich yüz algılama ve video taraması")
             if self.writing:
-                await self.async_detect_faces()  # `Missing`; a refusal (no admin key) is not fatal
+                started = await self.async_detect_faces()  # `Missing`; a refusal (no admin key) is not fatal
+                self.summary = {**self.summary, "sync": {**(self.summary.get("sync") or {}), "algılama": started}}
             if self.config["videos"].get("ml_url"):
                 self._start_video_scan()
             api = self._apis.get(self.owner)
