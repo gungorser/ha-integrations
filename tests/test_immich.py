@@ -932,6 +932,9 @@ class TagApi(FakeApi):
             for tid in kwargs["json"]["tagIds"]:
                 self.tags[tid[2:]] |= set(kwargs["json"]["assetIds"])
             return None
+        if path.startswith("/tags/") and method == "DELETE" and not path.endswith("/assets"):
+            self.tags.pop(path[len("/tags/t:"):], None)
+            return None
         if path.startswith("/tags/") and method == "DELETE":
             self.tags[path[len("/tags/t:"):-len("/assets")]] -= set(kwargs["json"]["ids"])
             return None
@@ -1203,18 +1206,16 @@ rules:
     run: {check: face, found: rule/face/ok, missing: rule/face/manual, kept: rule/face/manual_ok, videos: true}
   recognize:
     name: Tanıma
-    run: {recognize: {candidate: rule/recognize/candidate, done: rule/recognize/ok, manual: rule/face/manual_ok}}
+    run: {recognize: {manual: rule/face/manual_ok, person_tag: rule/recognize/}}
     dashboard:
-      photos: {tag: rule/recognize/candidate}
+      photos: {queue: true}
       people: true
       progress: null
       buttons:
         - id: accept
           text: Evet
           action:
-            assign_people: true
-            remove_tag: rule/recognize/candidate
-            add_tag: rule/recognize/ok
+            assign_people: {tag_prefix: rule/recognize/}
 """
 
 
@@ -1238,13 +1239,13 @@ async def test_recognition_page_candidates_and_yes(rules_setup, hass) -> None:
     await manager._ensure_users()
     summary = await run_rules(manager)
     assert summary["recognize"]["aday"] == 2  # v1 (band) and p1 (kept)
-    assert TagApi.tags["rule/recognize/candidate"] == {"p1", "v1"}
+    assert set(manager._queues["recognize"]) == {"p1", "v1"}
     rule = load_rules(hass)["recognize"]
     assert rule["people"] is True
     # the person's choice: the photo goes into the album, tags move on
     await apply_action(manager, rule["buttons"][0]["action"], "v1", rule, "recognize", ["Kaan"])
-    assert TagApi.tags["rule/recognize/candidate"] == {"p1"}
-    assert TagApi.tags["rule/recognize/ok"] == {"v1"}
+    assert set(manager._queues["recognize"]) == {"p1"}  # answered: off the page at once
+    assert TagApi.tags["rule/recognize/kaan"] >= {"v1"}
     assert TagApi.tags["rule/face/manual"] == {"p2"}   # not seen by the user: not on the recognition page
     assert TagApi.tags["rule/face/manual_ok"] == {"p1"}  # kept stays kept
     assert "v1" in album_named(server, "Kaan")["_assets"]
@@ -1302,12 +1303,10 @@ rules:
     name: Yüz tanıma
     run:
       recognize:
-        candidate: rule/face_recognition/candidate
-        done: rule/face_recognition/done
         manual: rule/face/ok
         person_tag: rule/face_recognition/
     dashboard:
-      photos: {tag: rule/face_recognition/candidate}
+      photos: {queue: true}
       progress: null
       people: true
       buttons:
@@ -1316,8 +1315,6 @@ rules:
           needs_people: true
           action:
             assign_people: {tag_prefix: rule/face_recognition/}
-            remove_tag: rule/face_recognition/candidate
-            add_tag: rule/face_recognition/done
 """
 
 
@@ -1347,12 +1344,11 @@ async def test_face_tags_manual_ok_nok_and_person_tags(rules_setup, hass) -> Non
     assert TagApi.tags["rule/face/ok"] == {"a2"} and TagApi.tags["rule/face/nok"] == {"a3"}
     summary = await run_rules(manager)  # answered ones stay answered
     assert summary["face"] == {} and summary["face_recognition"]["aday"] == 1
-    assert TagApi.tags["rule/face_recognition/candidate"] == {"a2"}
+    assert set(manager._queues["face_recognition"]) == {"a2"}
     btn = rules["face_recognition"]["buttons"][0]
     assert btn["needs_people"] is True
     await apply_action(manager, btn["action"], "a2", rules["face_recognition"], "face_recognition", ["Kaan"])
     assert TagApi.tags["rule/face_recognition/kaan"] == {"v1", "a2"}
-    assert TagApi.tags["rule/face_recognition/done"] == {"a2"}
     assert "recognized" not in manager._state  # the tags carry the result
     # Immich finds a face of a `manual` image later: it loses the tag
     server.assets["a2"]["unassignedFaces"] = []
@@ -1389,15 +1385,14 @@ rules:
     name: Yüz tanıma
     run:
       recognize:
-        candidate: rule/face_recognition/candidate
-        done: rule/face_recognition/done
         manual: rule/face/ok
         legacy_nok: rule/face/nok
         none: rule/face_recognition/none
         faceless: true
         person_tag: rule/face_recognition/
+        legacy_tags: [rule/face_recognition/candidate, rule/face_recognition/done]
     dashboard:
-      photos: {tag: rule/face_recognition/candidate}
+      photos: {queue: true}
       progress: null
       people: true
       buttons:
@@ -1405,8 +1400,6 @@ rules:
           text: Ok
           action:
             assign_people: {tag_prefix: rule/face_recognition/, none: rule/face_recognition/none}
-            remove_tag: rule/face_recognition/candidate
-            add_tag: rule/face_recognition/done
 """
 
 
@@ -1421,34 +1414,34 @@ async def test_one_queue_faceless_and_nobody_means_no_face(rules_setup, hass) ->
     server.asset("a4", "sercan", t(4), HOME, faces=0)  # the old `ok`: a face, waits for names
     server.asset("v1", "sercan", t(5), HOME, kind="VIDEO", faces=1)  # scanned, no face
     manager._state["videos"] = {"v1": {"faces": 0, "u": "sercan"}}
-    TagApi.tags = {"rule/face/nok": {"a3"}, "rule/face/ok": {"a4"}}
+    TagApi.tags = {"rule/face/nok": {"a3"}, "rule/face/ok": {"a4"}, "rule/face_recognition/candidate": {"a2"},
+                   "rule/face_recognition/done": {"a3"}}
     await manager._ensure_users()
     summary = await run_rules(manager)
-    assert TagApi.tags["rule/face_recognition/candidate"] == {"a2", "a4", "v1"}
-    assert TagApi.tags["rule/face_recognition/none"] == {"a3"} and TagApi.tags["rule/face_recognition/done"] == {"a3"}
-    assert summary["face"]["eski nok -> none"] == 1
+    assert set(manager._queues["face"]) == {"a2", "a4", "v1"}  # nothing is tagged for the queue
+    assert TagApi.tags["rule/face_recognition/none"] == {"a3"}
+    assert "rule/face_recognition/candidate" not in TagApi.tags and "rule/face_recognition/done" not in TagApi.tags
+    assert summary["face"]["eski nok -> none"] == 1 and summary["face"]["eski tag silindi"] == 2
     rule = load_rules(hass)["face"]
     assert rule["buttons"][0]["needs_people"] is False
     # Ok with nobody picked: no face
     await apply_action(manager, rule["buttons"][0]["action"], "a2", rule, "face", [])
-    assert "a2" in TagApi.tags["rule/face_recognition/none"] and "a2" in TagApi.tags["rule/face_recognition/done"]
+    assert "a2" in TagApi.tags["rule/face_recognition/none"] and "a2" not in manager._queues["face"]
     # Ok with a person: the person's tag, no `none`
     await apply_action(manager, rule["buttons"][0]["action"], "a4", rule, "face", ["Kaan"])
     assert "a4" in TagApi.tags["rule/face_recognition/kaan"] and "a4" not in TagApi.tags["rule/face_recognition/none"]
     await run_rules(manager)
-    assert TagApi.tags["rule/face_recognition/candidate"] == {"v1"}  # the answered ones do not come back
-    # Immich finds a face later in a photo marked "no face": the stale tags go
+    assert set(manager._queues["face"]) == {"v1"}  # the answered ones do not come back
+    # Immich finds a face later in a photo marked "no face": the stale tag goes
     server.asset("a5", "sercan", t(6), HOME, faces=1)
     TagApi.tags["rule/face_recognition/none"].add("a5")
-    TagApi.tags["rule/face_recognition/done"].add("a5")
     summary = await run_rules(manager)
-    assert "a5" not in TagApi.tags["rule/face_recognition/none"] and "a5" not in TagApi.tags["rule/face_recognition/done"]
+    assert "a5" not in TagApi.tags["rule/face_recognition/none"]
     assert summary["face"]["yüz bulundu -> yeniden"] == 1
+    assert "a2" in TagApi.tags["rule/face_recognition/none"]  # user-confirmed with no Immich face stays
     # a video marked "no face" that our scan found a face in: reopened too
     server.asset("v2", "sercan", t(7), HOME, kind="VIDEO", faces=1)
     manager._state["videos"]["v2"] = {"faces": 2, "u": "sercan"}
     TagApi.tags["rule/face_recognition/none"].add("v2")
-    TagApi.tags["rule/face_recognition/done"].add("v2")
     await run_rules(manager)
-    assert "v2" not in TagApi.tags["rule/face_recognition/none"] and "v2" not in TagApi.tags["rule/face_recognition/done"]
-    assert "a2" in TagApi.tags["rule/face_recognition/none"]  # user-confirmed with no Immich face stays
+    assert "v2" not in TagApi.tags["rule/face_recognition/none"]
