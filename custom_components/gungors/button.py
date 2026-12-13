@@ -2,7 +2,7 @@
 
 - `button.evi_senkronla` (config entry, on the integration's service device): the whole-house
   sync, every device to the `on_sync` of the layer on its top (`gungors.sync`).
-- `button.immich_sync` ("Immich yüz tanıma tarama", same device, unavailable while Immich is not
+- `button.immich_sync` ("Immich senkronla", same device, unavailable while Immich is not
   configured): the whole Immich Sync, what `gungors.immich_run` does.
 """
 from __future__ import annotations
@@ -50,7 +50,7 @@ class HouseSyncButton(ButtonEntity):
 class ImmichSyncButton(ButtonEntity):
     """The whole Immich Sync now (face detection and recognition, video scan, rules, albums)."""
 
-    _attr_name = "Immich yüz tanıma tarama"
+    _attr_name = "Immich senkronla"
     _attr_unique_id = "immich_sync"
     entity_id = "button.immich_sync"
     _attr_icon = "mdi:image-search"
