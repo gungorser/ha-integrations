@@ -859,3 +859,15 @@ record no longer keeps a second copy of the album id (`albums` is the only one).
 records (`videos`) of videos that are gone, trashed or hidden (`rules.face["video kaydı silindi"]`).
 Kept on purpose: `added` (what gungors already put into an album: a photo you remove from an album by hand is
 not added again) and `partou` (each Partou item is uploaded once).
+
+### Partou: the portal is the truth (4.36.2)
+
+Every Partou pull (Sync button, the source's own timer) compares the portal's list with the stored mapping
+(Partou item -> Immich asset) and with the assets tagged `source/partou` in Immich, and repairs the difference
+(add only, nothing is removed, no tag is removed or moved): an item whose asset is gone for good is
+downloaded and uploaded again (`yeniden yüklendi`), an asset that exists without the tag gets it
+(`etiket eklendi`), an asset in the Immich trash is left alone (`çöpte`: trash a Partou photo you do not want, do
+not delete it for good, it would come back), an item the portal gives without a download address cannot be
+fetched (`adres yok`, tried again at every pull). `sensor.immich_processing` `summary.partou.<child>` holds the
+counts and `liste`: up to 25 lines `date file group` for the items that are not normal. This is a property of
+the source; the `daily` rule is not involved.

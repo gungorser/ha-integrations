@@ -119,6 +119,7 @@ WORKFLOW_STEP = "immich-plugin-core#webhook"
 WORKFLOW_TAGGED_NAME = "gungors-tagged"  # second workflow per user: a tag was added in Immich
 WORKFLOW_TAGGED_TRIGGER = "AssetTagged"
 PARTOU_CHECK = 600  # seconds between looks at whether a source is due
+PARTOU_ROWS = 25  # lines of the Partou comparison in the summary
 NEW_MAX = 500  # more new assets than this in one round: a full run
 QUEUE_POLL = 5  # s between queue checks while waiting for the queues of an upload
 QUEUE_WAIT_MAX = datetime.timedelta(minutes=30)  # then run anyway; the timer catches the rest
@@ -1531,6 +1532,19 @@ class ImmichManager:
     def _partou_ids(self) -> set[str]:
         return set(self._state["partou"].get("assets", {}).values())
 
+    async def _partou_state(self, immich: ImmichApi, asset_id: str) -> str:
+        """What Immich has of an uploaded Partou item that is not among the tagged ones: `etiketsiz` (there,
+        no source/partou tag), `çöpte`, or `yok` (deleted for good)."""
+        try:
+            info = await immich.asset_info(asset_id)
+        except ImmichError as err:
+            if ": 404" in str(err) or ": 400" in str(err):  # Immich answers 400 for an asset that is gone
+                return "yok"
+            raise
+        if not info:
+            return "yok"
+        return "çöpte" if info.get("isTrashed") else "etiketsiz"
+
     async def _run_partou(self, now: datetime.datetime, force: bool) -> dict[str, Any]:
         """Copy new Partou album items to the owner's library (tag `source/partou`; the monthly
         albums are the `monthly` rule, immich_ui.run_monthly).
@@ -1556,11 +1570,40 @@ class ImmichManager:
                 if uploaded:
                     await immich.tag_assets(tag, sorted(uploaded.values()))
                 self._state["partou"]["_tagged"] = True
+            await self._ensure_users()
+            present = {a["id"] for a in self._own(self.owner, await immich.search({"tagIds": [tag]}))}
             for child in await api.children():
                 first = child.get("firstName") or child["id"]
                 items = await api.album(child["id"])
-                new = [i for i in items if i["id"] not in uploaded and i.get("fullSizeUrl")]
-                for item in reversed(new):  # oldest first
+                # The portal is the truth: every item is compared with what Immich has (add only).
+                groups: Counter = Counter()
+                rows: list[str] = []
+                tag_more: list[str] = []
+                todo: list[dict[str, Any]] = []
+                for i in items:
+                    asset_id = uploaded.get(i["id"])
+                    if asset_id is None:
+                        if i.get("fullSizeUrl"):
+                            todo.append(i)
+                            continue
+                        group = "adres yok"
+                    elif asset_id in present or not present:
+                        continue
+                    else:
+                        group = await self._partou_state(immich, asset_id)
+                        if group == "etiketsiz":
+                            tag_more.append(asset_id)
+                            group = "etiket eklendi"
+                        elif group == "yok" and i.get("fullSizeUrl"):
+                            todo.append(i)
+                            group = "yeniden yüklendi"
+                    groups[group] += 1
+                    if len(rows) < PARTOU_ROWS:
+                        rows.append(f"{item_day(i, tz).date()} {file_name(i)} {group}")
+                if tag_more:
+                    await immich.tag_assets(tag, sorted(tag_more))
+                new = [i for i in todo if i["id"] not in uploaded]
+                for item in reversed(todo):  # oldest first
                     data = await api.download(item["fullSizeUrl"])
                     taken = None
                     if item.get("mediaType") != "video":
@@ -1571,7 +1614,10 @@ class ImmichManager:
                     await immich.tag_assets(tag, [asset_id])
                     if len(uploaded) % 25 == 0:
                         await self._store.async_save(self._state)
-                result[first] = {"toplam": len(items), "yeni": len(new)}
+                counts = {"toplam": len(items), "yeni": len(new), **{k: v for k, v in groups.items() if v}}
+                if rows:
+                    counts["liste"] = rows
+                result[first] = counts
             self._state["partou"]["_last"] = now.isoformat()
         except PartouError as err:
             _LOGGER.warning("Partou failed: %s", err)

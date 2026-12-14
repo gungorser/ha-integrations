@@ -71,6 +71,13 @@ class UploadApi(FakeApi):
     async def tag_assets(self, tag_id, ids):
         UploadApi.tagged.setdefault(tag_id, set()).update(ids)
 
+    async def search(self, body):
+        if "tagIds" in body:
+            ids = set().union(*(UploadApi.tagged.get(t, set()) for t in body["tagIds"]))
+            return [a for a in self.s.assets.values()
+                    if a["id"] in ids and a["ownerId"] == f"id-{self.user}" and not a["isTrashed"]]
+        return await super().search(body)
+
     async def upload(self, data, name, taken):
         self.s.writes += 1
         aid = "im-partou-" + name.removeprefix("IMG-").rsplit(".", 1)[0]
@@ -233,3 +240,35 @@ async def test_timer_pulls_partou_and_runs_the_daily_rule_only_for_new_items(set
     manager._state["partou"]["_last"] = None
     await manager._async_tick(dt_util.utcnow())  # nothing new from the portal: no rules
     assert calls == []
+
+
+async def test_sync_compares_the_portal_with_immich_and_repairs_the_difference(setup) -> None:
+    manager, server, portal = setup
+    portal.items = [item("a", datetime.date(2026, 3, 26)), item("b", datetime.date(2026, 3, 27)),
+                    item("c", datetime.date(2026, 3, 28)), item("d", datetime.date(2026, 3, 29)),
+                    {**item("e", datetime.date(2026, 3, 30)), "fullSizeUrl": None}]
+    manager.mode = MODE_DRY
+    UploadApi.tagged.clear()
+    await manager.async_run(force=True)
+    first = manager.summary["partou"]["Kaan"]
+    assert {k: v for k, v in first.items() if k != "liste"} == {"toplam": 5, "yeni": 4, "adres yok": 1}
+    assert len(manager.summary["partou"]["Kaan"]["liste"]) == 1
+    uploaded = manager._state["partou"]["assets"]
+    # b: deleted for good; c: in the trash; d: its tag is gone (the asset is still there)
+    del server.assets[uploaded["b"]]
+    server.assets[uploaded["c"]]["isTrashed"] = True
+    UploadApi.tagged["source/partou"].discard(uploaded["d"])
+    UploadApi.tagged["source/partou"].discard(uploaded["c"])
+    old_b = uploaded["b"]
+    await manager.async_run(force=True)
+    kaan = manager.summary["partou"]["Kaan"]
+    assert kaan["toplam"] == 5 and kaan["yeni"] == 0
+    assert kaan["yeniden yüklendi"] == 1 and kaan["çöpte"] == 1 and kaan["etiket eklendi"] == 1
+    assert kaan["adres yok"] == 1
+    assert uploaded["b"] in server.assets and uploaded["b"] in UploadApi.tagged["source/partou"]
+    assert uploaded["d"] in UploadApi.tagged["source/partou"]
+    assert uploaded["c"] not in UploadApi.tagged["source/partou"] and server.assets[uploaded["c"]]["isTrashed"]
+    assert len(kaan["liste"]) == 4 and kaan["liste"][0].startswith("2026-03-27 IMG-b.jpeg")
+    await manager.async_run(force=True)  # nothing left to repair, only what has no address
+    assert manager.summary["partou"]["Kaan"].get("yeniden yüklendi") is None
+    assert manager.summary["partou"]["Kaan"]["çöpte"] == 1
