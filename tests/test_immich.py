@@ -773,21 +773,17 @@ async def test_on_upload_without_workflow_permission(setup, monkeypatch) -> None
     manager._stop_upload()
 
 
-async def _no_new_round() -> bool:
-    return False
-
-
 async def test_upload_runs_as_soon_as_the_queues_are_empty_twice(setup, monkeypatch) -> None:
     manager, server = setup
     monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)
     runs: list[int] = []
 
-    async def fake_run(force: bool = False, scan_videos: bool = True) -> None:
+    async def fake_run(force: bool = False, scan_videos: bool = True, only_new: bool = False) -> None:
         runs.append(len(server.queue_states))
         manager._uploads = 0
 
     monkeypatch.setattr(manager, "async_run", fake_run)
-    monkeypatch.setattr(manager, "_run_new_assets", _no_new_round)  # webhooks without an asset: the full run
+    monkeypatch.setattr("custom_components.gungors.immich.NEW_MAX", -1)  # always a full run
     server.queue_states = [True, False, True, False, False, False]
     await manager._async_webhook(manager.hass, "id", None)
     await manager._async_webhook(manager.hass, "id", None)  # a second upload while waiting: one wait
@@ -805,12 +801,12 @@ async def test_upload_during_the_run_starts_another_round(setup, monkeypatch) ->
     monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)
     runs: list[int] = []
 
-    async def fake_run(force: bool = False, scan_videos: bool = True) -> None:
+    async def fake_run(force: bool = False, scan_videos: bool = True, only_new: bool = False) -> None:
         runs.append(1)
         manager._uploads = 1 if len(runs) == 1 else 0  # an upload arrives during the first run
 
     monkeypatch.setattr(manager, "async_run", fake_run)
-    monkeypatch.setattr(manager, "_run_new_assets", _no_new_round)  # webhooks without an asset: the full run
+    monkeypatch.setattr("custom_components.gungors.immich.NEW_MAX", -1)  # always a full run
     server.queue_states = [False] * 20
     await manager._async_webhook(manager.hass, "id", None)
     await manager._waiter
@@ -823,11 +819,11 @@ async def test_upload_run_when_queues_unreadable(setup, monkeypatch) -> None:
     monkeypatch.setattr("custom_components.gungors.immich.QUEUE_UNREADABLE_WAIT", 0)
     runs: list[bool] = []
 
-    async def fake_run(force: bool = False, scan_videos: bool = True) -> None:
+    async def fake_run(force: bool = False, scan_videos: bool = True, only_new: bool = False) -> None:
         runs.append(True)
 
     monkeypatch.setattr(manager, "async_run", fake_run)
-    monkeypatch.setattr(manager, "_run_new_assets", _no_new_round)  # webhooks without an asset: the full run
+    monkeypatch.setattr("custom_components.gungors.immich.NEW_MAX", -1)  # always a full run
     server.queue_states = [None]
     await manager._async_wait_and_run()
     assert runs == [True]
@@ -1497,7 +1493,7 @@ async def test_upload_scans_videos_before_the_rules_once(video_setup, monkeypatc
         order.append("scan")
         return {"bekleyen": 0}
 
-    async def fake_run(force: bool = False, scan_videos: bool = True) -> None:
+    async def fake_run(force: bool = False, scan_videos: bool = True, only_new: bool = False) -> None:
         order.append(f"run scan_videos={scan_videos}")
         manager._uploads = 0
 
@@ -1507,7 +1503,7 @@ async def test_upload_scans_videos_before_the_rules_once(video_setup, monkeypatc
 
     monkeypatch.setattr(manager, "_scan_videos_first", fake_scan)
     monkeypatch.setattr(manager, "async_run", fake_run)
-    monkeypatch.setattr(manager, "_run_new_assets", _no_new_round)  # webhooks without an asset: the full run
+    monkeypatch.setattr("custom_components.gungors.immich.NEW_MAX", -1)  # always a full run
     server.queue_states = [False] * 10
     await manager._async_webhook(manager.hass, "id", None)
     await manager._waiter
@@ -1541,7 +1537,7 @@ async def test_tagged_webhook_takes_a_committed_photo_off_the_queue_without_a_ru
     manager._state["face_sessions"] = {"face": {"position": "a1", "visited": ["a1", "a2"]}}
     runs: list[int] = []
 
-    async def fake_run(force: bool = False, scan_videos: bool = True) -> None:
+    async def fake_run(force: bool = False, scan_videos: bool = True, only_new: bool = False) -> None:
         runs.append(1)
 
     manager.async_run = fake_run
@@ -1691,46 +1687,67 @@ async def test_upload_round_processes_only_the_new_assets(rules_setup, hass, mon
     assert manager.summary["mod"] == "yeni" and manager.summary["yeni"] == 3
     assert manager.summary["rules"]["face"] == {"yeni": 1, "aday": 2}
     assert "toplam" in manager.summary["süre"] and "kurallar" in manager.summary["süre"]
-    # no library search, no search per person: only the asset reads
-    assert not any(b in ({}, {"type": "VIDEO"}) or "personIds" in b for b in bodies)
+    # no library search, no search per person: only the asset reads (and the tag lists)
+    assert not any(b in ({}, {"withPeople": True}) or "personIds" in b for b in bodies)
     assert manager.status == "tamam"
     manager._stop_upload()
 
 
-async def test_upload_round_falls_back_to_a_full_run(rules_setup, hass, monkeypatch) -> None:
+async def test_round_judges_an_asset_again_and_repairs_a_deleted_trip_album(rules_setup, hass, monkeypatch) -> None:
+    manager, server = rules_setup
+    monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(NEW_ROUND_YAML)
+    server.people["sercan"] = [{"id": "pk", "name": "Kaan"}]
+    server.asset("old", "sercan", t(1), HOME, faces=0)
+    for day in range(1, 5):
+        server.asset(f"a{day}", "sercan", t(day), ANTALYA, country="Turkey", state="Antalya")
+    server.asset("h", "sercan", t(6), HOME)
+    await manager.async_run(force=True)
+    assert "old" in manager._queues["face"]
+    album = album_named(server, "antalya_2025")
+    del server.albums[album["id"]]
+    server.assets["old"]["_people"] = {"pk"}  # Immich recognised Kaan on it later
+    await _round(manager, "old")
+    assert manager.summary["mod"] == "yeni"
+    assert "old" not in manager._queues["face"]  # judged again: it left the queue
+    assert album_named(server, "antalya_2025")["_assets"] == {"a1", "a2", "a3", "a4"}  # the album is back
+    manager._stop_upload()
+
+
+async def test_upload_round_is_the_full_run_on_fewer_assets(rules_setup, hass, monkeypatch) -> None:
     manager, server = rules_setup
     monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)
     open(hass.config.path("gungors/immich_rules.yaml"), "w").write(NEW_ROUND_YAML)
     modes: list[str] = []
     orig = manager.async_run
 
-    async def run(force=False, scan_videos=True):
-        await orig(force=force, scan_videos=scan_videos)
+    async def run(force=False, scan_videos=True, only_new=False):
+        await orig(force=force, scan_videos=scan_videos, only_new=only_new)
         modes.append(manager.summary["mod"])
 
     monkeypatch.setattr(manager, "async_run", run)
-    # 1) the face queue does not exist yet (HA just started): full
+    # 1) no full run has been made yet (HA just started): the round is a full run
     server.asset("a", "sercan", t(1), HOME, faces=0)
     await _round(manager, "a")
     assert modes == ["tam"] and set(manager._queues["face"]) == {"a"}
-    # 2) a video: full
+    # 2) a video is just another new asset
     server.asset("v", "sercan", t(2), HOME, kind="VIDEO", faces=1)
     await _round(manager, "v")
-    assert modes == ["tam", "tam"]
-    # 3) an image with the queue ready: a new-assets round
+    assert modes == ["tam", "yeni"]
+    # 3) an image: only it is judged, the queue keeps the other entries
     server.asset("b", "sercan", t(3), HOME, faces=0)
     await _round(manager, "b")
-    assert modes == ["tam", "tam"] and manager.summary["mod"] == "yeni"
-    # 3b) the hidden video half of a motion photo: no full run
+    assert modes == ["tam", "yeni", "yeni"] and set(manager._queues["face"]) == {"a", "b"}
+    # 3b) the hidden video half of a motion photo: nothing to do
     server.asset("half", "sercan", t(3), HOME, kind="VIDEO", visibility="hidden")
     await _round(manager, "half")
-    assert modes == ["tam", "tam"] and manager.summary["mod"] == "yeni"
-    # 4) too many: full
+    assert modes[-1] == "yeni" and manager.summary["yeni"] == 0
+    # 4) too many: a full run
     monkeypatch.setattr("custom_components.gungors.immich.NEW_MAX", 1)
     server.asset("c", "sercan", t(4), HOME, faces=0)
     server.asset("d", "sercan", t(5), HOME, faces=0)
     await _round(manager, "c", "d")
-    assert modes == ["tam", "tam", "tam"]
+    assert modes[-1] == "tam"
     manager._stop_upload()
 
 

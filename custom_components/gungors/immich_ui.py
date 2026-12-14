@@ -876,43 +876,13 @@ async def run_monthly(manager: ImmichManager, run: dict[str, Any], rule_id: str 
     return result
 
 
-async def run_rules_new(manager: ImmichManager, infos: dict[str, tuple[str, dict[str, Any]]]) -> dict[str, Any] | None:
-    """The rules for new assets only (an upload round). The face queue (`manager._queues`) gets the
-    new images that have no face; the other rules wait for the full run (Sync, start). None: a face
-    queue was not built yet, so a full run has to start it."""
-    if not manager.writing:
-        return {}
-    try:
-        rules = await manager.hass.async_add_executor_job(load_rules, manager.hass)
-    except ValueError as err:
-        return {"hata": str(err)}
-    summary: dict[str, Any] = {}
-    for rule_id, rule in rules.items():
-        run = (rule.get("run") or {}).get("recognize")
-        if not run:
-            continue
-        queue = manager._queues.get(rule_id)
-        if queue is None:
-            return None
-        counts: Counter = Counter()
-        for aid, (user, info) in infos.items():
-            tags = {t.get("value") for t in info.get("tags") or [] if isinstance(t, dict)}
-            if (info.get("type") != "IMAGE" or info.get("isTrashed") or info.get("visibility", "timeline") != "timeline"
-                    or run["committed"] in tags
-                    or any(f"source/{s}" in tags for s in run["exclude"]["sources"])):
-                continue
-            if run.get("faceless") and not await has_face(manager._apis[user], aid):
-                if aid not in queue:
-                    counts["yeni"] += 1
-                queue[aid] = info.get("fileCreatedAt") or ""
-        counts["aday"] = len(queue)
-        summary[rule_id] = {k: v for k, v in counts.items() if v}
-    return summary
-
-
-async def run_rules(manager: ImmichManager, only: str | None = None) -> dict[str, Any]:
+async def run_rules(
+    manager: ImmichManager, only: str | None = None, scope: dict[str, tuple[str, dict[str, Any]]] | None = None
+) -> dict[str, Any]:
     """The `run` of every rule over every image that has none of its result tags yet. Called by each
-    gungors Immich run: after an upload (Immich workflow) and on the sync button (whole library)."""
+    gungors Immich run: after an upload (Immich workflow: `scope` = the new assets, id -> (user, info))
+    and on the sync button (no scope: the whole library). Only the recognize rules take a scope; the
+    others wait for the full run."""
     if not manager.writing:
         return {}
     try:
@@ -925,6 +895,8 @@ async def run_rules(manager: ImmichManager, only: str | None = None) -> dict[str
         run = rule.get("run")
         if run is None or (only is not None and only not in run):
             continue
+        if "recognize" not in run and scope is not None:
+            continue  # no scope for this kind of rule: it waits for the full run (Sync, HA start)
         if "monthly" in run:
             summary[rule_id] = await run_monthly(manager, run["monthly"], rule_id)
             continue
@@ -932,7 +904,9 @@ async def run_rules(manager: ImmichManager, only: str | None = None) -> dict[str
             if run["recognize"].get("faceless") and await manager._apis[manager.owner].face_queue_busy():
                 summary[rule_id] = "yüz kuyruğu dolu, sonra"
                 continue
-            summary[rule_id] = await run_recognition(manager, run["recognize"], rule_id)
+            # a queue that was never built (the full run was busy) is built from the whole library
+            only_scope = scope if rule_id in manager._queues else None
+            summary[rule_id] = await run_recognition(manager, run["recognize"], rule_id, only_scope)
             continue
         if "answered" in run:
             if await manager._apis[manager.owner].face_queue_busy():
@@ -1025,17 +999,26 @@ async def run_face_tags(manager: ImmichManager, run: dict[str, Any]) -> dict[str
     return {k: v for k, v in counts.items() if v}
 
 
-async def run_recognition(manager: ImmichManager, run: dict[str, Any], rule_id: str = "face") -> dict[str, int]:
+async def run_recognition(
+    manager: ImmichManager, run: dict[str, Any], rule_id: str = "face",
+    scope: dict[str, tuple[str, dict[str, Any]]] | None = None,
+) -> dict[str, int]:
     """The recognition page's queue (kept in `manager._queues[rule_id]`): built from Immich's own face
     data and our video scan, never from name tags: scanned videos inside a person's score band and,
     with `faceless`, also images Immich found no face in and scanned videos without one. Only the
     `committed` tag takes a photo off the queue (the user's Save); name tags (picked on the page, or
-    written for a video the scan is sure about) do not. Tags are only ever added here."""
+    written for a video the scan is sure about) do not. Tags are only ever added here.
+    `scope` (id -> (user, info)): only these assets are judged, and the queue keeps its other entries; the
+    queue of the whole library (no scope) is the same judgement over every asset."""
     counts: Counter = Counter()
     scans = manager._state.get("videos") or {}
     queue: dict[str, str] = {}
     timing: dict[str, float] = {}
     manager.face_timing = timing
+
+    def in_scope(aid: str) -> bool:
+        return scope is None or aid in scope
+
     for user, api in manager._apis.items():
         people = list(manager.config["people"])
         person_tags = [person_tag(run["person_tag"], p) for p in people]
@@ -1058,7 +1041,7 @@ async def run_recognition(manager: ImmichManager, run: dict[str, Any], rule_id: 
         sure: dict[str, set[str]] = {}
         videos = found_ids(await api.search({"type": "VIDEO"}))  # not trashed or deleted since the scan
         for aid, record in scans.items():
-            if record.get("u") != user or "faces" not in record or aid not in videos:
+            if record.get("u") != user or "faces" not in record or aid not in videos or not in_scope(aid):
                 continue
             if run.get("faceless") and not record["faces"]:
                 want.add(aid)
@@ -1070,7 +1053,10 @@ async def run_recognition(manager: ImmichManager, run: dict[str, Any], rule_id: 
                 elif score is not None and score >= high:
                     sure.setdefault(person, set()).add(aid)
         started = time.monotonic()
-        library = manager._own(user, await api.search({"withPeople": True}))
+        if scope is None:
+            library = manager._own(user, await api.search({"withPeople": True}))
+        else:
+            library = manager._own(user, [info for owner, info in scope.values() if owner == user])
         timing["kütüphane araması"] = timing.get("kütüphane araması", 0.0) + time.monotonic() - started
         if run.get("faceless"):
             to_check = []
@@ -1104,6 +1090,8 @@ async def run_recognition(manager: ImmichManager, run: dict[str, Any], rule_id: 
     timing = {k: round(v, 1) if isinstance(v, float) else v for k, v in timing.items()}
     manager.face_timing.update(timing)
     before = manager._queues.get(rule_id, {})
+    if scope is not None:  # the judged assets get their new answer, the others keep theirs
+        queue = {**{aid: t for aid, t in before.items() if aid not in scope}, **queue}
     manager._queues[rule_id] = queue
     counts["aday"] = len(queue)
     counts["yeni"] = len(queue.keys() - before.keys())

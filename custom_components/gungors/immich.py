@@ -1033,10 +1033,7 @@ class ImmichManager:
                 self._queue_note("boş")
             while self._running:
                 await asyncio.sleep(QUEUE_POLL)
-            if full or force or not await self._run_new_assets():
-                await self.async_run(force=force, scan_videos=False)
-                self._new_ids.clear()
-                self._unknown_uploads = False
+            await self.async_run(force=force, scan_videos=False, only_new=not (full or force))
             if not self._uploads:  # nothing arrived during the run
                 return
 
@@ -1118,9 +1115,12 @@ class ImmichManager:
         self._stage("Immich ve video işlemleri bekleniyor")
         await self._async_wait_and_run(force=force, full=True)
 
-    async def async_run(self, force: bool = False, scan_videos: bool = True) -> None:
+    async def async_run(self, force: bool = False, scan_videos: bool = True, only_new: bool = False) -> None:
         """One run; `force` (gungors.immich_run) also checks Partou outside its daily time.
-        `scan_videos` False: the video scan has been done before (run after an upload)."""
+        `scan_videos` False: the video scan has been done before (run after an upload).
+        `only_new`: the round after an upload webhook. The steps are the same as in a full run (Sync, HA
+        start); the only difference is their input, the new assets (`scope`) instead of the whole library.
+        A full run is made instead when no full run has been made yet, or there are too many new assets."""
         if self.mode == MODE_OFF or self._running:
             return
         self._running = True
@@ -1130,11 +1130,25 @@ class ImmichManager:
         summary: dict[str, Any] = {"mode": self.mode}
         uploads, self._uploads = self._uploads, 0
         steps: dict[str, float] = {}
+        scope: dict[str, tuple[str, dict[str, Any]]] | None = None
+        ids: set[str] = set()
         try:
             await self._ensure_users()
-            if self.config.get("partou"):
-                summary["partou"] = await self._timed(steps, "partou", self._run_partou(now, force))
-            await self._timed(steps, "dizin", self._refresh_index(now))
+            if only_new and self._last_full is not None:
+                ids = set(self._new_ids)
+                if self._unknown_uploads:
+                    ids |= await self._timed(steps, "değişenler", self._changed_ids())
+                if len(ids) <= NEW_MAX:
+                    scope = await self._timed(steps, "foto bilgisi", self._asset_infos(ids)) if ids else {}
+                    # the hidden video half of a motion photo is no asset of its own
+                    scope = {i: v for i, v in scope.items()
+                             if v[1].get("visibility", "timeline") not in ("hidden", "locked")}
+            if scope is None:
+                if self.config.get("partou"):
+                    summary["partou"] = await self._timed(steps, "partou", self._run_partou(now, force))
+                await self._timed(steps, "dizin", self._refresh_index(now))
+            else:
+                self._index_scope(scope)
             # Which Immich account each key is, and how many of its own assets it sees.
             summary["users"] = {
                 user: {"hesap": self._accounts.get(user), "foto": len(self._index.get(user, {}))}
@@ -1144,14 +1158,23 @@ class ImmichManager:
             from .immich_ui import run_rules  # noqa: PLC0415  (immich_ui imports this module)
 
             # People, trips and the rules do not use each other's results: they run side by side.
-            (summary["people"], summary["people_users"]), (trips, summary["trips"]), summary["rules"] = await asyncio.gather(
-                self._timed(steps, "kişiler", self._run_people()),
+            (summary["people"], people_users), (trips, summary["trips"]), summary["rules"] = await asyncio.gather(
+                self._timed(steps, "kişiler", self._run_people(scope)),
                 self._timed(steps, "geziler", self._run_trips(verify=True)),
-                self._timed(steps, "kurallar", run_rules(self)),
+                self._timed(steps, "kurallar", run_rules(self, scope=scope)),
             )
+            if scope is None:
+                summary["people_users"] = people_users
             summary["süre_yüz"] = dict(self.face_timing)
-            if scan_videos and self.config["videos"].get("ml_url"):
-                self._start_video_scan()
+            if scope is None:
+                if scan_videos and self.config["videos"].get("ml_url"):
+                    self._start_video_scan()
+                self._new_ids.clear()
+            else:
+                self._new_ids -= ids
+                self._last_new = now
+                summary["yeni"] = len(scope)
+            self._unknown_uploads = False
             if self.writing:
                 await self._store.async_save(self._state)
             self.status = "tamam"
@@ -1165,11 +1188,19 @@ class ImmichManager:
             summary["videos"] = self._video_summary
         summary["last_run"] = now.isoformat()
         summary["süre"] = {**steps, "toplam": round((dt_util.utcnow() - now).total_seconds(), 1)}
-        summary["mod"] = "tam"
+        summary["mod"] = "tam" if scope is None else "yeni"
         if self._upload:
             summary["upload"] = {**self._upload, "yeni": uploads}
-        self.summary = summary
+        self.summary = summary if scope is None else {**self.summary, **summary}
         self._notify()
+
+    def _index_scope(self, scope: dict[str, tuple[str, dict[str, Any]]]) -> None:
+        """The new assets into the position index (what a full run does with a search of the library)."""
+        partou = self._partou_ids()
+        for user, info in scope.values():
+            point = None if info.get("isTrashed") else point_from_asset(user, info)
+            if point is not None and point.id not in partou:
+                self._index.setdefault(user, {})[point.id] = point
 
     @staticmethod
     async def _timed(steps: dict[str, float], name: str, coro: Any) -> Any:
@@ -1207,84 +1238,6 @@ class ImmichManager:
         for user, api in self._apis.items():
             ids |= {a["id"] for a in self._own(user, await api.search(body))}
         return ids
-
-    async def _run_new_assets(self) -> bool:
-        """The round after an upload: only the assets of the webhooks (or changed since the last
-        round) are processed. False: a full run is needed (too many, a video, a queue not built yet).
-        Sync, HA start and the full scan catch what this does not see."""
-        if self.mode == MODE_OFF:
-            return True
-        ids, unknown = set(self._new_ids), self._unknown_uploads
-        now = dt_util.utcnow()
-        steps: dict[str, float] = {}
-        summary: dict[str, Any] = {"mode": self.mode, "mod": "yeni"}
-        self._running = True
-        self.status = "çalışıyor"
-        self._notify()
-        uploads, self._uploads = self._uploads, 0
-        try:
-            await self._ensure_users()
-            if unknown:
-                ids |= await self._timed(steps, "değişenler", self._changed_ids())
-            if len(ids) > NEW_MAX:
-                return False
-            infos = await self._timed(steps, "foto bilgisi", self._asset_infos(ids)) if ids else {}
-            # the hidden video half of a motion photo is no asset of its own: it does not start a full run
-            infos = {i: v for i, v in infos.items() if v[1].get("visibility", "timeline") not in ("hidden", "locked")}
-            if any(info.get("type") == "VIDEO" for _, info in infos.values()):
-                return False  # videos wait for the scan result: the full run decides
-            from .immich_ui import run_rules_new  # noqa: PLC0415  (immich_ui imports this module)
-
-            rules = await self._timed(steps, "kurallar", run_rules_new(self, infos))
-            if rules is None:  # a face queue is not built yet (HA just started)
-                return False
-            summary["rules"] = rules
-            self._new_ids -= ids
-            self._unknown_uploads = False
-            partou = self._partou_ids()
-            for user, info in infos.values():
-                if not info.get("isTrashed") and (point := point_from_asset(user, info)) is not None \
-                        and point.id not in partou:
-                    self._index.setdefault(user, {})[point.id] = point
-            summary["people"] = await self._timed(steps, "kişiler", self._run_people_new(infos))
-            trips, summary["trips"] = await self._timed(steps, "geziler", self._run_trips())
-            if self.writing:
-                await self._store.async_save(self._state)
-            self._last_new = now
-            summary["yeni"] = len(infos)
-            self.status = "tamam"
-        except ImmichError as err:
-            _LOGGER.warning("Immich run for new assets failed: %s", err)
-            self.status = "hata"
-            summary["error"] = str(err)
-        finally:
-            self._running = False
-        summary["last_run"] = now.isoformat()
-        summary["süre"] = {**steps, "toplam": round((dt_util.utcnow() - now).total_seconds(), 1)}
-        if self._upload:
-            summary["upload"] = {**self._upload, "yeni": uploads}
-        self.summary = {**self.summary, **summary}
-        self._notify()
-        return True
-
-    async def _run_people_new(self, infos: dict[str, tuple[str, dict[str, Any]]]) -> dict[str, int]:
-        """New assets into the album of each person Immich recognised on them."""
-        result: dict[str, int] = {}
-        partou = self._partou_ids()
-        for person, album_name in self.config["people"].items():
-            key = person.strip().casefold()
-            by_user: dict[str, set[str]] = {}
-            for aid, (user, info) in infos.items():
-                if aid in partou or info.get("isTrashed"):
-                    continue
-                if any((p.get("name") or "").strip().casefold() == key for p in info.get("people") or []):
-                    by_user.setdefault(user, set()).add(aid)
-            share = await self.album_share("face", person) if by_user else None
-            if share is None:
-                continue
-            album_id = await self._album(f"person:{person}", album_name, self.owner, share)
-            result[album_name] = sum([await self._add(album_id, user, ids) for user, ids in by_user.items()])
-        return result
 
     async def _ensure_users(self) -> None:
         for user, api in self._apis.items():
@@ -1426,37 +1379,54 @@ class ImmichManager:
         self._state["added"][album_id] = sorted(self._added(album_id) | done)
         return len(new)
 
-    async def _run_people(self) -> tuple[dict[str, int], dict[str, dict[str, str]]]:
-        """New assets per person album, and per user what was found (for the sensor)."""
+    async def _run_people(
+        self, scope: dict[str, tuple[str, dict[str, Any]]] | None = None
+    ) -> tuple[dict[str, int], dict[str, dict[str, str]]]:
+        """New assets per person album, and per user what was found (for the sensor). `scope`: only
+        these assets (id -> (user, info)) are looked at, by the people Immich recognised on them."""
         result: dict[str, int] = {}
         found_by: dict[str, dict[str, str]] = {}
         for person, album_name in self.config["people"].items():
+            key = person.strip().casefold()
+            found: dict[str, tuple[list[str], list[dict[str, Any]]]] = {}
+            for user, api in self._apis.items():
+                if scope is None:
+                    # People are per Immich account; names match without case or outer spaces.
+                    ids = [
+                        p["id"]
+                        for p in await api.people()
+                        if (p.get("name") or "").strip().casefold() == key
+                    ]
+                    assets: list[dict[str, Any]] = []
+                    seen: set[str] = set()
+                    for person_id in ids:
+                        for a in self._own(user, await api.search({"personIds": [person_id]})):
+                            if a["id"] not in seen:
+                                seen.add(a["id"])
+                                assets.append(a)
+                else:
+                    ids = []
+                    assets = self._own(user, [
+                        info for owner, info in scope.values() if owner == user and any(
+                            (p.get("name") or "").strip().casefold() == key for p in info.get("people") or [])
+                    ])
+                found[user] = (ids, assets)
+            if scope is not None and not any(assets for _ids, assets in found.values()):
+                continue  # nothing new for this person: no album work
             share = await self.album_share("face", person)
             # no `album` in the rule: no album (the people are still found and counted)
             album_id = None if share is None else await self._album(
                 f"person:{person}", album_name, self.owner, share)
             new = 0
             found_by[album_name] = {}
-            self._people_found[person] = {}
-            for user, api in self._apis.items():
-                # People are per Immich account; names match without case or outer spaces.
-                ids = [
-                    p["id"]
-                    for p in await api.people()
-                    if (p.get("name") or "").strip().casefold() == person.strip().casefold()
-                ]
-                assets: set[str] = set()
-                found_assets: list[dict[str, Any]] = []
-                for person_id in ids:
-                    found = self._own(user, await api.search({"personIds": [person_id]}))
-                    found_assets.extend(a for a in found if a["id"] not in assets)
-                    assets |= {a["id"] for a in found}
-                self._people_found[person][user] = (ids, found_assets)
-                assets -= self._partou_ids()
-                new += await self._add(album_id, user, assets)
-                found_by[album_name][user] = (
-                    f"{len(ids)} kişi, {len(assets)} foto" if ids else "kişi yok"
-                )
+            if scope is None:
+                self._people_found[person] = {}
+            for user, (ids, assets) in found.items():
+                if scope is None:
+                    self._people_found[person][user] = (ids, assets)
+                own = {a["id"] for a in assets} - self._partou_ids()
+                new += await self._add(album_id, user, own)
+                found_by[album_name][user] = f"{len(ids)} kişi, {len(own)} foto" if ids else "kişi yok"
             result[album_name] = new
         return result, found_by
 

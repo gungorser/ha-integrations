@@ -815,16 +815,17 @@ Sources list (4.33.0): Configure > Immich > Kaynaklar is a list, one row per sou
 that source's settings (Partou: `username`, `password`, `every`, stored in `immich.partou`). The `daily` rule's items
 only hold the album settings (`source`, `prefix`, `share`); `source` names a row of the sources list.
 
-New-assets rounds (4.34.0): an upload webhook now carries the asset id (`data.id`, or `data.asset.id`). After the Immich
-queues are empty (and the video scan, see above) gungors processes only those assets (`summary.mod: yeni`): person
-albums from the asset's own people, the face queue (`_queues`) gets new images without a face (not `committed`, not a
-`source/*` photo of `exclude`), the index and the trips take the asset. The `daily` rule does not run in such a round:
-it runs after the timer pulled something from a source and in a full run. A full run (`mod: tam`, as before) is used
-for Sync, HA start, a video among the new assets, more than 500 new assets, or when the face queue was not built yet
-(HA just started). A webhook without an asset id looks at what changed since the last round (`updatedAfter`, 1 h margin).
-A full run still catches what a round cannot see (e.g. old photos Immich recognises later). `sensor.immich_processing`
-`summary.süre` holds the seconds of each step (partou, dizin, kişiler, geziler, kurallar; rounds: foto bilgisi, kurallar,
-kişiler, geziler) and `toplam`.
+One pipeline, two inputs (4.36.0): an upload webhook carries the asset id (`data.id`, or `data.asset.id`). After the Immich
+queues are empty (and the video scan, see above) `async_run(only_new=True)` makes the same run as the Sync button and
+HA start (people, trips, rules; the same steps in the same order, `summary.mod: yeni` or `tam`); only the input
+differs: the new assets (`scope`, read with one request each) instead of the whole library. A step judges its input
+and replaces its old answer for that input: the face queue (`_queues`) keeps the other entries, a photo that now has a
+person leaves it; the trip albums are checked in every run. Rules that take no scope (`daily`) run after the timer
+pulled something from a source and in a full run. A full run is made instead when no full run has happened yet or
+more than 500 assets are new. A webhook without an asset id looks at what changed since the last round
+(`updatedAfter`, 1 h margin). A full run still catches what a round cannot see (e.g. old photos Immich recognises
+later). `sensor.immich_processing` `summary.süre` holds the seconds of each step (partou and dizin only in a full run;
+a round has foto bilgisi) and `toplam`.
 
 ### Faster full Sync (4.35.0)
 
@@ -837,8 +838,8 @@ everything.
 ### Deleted trip albums (4.35.1)
 
 A full run (Sync button, HA start) checks that each trip's album still exists. A deleted one is made again
-under the same name, shared as the `trip` rule says, and the trip's photos are added again (add only). The
-rounds for new photos do not check this.
+under the same name, shared as the `trip` rule says, and the trip's photos are added again (add only). Since 4.36.0
+every round does this, not only a full run.
 
 ### Motion photos (4.35.2)
 
