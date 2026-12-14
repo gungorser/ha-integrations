@@ -1,6 +1,8 @@
 """Tests for the Immich album rules (immich.py)."""
 from __future__ import annotations
 
+import asyncio
+
 import datetime
 from typing import Any
 
@@ -874,8 +876,12 @@ async def test_start_drains_the_queue(video_setup, hass) -> None:
         server.asset(f"v{day}", "sercan", t(day, 1), kind="VIDEO", duration=9000)
     await manager.async_set_mode(MODE_DRY)  # what select.immich does when HA starts
     await hass.async_block_till_done()
-    if manager._video_task is not None:
-        await manager._video_task
+    for _ in range(300):  # the start run is a background task: wait until it has scanned
+        if manager._video_task is not None:
+            await manager._video_task
+        if manager.video_queue.get("bekleyen") == 0:
+            break
+        await asyncio.sleep(0.02)
     assert manager.video_queue["bekleyen"] == 0
     assert manager.video_queue["taranan"] == 5
 

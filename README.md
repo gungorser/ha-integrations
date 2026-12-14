@@ -825,3 +825,11 @@ for Sync, HA start, a video among the new assets, more than 500 new assets, or w
 A full run still catches what a round cannot see (e.g. old photos Immich recognises later). `sensor.immich_processing`
 `summary.süre` holds the seconds of each step (partou, dizin, kişiler, geziler, kurallar; rounds: foto bilgisi, kurallar,
 kişiler, geziler) and `toplam`.
+
+### Faster full Sync (4.35.0)
+
+The face rule asks Immich "has a face" for up to 8 photos at the same time and skips photos Immich already
+assigned to a person (the library search returns `people`). People, trips and the rules run side by side.
+`sensor.immich_processing` `summary.süre_yüz` shows the face rule's sub-steps (library search, face requests and
+their count, photos skipped because a person is assigned). Nothing is cached: every full Sync still looks at
+everything.
