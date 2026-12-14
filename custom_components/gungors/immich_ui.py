@@ -111,7 +111,8 @@ RULE_SCHEMA = vol.Schema({
     # trip album of `trip`, the monthly albums of `monthly`) and shares them with the Immich users
     # in `share` (by name, first name or e-mail name; the owner is always a member; add only).
     # No `album`: the rule makes no album
-    vol.Optional("album"): vol.Schema({vol.Optional("share", default=list): [cv.string]}),
+    vol.Optional("album"): vol.Schema({vol.Optional("share", default=list): [cv.string],
+                                         vol.Optional("overrides_album", default=False): cv.boolean}),
     # `dashboard: null`: no page and no tile on the Foto tab (settings and `run` only); left out:
     # the page of `defaults: dashboard:`
     vol.Optional("dashboard"): vol.Any(None, DASHBOARD_SCHEMA),
@@ -155,7 +156,8 @@ RULE_SCHEMA = vol.Schema({
             vol.Required("monthly"): vol.Schema({
                 vol.Optional("prefix", default="kaan"): cv.slug,   # the rule's settings `prefix`/`source` win
                 vol.Optional("source", default="partou"): cv.slug,
-                vol.Optional("overrides_immich", default=False): cv.boolean,   # the source's item wins over Immich
+                vol.Optional("overrides_source", default=False): cv.boolean,  # the pull repairs what Immich lost
+                vol.Optional("overrides_album", default=False): cv.boolean,   # monthly albums take back removals
             }),
         }),
         # recognition: the page's queue is computed (kept in memory): scanned videos inside a person's
@@ -653,7 +655,7 @@ async def apply_action(
             if (share := await manager.album_share("face", person)) is None:  # the rule makes no album
                 continue
             album_id = await manager._album(f"person:{person}", album_name, manager.owner, share)
-            await manager._add(album_id, user, {asset_id})
+            await manager._add(album_id, user, {asset_id}, override=await manager.album_overrides("face"))
     if action.get("trash"):
         mode = "trash"
         if action["trash"] is not True:  # a rule setting decides: trash | delete
@@ -785,7 +787,7 @@ async def commit_session(manager: ImmichManager, run: dict[str, Any], rule_id: s
                 if (share := await manager.album_share("face", person)) is None:  # the rule makes no album
                     break
                 album_id = await manager._album(f"person:{person}", manager.config["people"][person], manager.owner, share)
-                await manager._add(album_id, user, {aid})
+                await manager._add(album_id, user, {aid}, override=await manager.album_overrides("face"))
             ready.setdefault(user, []).append(aid)
         except Exception:  # noqa: BLE001 - counted, the photo stays in the session
             failed += 1
@@ -872,7 +874,7 @@ async def run_monthly(manager: ImmichManager, run: dict[str, Any], rule_id: str 
         for name, ids in sorted(months.items()):
             album_id = await manager._album(f"partou:{name}" if source == "partou" else f"monthly:{name}",
                                             name, manager.owner, share)
-            added += await manager._add(album_id, manager.owner, ids, override=bool(item["overrides_immich"]))
+            added += await manager._add(album_id, manager.owner, ids, override=item["overrides_album"])
         result[source] = {"albümler": len(months), "yeni": added}
     return result
 

@@ -156,7 +156,7 @@ async def test_monthly_album_takes_back_a_photo_removed_in_immich_only_when_the_
     album["_assets"].clear()  # removed by hand in Immich
     await run_monthly(manager, {"prefix": "kaan", "source": "partou"})
     assert album["_assets"] == set()  # remembered: not added again
-    await run_monthly(manager, {"prefix": "kaan", "source": "partou", "overrides_immich": True})
+    await run_monthly(manager, {"prefix": "kaan", "source": "partou", "overrides_album": True})
     assert album["_assets"] == {"im-partou-a"}
 
 
@@ -268,7 +268,7 @@ rules:
     album: {share: []}
     dashboard: null
     run:
-      monthly: {prefix: kaan, source: partou, overrides_immich: %s}
+      monthly: {prefix: kaan, source: partou, overrides_source: %s, overrides_album: false}
 """
 
 

@@ -612,9 +612,10 @@ class ImmichApi:
     async def rename_album(self, album_id: str, name: str) -> None:
         await self.request("PATCH", f"/albums/{album_id}", json={"albumName": name})
 
-    async def add_to_album(self, album_id: str, ids: list[str]) -> set[str]:
-        """Add assets; returns the ids now in the album (added or already there)."""
+    async def add_to_album(self, album_id: str, ids: list[str]) -> tuple[set[str], int]:
+        """Add assets; returns the ids now in the album (added or already there) and how many were really added."""
         done: set[str] = set()
+        added = 0
         for i in range(0, len(ids), ADD_CHUNK):
             result = await self.request(
                 "PUT", f"/albums/{album_id}/assets", json={"ids": ids[i : i + ADD_CHUNK]}
@@ -622,7 +623,8 @@ class ImmichApi:
             for row in result or []:
                 if row.get("success") or row.get("error") == "duplicate":
                     done.add(row["id"])
-        return done
+                    added += bool(row.get("success"))
+        return done, added
 
     async def upload(self, data: bytes, name: str, taken: datetime.datetime) -> str:
         """Upload one file (Immich 3 API); returns the asset id, also for a duplicate."""
@@ -757,20 +759,25 @@ def async_get_manager(hass: HomeAssistant) -> ImmichManager | None:
 PARTOU_TAG = "source/partou"  # on every photo and video the Partou source uploaded
 
 
+OVERRIDES = ("overrides_source", "overrides_album")
+
+
 def daily_items(saved: dict[str, Any], default: dict[str, Any]) -> list[dict[str, Any]]:
-    """The items of the `daily` rule: {source, prefix, share, overrides_immich}. Saved `items` win; settings
+    """The items of the `daily` rule: {source, prefix, share, overrides_source, overrides_album}. Saved `items` win; settings
     saved before 4.32.0 (`prefix`, `source`, `share` of the rule) are the Partou item as they were; else the
-    YAML default. `overrides_immich` (the source's photos are the truth: a pull and the albums repair what was
-    removed in Immich): an item without it takes the default's when it is the default's source, else off."""
+    YAML default. `overrides_source` (the source's photos and videos are the truth: the pull repairs what was removed in
+    Immich) and `overrides_album` (the item's monthly albums take back what was removed by hand): an item
+    without a flag takes the default's when it is the default's source, else off."""
     if isinstance(saved.get("items"), list):
         items = [dict(i) for i in saved["items"] if isinstance(i, dict) and i.get("source")]
     else:
         legacy = {k: saved[k] for k in ("prefix", "source", "share") if saved.get(k) is not None}
         items = [{"source": default["source"], "prefix": default["prefix"], **legacy}]
     for item in items:
-        if "overrides_immich" not in item:
-            item["overrides_immich"] = item["source"] == default["source"] and bool(default.get("overrides_immich"))
-        item["overrides_immich"] = bool(item["overrides_immich"])
+        for flag in OVERRIDES:
+            if flag not in item:
+                item[flag] = item["source"] == default["source"] and bool(default.get(flag))
+            item[flag] = bool(item[flag])
     return items
 
 
@@ -1379,15 +1386,15 @@ class ImmichManager:
             await self._apis[user].share_album(album["id"], missing)
 
     async def _add(self, album_id: str | None, user: str, ids: set[str], override: bool = False) -> int:
-        """Add the not yet added `ids` (owned by `user`); returns how many are new. `override`: what was
+        """Add the not yet added `ids` (owned by `user`); returns how many Immich really added (already there: not counted). `override`: what was
         added before is not remembered, every id is added (Immich says `duplicate` for those already in the
         album): a photo removed from the album by hand comes back."""
         new = sorted(ids - (set() if override else self._added(album_id))) if album_id else sorted(ids)
         if not new or not self.writing or album_id is None:
             return len(new)
-        done = await self._apis[user].add_to_album(album_id, new)
+        done, added = await self._apis[user].add_to_album(album_id, new)
         self._state["added"][album_id] = sorted(self._added(album_id) | done)
-        return len(new)
+        return added
 
     async def _run_people(
         self, scope: dict[str, tuple[str, dict[str, Any]]] | None = None
@@ -1424,6 +1431,7 @@ class ImmichManager:
             if scope is not None and not any(assets for _ids, assets in found.values()):
                 continue  # nothing new for this person: no album work
             share = await self.album_share("face", person)
+            override = await self.album_overrides("face")
             # no `album` in the rule: no album (the people are still found and counted)
             album_id = None if share is None else await self._album(
                 f"person:{person}", album_name, self.owner, share)
@@ -1435,7 +1443,7 @@ class ImmichManager:
                 if scope is None:
                     self._people_found[person][user] = (ids, assets)
                 own = {a["id"] for a in assets} - self._partou_ids()
-                new += await self._add(album_id, user, own)
+                new += await self._add(album_id, user, own, override=override)
                 found_by[album_name][user] = f"{len(ids)} kişi, {len(own)} foto" if ids else "kişi yok"
             result[album_name] = new
         return result, found_by
@@ -1490,12 +1498,13 @@ class ImmichManager:
             if (hint := record.pop("album", None)) and key not in self._state["albums"]:
                 self._state["albums"][key] = hint  # records of older versions kept the album id themselves
             share = await self.album_share("trip")
+            override = await self.album_overrides("trip")
             album_id = None
             if self.writing and share is not None:  # asked from Immich every run: made again when gone
                 album_id = await self._album(key, record["name"], self.owner, share)
             new = 0
             for user, ids in trip.assets.items():
-                new += await self._add(album_id, user, ids)
+                new += await self._add(album_id, user, ids, override=override)
                 await self._tag_trip(user, record, trip, ids)
             lines.append(
                 f"{record['name']}: {trip.start.date()}..{trip.end.date()}, "
@@ -1540,8 +1549,19 @@ class ImmichManager:
     def _partou_ids(self) -> set[str]:
         return set(self._state["partou"].get("assets", {}).values())
 
+    async def album_overrides(self, rule_id: str) -> bool:
+        """The rule's `album.overrides_album`: what gungors added before is not remembered, so a photo removed
+        from the rule's albums by hand is added again. Off when not set or the rules file is not readable."""
+        from .immich_ui import load_rules  # noqa: PLC0415  (immich_ui imports this module)
+
+        try:
+            rule = (await self.hass.async_add_executor_job(load_rules, self.hass)).get(rule_id) or {}
+        except ValueError:
+            return False
+        return bool((rule.get("album") or {}).get("overrides_album"))
+
     async def _source_overrides(self, source: str) -> bool:
-        """The `overrides_immich` flag of the source's item in the `daily` list (Configure > Günlük, the YAML
+        """The `overrides_source` flag of the source's item in the `daily` list (Configure > Günlük, the YAML
         default of `daily`): off for a source without an item or when the rules file is not readable."""
         from .immich_ui import load_rules  # noqa: PLC0415  (immich_ui imports this module)
 
@@ -1552,7 +1572,7 @@ class ImmichManager:
         run = (rule.get("run") or {}).get("monthly")
         if not run:
             return False
-        return any(i["source"] == source and i["overrides_immich"]
+        return any(i["source"] == source and i["overrides_source"]
                    for i in daily_items(self.saved_settings("daily"), run))
 
     async def _partou_state(self, immich: ImmichApi, asset_id: str) -> str:
@@ -1939,8 +1959,9 @@ class ImmichManager:
             matched[album_name] = sum(len(ids) for ids in sure.values())
             if sure and (share := await self.album_share("face", person)) is not None:
                 album_id = await self._album(f"person:{person}", album_name, self.owner, share)
+                override = await self.album_overrides("face")
                 for user, ids in sure.items():
-                    await self._add(album_id, user, ids)
+                    await self._add(album_id, user, ids, override=override)
             if unsure:
                 maybe[album_name] = sum(len(ids) for ids in unsure.values())
         return matched, maybe, buckets

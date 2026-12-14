@@ -216,7 +216,8 @@ class FakeApi:
 
     async def create_album(self, name, user_ids):
         self.s.writes += 1
-        aid = f"album{len(self.s.albums) + 1}"
+        self.s.album_seq = getattr(self.s, "album_seq", 0) + 1
+        aid = f"album{self.s.album_seq}"
         self.s.albums[aid] = {
             "id": aid, "albumName": name, "_assets": set(),
             "_users": [f"id-{self.user}", *user_ids],
@@ -233,8 +234,9 @@ class FakeApi:
 
     async def add_to_album(self, album_id, ids):
         self.s.writes += 1
+        new = set(ids) - self.s.albums[album_id]["_assets"]
         self.s.albums[album_id]["_assets"].update(ids)
-        return set(ids)
+        return set(ids), len(new)
 
     async def faces(self, asset_id):
         return [{}] * self.s.faces.get(asset_id, 0)
@@ -1638,7 +1640,7 @@ def test_daily_items_saved_list_wins_and_old_settings_become_the_partou_item() -
     from custom_components.gungors.immich import daily_items
 
     default = {"source": "partou", "prefix": "kaan"}
-    off = {"overrides_immich": False}
+    off = {"overrides_source": False, "overrides_album": False}
     assert daily_items({}, default) == [{"source": "partou", "prefix": "kaan", **off}]
     assert daily_items({"prefix": "baby", "share": ["x"]}, default) == [
         {"source": "partou", "prefix": "baby", "share": ["x"], **off}]
@@ -1646,14 +1648,14 @@ def test_daily_items_saved_list_wins_and_old_settings_become_the_partou_item() -
     assert daily_items({"items": items, "prefix": "old"}, default) == [{**i, **off} for i in items]
 
 
-def test_daily_items_overrides_immich_is_per_item_and_the_default_covers_its_own_source() -> None:
+def test_daily_items_overrides_source_is_per_item_and_the_default_covers_its_own_source() -> None:
     from custom_components.gungors.immich import daily_items
 
-    default = {"source": "partou", "prefix": "kaan", "overrides_immich": True}
-    assert daily_items({}, default)[0]["overrides_immich"] is True
-    items = [{"source": "partou", "prefix": "a"}, {"source": "partou", "prefix": "b", "overrides_immich": False},
+    default = {"source": "partou", "prefix": "kaan", "overrides_source": True}
+    assert daily_items({}, default)[0]["overrides_source"] is True
+    items = [{"source": "partou", "prefix": "a"}, {"source": "partou", "prefix": "b", "overrides_source": False},
              {"source": "other", "prefix": "c"}]
-    assert [i["overrides_immich"] for i in daily_items({"items": items}, default)] == [True, False, False]
+    assert [i["overrides_source"] for i in daily_items({"items": items}, default)] == [True, False, False]
 
 
 NEW_ROUND_YAML = """
