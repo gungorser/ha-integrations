@@ -60,7 +60,7 @@ or `gungors.immich_run`:
   videos per run.
 - An asset is added to an album once: one removed by hand is not added again.
 - `on_upload: true`: an Immich workflow `gungors` per user (trigger AssetMetadataExtraction,
-  step webhook) posts to an HA webhook; gungors runs once the uploads stop and the Immich
+  step webhook) posts to an HA webhook; gungors runs as soon as the Immich
   queues up to face recognition are empty (workflows fire before faces are known).
 """
 from __future__ import annotations
@@ -89,7 +89,8 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_call_later, async_track_time_interval
+from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.network import NoURLAvailableError
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -114,10 +115,9 @@ OLD_FACELESS_ALBUM = "check_before_delete"  # the faceless album before 1.25.0 (
 WORKFLOW_NAME = "gungors"
 WORKFLOW_TRIGGER = "AssetMetadataExtraction"  # after EXIF (GPS for trips), before faces
 WORKFLOW_STEP = "immich-plugin-core#webhook"
-UPLOAD_DEBOUNCE = 120  # s after the last webhook: a bulk upload is one run
-QUEUE_POLL = 60  # s between queue checks
-SYNC_WAIT_MAX = datetime.timedelta(hours=6)  # the Sync button waits this long for Immich and the video scan
-SYNC_POLL = 30  # s between checks while waiting
+WORKFLOW_TAGGED_NAME = "gungors-tagged"  # second workflow per user: a tag was added in Immich
+WORKFLOW_TAGGED_TRIGGER = "AssetTagged"
+QUEUE_POLL = 5  # s between queue checks while waiting for the queues of an upload
 QUEUE_WAIT_MAX = datetime.timedelta(minutes=30)  # then run anyway; the timer catches the rest
 QUEUE_UNREADABLE_WAIT = 600  # s to wait instead when the queues are not readable
 # Upload -> EXIF -> thumbnails -> face detection -> face recognition: all empty = faces known.
@@ -774,9 +774,8 @@ class ImmichManager:
         self._video_task: asyncio.Task | None = None
         self._sync_task: asyncio.Task | None = None
         self._failed_this_scan: set[str] = set()  # failed videos wait for the next scan
-        # run on upload: webhook -> debounce -> wait for the Immich queues -> run
+        # run on upload: webhook -> wait for the Immich queues to empty -> run
         self._webhook_id: str | None = None
-        self._debounce = None
         self._waiter: asyncio.Task | None = None
         self._uploads = 0  # webhook calls since the last run
         self._upload: dict[str, Any] = {}  # on `sensor.immich_processing` as `upload`
@@ -791,6 +790,12 @@ class ImmichManager:
             self._state.setdefault(key, {})
         self._state.setdefault("trips", [])
         self._apply_config()
+        # what came in while HA was down (webhooks are lost then): one Sync when HA is up
+        async_at_started(self.hass, self._at_started)
+
+    @callback
+    def _at_started(self, _hass: HomeAssistant) -> None:
+        self.async_sync(force=False)
 
     def _apply_config(self) -> None:
         session = async_get_clientsession(self.hass)
@@ -841,9 +846,6 @@ class ImmichManager:
         if self._webhook_id:
             webhook.async_unregister(self.hass, self._webhook_id)
             self._webhook_id = None
-        if self._debounce:
-            self._debounce()
-            self._debounce = None
         if self._waiter and not self._waiter.done():
             self._waiter.cancel()
         self._waiter = None
@@ -876,7 +878,11 @@ class ImmichManager:
         workflows: dict[str, str] = self._state.setdefault("workflows", {})
         for user, api in self._apis.items():
             try:
-                result[user] = await self._save_workflow(api, on, url)
+                done = [
+                    await self._save_workflow(api, on, url, WORKFLOW_NAME, WORKFLOW_TRIGGER),
+                    await self._save_workflow(api, on, url, WORKFLOW_TAGGED_NAME, WORKFLOW_TAGGED_TRIGGER),
+                ]
+                result[user] = done[0] if done[0] == done[1] else " / ".join(done)
                 if on:
                     workflows[user] = result[user]
             except ImmichError as err:
@@ -897,19 +903,18 @@ class ImmichManager:
         self._notify()
 
     @staticmethod
-    async def _save_workflow(api: ImmichApi, on: bool, url: str | None) -> str:
-        existing = next(
-            (w for w in await api.workflows() if w.get("name") == WORKFLOW_NAME), None
-        )
+    async def _save_workflow(api: ImmichApi, on: bool, url: str | None, name: str, trigger: str) -> str:
+        existing = next((w for w in await api.workflows() if w.get("name") == name), None)
         if not on:
             if existing and existing.get("enabled"):
                 await api.save_workflow(existing["id"], {"enabled": False})
                 return "kapatıldı"
             return "yok" if existing is None else "kapalı"
         body = {
-            "trigger": WORKFLOW_TRIGGER,
-            "name": WORKFLOW_NAME,
-            "description": "Home Assistant gungors: yeni fotoğraflarda albümleri güncelle",
+            "trigger": trigger,
+            "name": name,
+            "description": "Home Assistant gungors: "
+            + ("yeni fotoğraflarda albümleri güncelle" if trigger == WORKFLOW_TRIGGER else "elle eklenen etiketleri izle"),
             "enabled": True,
             "steps": [{"method": WORKFLOW_STEP, "config": {"url": url, "method": "POST"}}],
         }
@@ -919,42 +924,98 @@ class ImmichManager:
     async def _async_webhook(
         self, hass: HomeAssistant, webhook_id: str, request: web.Request
     ) -> None:
-        """An upload: run once the uploads stop and Immich has found the faces."""
+        """An upload: wait for the Immich queues of the pipeline to empty, then run. A tag added in
+        Immich (`AssetTagged`): only the face page's queue is refreshed, nothing is run."""
+        payload: dict[str, Any] = {}
+        if request is not None:
+            try:
+                payload = await request.json()
+            except ValueError:
+                payload = {}
+        if payload.get("trigger") == WORKFLOW_TAGGED_TRIGGER:
+            await self._on_tagged(payload.get("data") or {})
+            return
         self._uploads += 1
         self._upload["son_yükleme"] = dt_util.utcnow().isoformat()
-        if self._debounce:
-            self._debounce()
-        self._debounce = async_call_later(hass, UPLOAD_DEBOUNCE, self._upload_settled)
-
-    @callback
-    def _upload_settled(self, _now: Any) -> None:
-        self._debounce = None
         if self._waiter and not self._waiter.done():
             return  # already waiting; it runs for these uploads too
-        self._waiter = self.hass.async_create_background_task(
+        self._waiter = hass.async_create_background_task(
             self._async_wait_and_run(), "gungors immich upload run"
         )
 
-    async def _async_wait_and_run(self) -> None:
-        """Wait until the Immich queues are empty twice in a row (faces known), then run."""
+    async def _on_tagged(self, data: dict[str, Any]) -> None:
+        """A photo got a tag in Immich (by us or by hand): with a `committed` tag it leaves the face
+        page's queue (the webhook carries the photo's tags, so no request to Immich)."""
+        from .immich_ui import load_rules  # noqa: PLC0415  (immich_ui imports this module)
+
+        asset = data.get("asset") if isinstance(data.get("asset"), dict) else data
+        asset_id = asset.get("id")
+        values = {t.get("value") for t in asset.get("tags") or [] if isinstance(t, dict)}
+        if not asset_id or not values:
+            return
+        try:
+            rules = await self.hass.async_add_executor_job(load_rules, self.hass)
+        except ValueError:
+            return
+        for rule_id, rule in rules.items():
+            recognize = (rule.get("run") or {}).get("recognize")
+            if not recognize or recognize.get("committed") not in values:
+                continue
+            queue = self._queues.get(rule_id, {})
+            if queue.pop(asset_id, None) is not None:
+                self._upload["etiket"] = self._upload.get("etiket", 0) + 1
+            session = (self._state.get("face_sessions") or {}).get(rule_id) or {}
+            if asset_id in session.get("visited", []):
+                session["visited"].remove(asset_id)
+        self._notify()
+
+    def _queue_note(self, state: str) -> None:
+        """Show on `sensor.immich_processing` (`upload`): what the wait for the queues is doing."""
+        self._upload["kuyruk"] = state
+        self.summary = {**self.summary, "upload": dict(self._upload)}
+        self._notify()
+
+    async def _async_wait_and_run(self, force: bool = False) -> None:
+        """Wait until the Immich queues are empty twice in a row (faces known), then run. Uploads
+        that arrive meanwhile keep the queues busy (the wait goes on) or, during the run, start
+        another round."""
         api = self._apis.get(self.owner)
-        start = dt_util.utcnow()
-        idle = 0
-        while api is not None and dt_util.utcnow() - start < QUEUE_WAIT_MAX:
-            busy = await api.queues_busy(PIPELINE_QUEUES)
-            if busy is None:
-                await asyncio.sleep(QUEUE_UNREADABLE_WAIT)
-                break
-            idle = 0 if busy else idle + 1
-            if idle >= 2:
-                break
-            await asyncio.sleep(QUEUE_POLL)
-        while self._running:
-            await asyncio.sleep(QUEUE_POLL)
-        await self.async_run()
+        while True:
+            start = dt_util.utcnow()
+            idle = 0
+            self._queue_note("bekleniyor")
+            while api is not None and dt_util.utcnow() - start < QUEUE_WAIT_MAX:
+                busy = await api.queues_busy(PIPELINE_QUEUES)
+                if busy is None:
+                    self._queue_note("okunamadı")
+                    await asyncio.sleep(QUEUE_UNREADABLE_WAIT)
+                    break
+                idle = 0 if busy else idle + 1
+                self._queue_note("dolu" if busy else "bekleniyor")
+                if idle >= 2:
+                    self._queue_note("boş")
+                    break
+                await asyncio.sleep(QUEUE_POLL)
+            if self.config["videos"].get("ml_url"):
+                self._queue_note("video taranıyor")
+                await self._scan_videos_first()  # the ML results are part of what the rules decide on
+                self._queue_note("boş")
+            while self._running:
+                await asyncio.sleep(QUEUE_POLL)
+            await self.async_run(force=force, scan_videos=False)
+            if not self._uploads:  # nothing arrived during the run
+                return
 
     async def _async_tick(self, _now: datetime.datetime) -> None:
-        await self.async_run()
+        """The timer pulls Partou (its daily time); what that uploads comes back as upload webhooks
+        and runs the rules. Without the upload workflows (`on_upload` off) it is a full run."""
+        if not self._webhook_id:
+            await self.async_run()
+            return
+        if self.config.get("partou") and self.writing and not self._running:
+            self.summary = {**self.summary, "partou": await self._run_partou(dt_util.utcnow(), False)}
+            await self._store.async_save(self._state)
+            self._notify()
 
     async def async_set_mode(self, mode: str, run: bool = True) -> None:
         self.mode = MODE_ALBUM if mode == MODE_TRASH else mode
@@ -993,55 +1054,36 @@ class ImmichManager:
         return result
 
     @callback
-    def async_sync(self) -> None:
-        """The Sync button: Immich face detection (Missing) and the video scan start together, the
-        run (rules, albums) follows when both are done (or after SYNC_WAIT_MAX, then partial)."""
-        if self.mode == MODE_OFF or self._running or (self._sync_task and not self._sync_task.done()):
+    def async_sync(self, force: bool = True) -> None:
+        """The Sync button (`force`: Partou outside its daily time too) and the start of HA: Partou
+        first, then the same wait as after an upload (Immich queues, video scan), then the rules."""
+        if (
+            self.mode == MODE_OFF or self._running
+            or (self._sync_task and not self._sync_task.done())
+            or (self._waiter and not self._waiter.done())
+        ):
             return
-        self._sync_task = self.hass.async_create_background_task(self._sync(), "gungors immich sync")
+        self._sync_task = self.hass.async_create_background_task(self._sync(force), "gungors immich sync")
 
     def _stage(self, stage: str) -> None:
         self.status = "çalışıyor"
         self.summary = {**self.summary, "sync": {**(self.summary.get("sync") or {}), "aşama": stage}}
         self._notify()
 
-    async def _sync(self) -> None:
+    async def _sync(self, force: bool = True) -> None:
         self._stage("kaynaklar")
-        await self._ensure_users()
-        partial = False
         try:
+            await self._ensure_users()
             if self.config.get("partou") and self.writing:  # sources first: what they bring is detected below
-                self.summary = {**self.summary, "partou": await self._run_partou(dt_util.utcnow(), True)}
-            self._stage("Immich yüz algılama ve video taraması")
-            if self.writing:
-                started = await self.async_detect_faces()  # `Missing`; a refusal (no admin key) is not fatal
-                self.summary = {**self.summary, "sync": {**(self.summary.get("sync") or {}), "algılama": started}}
-            if self.config["videos"].get("ml_url"):
-                self._start_video_scan()
-            api = self._apis.get(self.owner)
-            start = dt_util.utcnow()
-            idle = 0
-            while self.mode != MODE_OFF:
-                busy = await api.face_queue_busy() if api is not None else False
-                scanning = bool(self._video_task and not self._video_task.done())
-                idle = 0 if (busy or scanning) else idle + 1
-                if idle >= 2:
-                    break
-                if dt_util.utcnow() - start >= SYNC_WAIT_MAX:
-                    partial = True
-                    break
-                self._stage("Immich yüz algılama" if busy else "video taraması")
-                await asyncio.sleep(SYNC_POLL)
+                self.summary = {**self.summary, "partou": await self._run_partou(dt_util.utcnow(), force)}
         except ImmichError as err:
-            _LOGGER.warning("Immich sync wait failed: %s", err)
-        self._stage("kurallar")
-        await self.async_run(force=True)
-        if partial:
-            self.summary = {**self.summary, "sync": {"aşama": "kısmi: kuyruk hâlâ çalışıyor"}}
-            self._notify()
+            _LOGGER.warning("Immich sync sources failed: %s", err)
+        self._stage("Immich ve video işlemleri bekleniyor")
+        await self._async_wait_and_run(force=force)
 
-    async def async_run(self, force: bool = False) -> None:
-        """One run; `force` (gungors.immich_run) also checks Partou outside its daily time."""
+    async def async_run(self, force: bool = False, scan_videos: bool = True) -> None:
+        """One run; `force` (gungors.immich_run) also checks Partou outside its daily time.
+        `scan_videos` False: the video scan has been done before (run after an upload)."""
         if self.mode == MODE_OFF or self._running:
             return
         self._running = True
@@ -1065,7 +1107,7 @@ class ImmichManager:
             from .immich_ui import run_rules  # noqa: PLC0415  (immich_ui imports this module)
 
             summary["rules"] = await run_rules(self)
-            if self.config["videos"].get("ml_url"):
+            if scan_videos and self.config["videos"].get("ml_url"):
                 self._start_video_scan()
             if self.config["share_albums"]:
                 summary["shared"] = await self._run_share()
@@ -1320,7 +1362,8 @@ class ImmichManager:
         return set(self._state["partou"].get("assets", {}).values())
 
     async def _run_partou(self, now: datetime.datetime, force: bool) -> dict[str, Any]:
-        """Copy new Partou album items to the owner's library, into monthly albums.
+        """Copy new Partou album items to the owner's library (tag `source/partou`; the monthly
+        albums are the `monthly` rule, immich_ui.run_monthly).
 
         Once a day after `after` (local), or when forced. Writes in every mode but
         `Kapalı`. Each Partou id is uploaded once (`.storage`: Partou id -> Immich id).
@@ -1346,10 +1389,8 @@ class ImmichManager:
                 self._state["partou"]["_tagged"] = True
             for child in await api.children():
                 first = child.get("firstName") or child["id"]
-                prefix = conf["albums"].get(first) or f"{slug(first)}_partou"
                 items = await api.album(child["id"])
                 new = [i for i in items if i["id"] not in uploaded and i.get("fullSizeUrl")]
-                months: dict[str, set[str]] = {}
                 for item in reversed(new):  # oldest first
                     data = await api.download(item["fullSizeUrl"])
                     taken = None
@@ -1359,15 +1400,9 @@ class ImmichManager:
                     asset_id = await immich.upload(data, file_name(item), taken)
                     uploaded[item["id"]] = asset_id
                     await immich.tag_assets(tag, [asset_id])
-                    month = f"{prefix}_{MONTHS[taken.month - 1]}_{taken.year}"
-                    months.setdefault(month, set()).add(asset_id)
                     if len(uploaded) % 25 == 0:
                         await self._store.async_save(self._state)
-                for name, ids in sorted(months.items()):
-                    album_id = await self._album(f"partou:{name}", name, self.owner, True)
-                    await self._add(album_id, self.owner, ids)
-                result[first] = {"toplam": len(items), "yeni": len(new),
-                                 "albümler": sorted(months)}
+                result[first] = {"toplam": len(items), "yeni": len(new)}
             self._state["partou"]["_day"] = today
         except PartouError as err:
             _LOGGER.warning("Partou failed: %s", err)
@@ -1391,7 +1426,22 @@ class ImmichManager:
             self._video_worker(), "gungors immich video scan"
         )
 
-    async def _video_worker(self) -> None:
+    async def _scan_videos_first(self) -> None:
+        """The video scan to its end (waiting for one that is already running), before the rules."""
+        if self.mode == MODE_OFF or not self.config["videos"].get("ml_url"):
+            return
+        if not (self._video_task and not self._video_task.done()):
+            self._video_task = self.hass.async_create_background_task(
+                self._video_worker(tag=False), "gungors immich video scan"
+            )
+        try:
+            await self._video_task
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the rules still run on what is scanned
+            _LOGGER.exception("Video scan before the rules failed")
+
+    async def _video_worker(self, tag: bool = True) -> None:
         self._failed_this_scan = set()
         while self.mode != MODE_OFF and self.config["videos"].get("ml_url"):
             try:
@@ -1405,7 +1455,8 @@ class ImmichManager:
             self.summary = {**self.summary, "videos": result}
             self._notify()
             if not more:
-                await self._tag_scanned_videos()
+                if tag:  # the rules run once more for the newly scanned videos
+                    await self._tag_scanned_videos()
                 return
 
     async def _tag_scanned_videos(self) -> None:

@@ -340,7 +340,7 @@ async def test_setup_from_yaml(hass: HomeAssistant, monkeypatch) -> None:
     from homeassistant.setup import async_setup_component  # noqa: PLC0415
 
     server = FakeImmich()
-    monkeypatch.setattr("custom_components.gungors.immich.SYNC_POLL", 0)
+    monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)
     monkeypatch.setattr(
         "custom_components.gungors.immich.ImmichApi",
         lambda _session, _url, key, _user="": FakeApi(server, {"k1": "sercan", "k2": "melike"}[key]),
@@ -348,6 +348,8 @@ async def test_setup_from_yaml(hass: HomeAssistant, monkeypatch) -> None:
     config = {"gungors": {"immich": {"url": "http://immich",
                                      "users": {"sercan": "k1", "melike": "k2"}}}}
     assert await async_setup_component(hass, "gungors", config)
+    await hass.async_block_till_done()
+    await immich_module.async_get_manager(hass)._sync_task  # the Sync at the start of HA
     await hass.async_block_till_done()
     assert hass.states.get("select.immich") is None  # no mode switch any more
     assert hass.states.get("sensor.immich_processing").state == "tamam"
@@ -362,8 +364,8 @@ async def test_setup_from_yaml(hass: HomeAssistant, monkeypatch) -> None:
     await hass.services.async_call(
         "button", "press", {"entity_id": "button.immich_sync"}, blocking=True
     )
-    await immich_module.async_get_manager(hass)._sync_task  # Immich Missing + video scan, then the run
-    assert ("PUT", "/jobs/faceDetection", {"command": "start", "force": False}) in server.jobs
+    await immich_module.async_get_manager(hass)._sync_task  # wait for the Immich queues, then the run
+    assert not hasattr(server, "jobs")  # the Sync button no longer starts Immich's Missing jobs
     await hass.async_block_till_done()
     assert hass.states.get("sensor.immich_processing").attributes["last_run"] != before
 
@@ -716,19 +718,21 @@ async def test_on_upload_sets_up_one_workflow_per_user(setup, monkeypatch) -> No
     webhook_id = manager._state["webhook_id"]
     assert webhook_id in manager.hass.data["webhook"]
     for user in ("sercan", "melike"):
-        (workflow,) = server.workflows[user].values()
-        assert workflow["name"] == "gungors" and workflow["enabled"]
-        assert workflow["trigger"] == "AssetMetadataExtraction"
-        assert workflow["steps"] == [{
-            "method": "immich-plugin-core#webhook",
-            "config": {"url": f"http://192.168.0.221:8123/api/webhook/{webhook_id}", "method": "POST"},
-        }]
+        by_name = {w["name"]: w for w in server.workflows[user].values()}
+        assert set(by_name) == {"gungors", "gungors-tagged"} and all(w["enabled"] for w in by_name.values())
+        assert by_name["gungors"]["trigger"] == "AssetMetadataExtraction"
+        assert by_name["gungors-tagged"]["trigger"] == "AssetTagged"
+        for workflow in by_name.values():
+            assert workflow["steps"] == [{
+                "method": "immich-plugin-core#webhook",
+                "config": {"url": f"http://192.168.0.221:8123/api/webhook/{webhook_id}", "method": "POST"},
+            }]
     assert manager.summary["upload"]["workflow"] == {"sercan": "kuruldu", "melike": "kuruldu"}
     assert manager.summary["upload"]["adres"] == "http://192.168.0.221:8123"
 
     # again: the same workflow is updated, the webhook id stays
     await manager._async_setup_upload()
-    assert len(server.workflows["sercan"]) == 1
+    assert len(server.workflows["sercan"]) == 2
     assert manager._state["webhook_id"] == webhook_id
     assert manager.summary["upload"]["workflow"]["sercan"] == "güncellendi"
 
@@ -755,23 +759,42 @@ async def test_on_upload_without_workflow_permission(setup, monkeypatch) -> None
     manager._stop_upload()
 
 
-async def test_upload_runs_after_the_queues_are_empty_twice(setup, monkeypatch) -> None:
+async def test_upload_runs_as_soon_as_the_queues_are_empty_twice(setup, monkeypatch) -> None:
     manager, server = setup
     monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)
     runs: list[int] = []
 
-    async def fake_run(force: bool = False) -> None:
+    async def fake_run(force: bool = False, scan_videos: bool = True) -> None:
         runs.append(len(server.queue_states))
+        manager._uploads = 0
 
     monkeypatch.setattr(manager, "async_run", fake_run)
-    await manager._async_webhook(manager.hass, "id", None)
-    await manager._async_webhook(manager.hass, "id", None)
-    assert manager._uploads == 2 and manager._debounce is not None
     server.queue_states = [True, False, True, False, False, False]
-    manager._upload_settled(None)
+    await manager._async_webhook(manager.hass, "id", None)
+    await manager._async_webhook(manager.hass, "id", None)  # a second upload while waiting: one wait
+    assert manager._uploads == 2
     await manager._waiter
-    # busy, idle, busy, idle, idle -> run (one state left)
+    # busy, idle, busy, idle, idle -> run at once (one state left), no fixed delay
     assert runs == [1]
+    assert manager._upload["kuyruk"] == "boş" and manager.summary["upload"]["kuyruk"] == "boş"
+    assert "son_boşalma" not in manager._upload and "son_kontrol" not in manager._upload
+    manager._stop_upload()
+
+
+async def test_upload_during_the_run_starts_another_round(setup, monkeypatch) -> None:
+    manager, server = setup
+    monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)
+    runs: list[int] = []
+
+    async def fake_run(force: bool = False, scan_videos: bool = True) -> None:
+        runs.append(1)
+        manager._uploads = 1 if len(runs) == 1 else 0  # an upload arrives during the first run
+
+    monkeypatch.setattr(manager, "async_run", fake_run)
+    server.queue_states = [False] * 20
+    await manager._async_webhook(manager.hass, "id", None)
+    await manager._waiter
+    assert runs == [1, 1]
     manager._stop_upload()
 
 
@@ -780,7 +803,7 @@ async def test_upload_run_when_queues_unreadable(setup, monkeypatch) -> None:
     monkeypatch.setattr("custom_components.gungors.immich.QUEUE_UNREADABLE_WAIT", 0)
     runs: list[bool] = []
 
-    async def fake_run(force: bool = False) -> None:
+    async def fake_run(force: bool = False, scan_videos: bool = True) -> None:
         runs.append(True)
 
     monkeypatch.setattr(manager, "async_run", fake_run)
@@ -1434,3 +1457,78 @@ async def test_commit_reports_partial_failure_and_keeps_failed(rules_setup, hass
     manager._state["face_sessions"] = {"face": {"position": "a2", "visited": ["a2", "gone"]}}
     assert await commit_session(manager, run, "face") == {"written": 1, "failed": 1, "total": 2}
     assert manager._state["face_sessions"]["face"]["visited"] == ["gone"]  # retried at the next Save
+
+
+async def test_upload_scans_videos_before_the_rules_once(video_setup, monkeypatch) -> None:
+    manager, server = video_setup
+    monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)
+    order: list[str] = []
+
+    async def fake_videos(self_=None):
+        order.append("scan")
+        return {"bekleyen": 0}
+
+    async def fake_run(force: bool = False, scan_videos: bool = True) -> None:
+        order.append(f"run scan_videos={scan_videos}")
+        manager._uploads = 0
+
+    async def fake_scan(*a, **k):
+        order.append("scan")
+        manager._video_summary = {}
+
+    monkeypatch.setattr(manager, "_scan_videos_first", fake_scan)
+    monkeypatch.setattr(manager, "async_run", fake_run)
+    server.queue_states = [False] * 10
+    await manager._async_webhook(manager.hass, "id", None)
+    await manager._waiter
+    assert order == ["scan", "run scan_videos=False"]  # the ML results first, rules once, no second scan
+    assert manager._upload["kuyruk"] == "boş"
+    manager._stop_upload()
+
+
+async def test_scan_before_the_rules_does_not_run_the_rules_itself(video_setup, monkeypatch) -> None:
+    manager, server = video_setup
+    tagged: list[bool] = []
+
+    async def no_videos():
+        return {"bekleyen": 0}
+
+    async def fake_tag():
+        tagged.append(True)
+
+    monkeypatch.setattr(manager, "_run_videos", no_videos)
+    monkeypatch.setattr(manager, "_tag_scanned_videos", fake_tag)
+    await manager._scan_videos_first()
+    assert tagged == []  # the run after the scan runs the rules once
+    await manager._video_worker()  # the plain background scan still re-runs them
+    assert tagged == [True]
+
+
+async def test_tagged_webhook_takes_a_committed_photo_off_the_queue_without_a_run(rules_setup, hass) -> None:
+    manager, server = rules_setup
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(MERGED_YAML)
+    manager._queues["face"] = {"a1": "x", "a2": "y"}
+    manager._state["face_sessions"] = {"face": {"position": "a1", "visited": ["a1", "a2"]}}
+    runs: list[int] = []
+
+    async def fake_run(force: bool = False, scan_videos: bool = True) -> None:
+        runs.append(1)
+
+    manager.async_run = fake_run
+
+    class Req:
+        def __init__(self, body):
+            self.body = body
+
+        async def json(self):
+            return self.body
+
+    tagged = {"trigger": "AssetTagged", "type": "AssetV1",
+              "data": {"asset": {"id": "a1", "tags": [{"id": "t", "value": "rule/face_recognition/committed"}]}}}
+    await manager._async_webhook(hass, "id", Req(tagged))
+    assert set(manager._queues["face"]) == {"a2"} and manager._state["face_sessions"]["face"]["visited"] == ["a2"]
+    # a photo tagged with something else stays; no run is started either way
+    other = {"trigger": "AssetTagged", "data": {"asset": {"id": "a2", "tags": [{"value": "holiday"}]}}}
+    await manager._async_webhook(hass, "id", Req(other))
+    assert set(manager._queues["face"]) == {"a2"}
+    assert runs == [] and manager._uploads == 0 and manager._waiter is None

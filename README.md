@@ -584,11 +584,14 @@ through the Immich API, with one API key per Immich user (faces and photos are p
   user's API key, creates or updates a workflow named `gungors` in that user's Immich account
   (Immich workflows are per owner): trigger `AssetMetadataExtraction` (after EXIF, so trips
   have GPS), one step `immich-plugin-core#webhook` that POSTs to the webhook at HA's internal
-  URL. A webhook call starts a `UPLOAD_DEBOUNCE` (120 s) timer, restarted by each further call,
-  so a bulk upload is one run. Immich's workflow triggers fire before face recognition, so
-  gungors then waits until the `metadataExtraction`, `thumbnailGeneration`, `faceDetection` and
-  `facialRecognition` queues are empty on two checks in a row (`QUEUE_POLL` 60 s apart, at most
-  30 min; 10 min when the queues are not readable) and runs. A face Immich recognises later
+  URL. A webhook call starts one wait (further calls join it; no fixed delay). Immich's workflow
+  triggers fire before face recognition, so gungors checks the `metadataExtraction`,
+  `thumbnailGeneration`, `faceDetection` and `facialRecognition` queues every `QUEUE_POLL` (5 s)
+  and runs as soon as they are empty on two checks in a row (at most 30 min; 10 min when the
+  queues are not readable). An upload that arrives during the run starts another round. The wait
+  shows on `sensor.immich_processing` `upload` and on `sensor.immich_photo_queue`: `kuyruk`
+  (bekleniyor / dolu / boş / okunamadı). The video scan (`sensor.immich_video_queue`) runs after the
+  run and re-runs the rules when it is done, so the face page queue includes its result. A face Immich recognises later
   (deferred faces, a manual assignment) is picked up by the next run: the person rule searches
   all assets of the person every run. The timer keeps running (missed
   calls); with `on_upload` an hour is enough. Turning it off disables the workflows. The API
@@ -778,3 +781,15 @@ computed the queue (after a restart). The tags: `rule/face/by_person/<name>` and
 Trip tags (4.25.0): every trip's photos and videos also get `rule/trip/<trip name>`, `rule/trip/by_date/<year>`
 and `rule/trip/by_loc/<place>`: the trip's name split in its year and its place part (`ispanya_2026` ->
 `2026`, `ispanya`), next to the album: the tags are the way to browse trips without album folders. Written in every mode that writes (not `Deneme`).
+
+Sync redesign (4.28.0): the timer only pulls Partou (a full run if `on_upload` is off). `async_sync` runs at
+HA start (`force=False`, catches what was missed while HA was down) and on `button.immich_sync`; it no longer
+starts Immich's `Missing` face detection (`gungors.immich_detect_faces` stays as a service). Uploads wait for
+the Immich queues (polled every 5 s, idle twice), then the video scan, then one rule run; `sensor.immich_photo_queue`
+shows `kuyruk`. A second workflow `gungors-tagged` (trigger `AssetTagged`) takes a photo with the
+`committed` tag off the in-memory face queue without a run.
+
+Monthly rule (4.29.0): `run: {monthly: {prefix: kaan, source: partou}}` puts every photo and video tagged
+`source/<source>` (the owner's) into `<prefix>_<source>_<month>_<year>` (e.g. `kaan_partou_mart_2026`) by capture
+time (`fileCreatedAt`, local), add only, no tag written; existing albums are reused. The Partou source itself only
+downloads and tags (`source/partou`); its `albums` option is ignored.
