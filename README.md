@@ -849,3 +849,13 @@ counted in a trip and never put into any album. The trip index skips them as wel
 
 The round for new photos (4.35.3) ignores hidden and locked assets too: the video half of a newly uploaded
 motion photo no longer turns the round into a full run.
+
+### What is stored and what is asked from Immich (4.36.1)
+
+Immich is the truth, `.storage/gungors.immich` only remembers intent. Every run reads each album from Immich
+(`_album`) and compares its members with the share list, for every kind of album (person, trip, monthly):
+a changed share list takes effect at the next run, with no HA restart. Sharing only ever adds users. The trip
+record no longer keeps a second copy of the album id (`albums` is the only one). A full run forgets the scan
+records (`videos`) of videos that are gone, trashed or hidden (`rules.face["video kaydı silindi"]`).
+Kept on purpose: `added` (what gungors already put into an album: a photo you remove from an album by hand is
+not added again) and `partou` (each Partou item is uploaded once).
