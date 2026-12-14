@@ -793,3 +793,9 @@ Monthly rule (4.29.0): `run: {monthly: {prefix: kaan, source: partou}}` puts eve
 `source/<source>` (the owner's) into `<prefix>_<source>_<month>_<year>` (e.g. `kaan_partou_mart_2026`) by capture
 time (`fileCreatedAt`, local), add only, no tag written; existing albums are reused. The Partou source itself only
 downloads and tags (`source/partou`); its `albums` option is ignored.
+
+Album class (4.30.0): a rule in `immich_rules.yaml` makes albums only with `album: {share: [names]}` (the person
+albums of `face`, trip albums of `trip`, the monthly albums of `monthly`); without `album` it makes none (people
+are still found and counted). `share` names are matched to Immich users by name, first name or e-mail name (case
+ignored, read from `GET /users` each run, unknown names are logged); the owner is always a member. Add only,
+nobody is removed from an album. The global `share_albums` option still shares every album with all gungors users.

@@ -767,6 +767,7 @@ class ImmichManager:
         self._unsub = None
         self._running = False
         self._partou_writing = False  # Partou writes in every mode but `Kapalı`
+        self._immich_users: list[dict[str, Any]] | None = None
         self._shared_checked: set[str] = set()  # shared albums whose users were checked
         # live video scan queue (sensor.immich_video_queue), updated after each video
         self.video_queue: dict[str, Any] = {}
@@ -1102,6 +1103,7 @@ class ImmichManager:
                 user: {"hesap": self._accounts.get(user), "foto": len(self._index.get(user, {}))}
                 for user in self._apis
             }
+            self._immich_users = None  # users and sharing names are read again each run
             summary["people"], summary["people_users"] = await self._run_people()
             trips, summary["trips"] = await self._run_trips()
             from .immich_ui import run_rules  # noqa: PLC0415  (immich_ui imports this module)
@@ -1168,13 +1170,13 @@ class ImmichManager:
     def _added(self, album_id: str) -> set[str]:
         return set(self._state["added"].get(album_id, []))
 
-    async def _album(self, key: str, name: str, user: str, shared: bool) -> str | None:
-        """The managed album for `key` (created in write mode); None in dry run."""
+    async def _album(self, key: str, name: str, user: str, share: list[str]) -> str | None:
+        """The managed album for `key` (created in write mode), shared with the Immich user ids in
+        `share` (the rule's `album: {share: [...]}`); None in dry run."""
         api = self._apis[user]
         album_id = self._state["albums"].get(key)
         if album_id and (album := await api.album(album_id)) is not None:
-            if shared:
-                await self._ensure_shared(user, album)
+            await self._ensure_shared(user, album, share)
             return album_id
         album_id = None
         for album in await api.albums(name=name):
@@ -1187,23 +1189,53 @@ class ImmichManager:
         if album_id is None:
             if not self.writing:
                 return None
-            others = [uid for u, uid in self._user_ids.items() if u != user] if shared else []
-            album_id = (await api.create_album(name, others))["id"]
+            album_id = (await api.create_album(name, share))["id"]
         self._state["albums"][key] = album_id
-        if shared and (album := await api.album(album_id)) is not None:
-            await self._ensure_shared(user, album)
+        if (album := await api.album(album_id)) is not None:
+            await self._ensure_shared(user, album, share)
         return album_id
 
-    async def _ensure_shared(self, user: str, album: dict[str, Any]) -> None:
-        """Other users join a shared album as editors (they add their own assets to it).
+    async def album_share(self, rule_id: str) -> list[str] | None:
+        """The Immich user ids a rule's albums are shared with: its `album: {share: [names]}` in
+        immich_rules.yaml. None: the rule has no `album`, so it makes no album. A name is matched to
+        an Immich user by name, first name or e-mail name (case ignored); unknown names are logged."""
+        from .immich_ui import load_rules  # noqa: PLC0415  (immich_ui imports this module)
 
-        Also for an album found by name (made by hand) or created without its users.
+        try:
+            rules = await self.hass.async_add_executor_job(load_rules, self.hass)
+        except ValueError:
+            return None
+        album = (rules.get(rule_id) or {}).get("album")
+        if album is None:
+            return None
+        if self._immich_users is None:
+            self._immich_users = await self._apis[self.owner].request("GET", "/users") or []
+        mine = self._user_ids[self.owner]
+        ids: list[str] = []
+        for name in album["share"]:
+            key = str(name).strip().lower()
+            for user in self._immich_users:
+                full = str(user.get("name") or "").strip().lower()
+                mail = str(user.get("email") or "").split("@")[0].lower()
+                if key in (full, full.split(" ")[0] if full else "", mail):
+                    if user["id"] != mine and user["id"] not in ids:
+                        ids.append(user["id"])
+                    break
+            else:
+                _LOGGER.warning("Immich share name %s matches no Immich user", name)
+        return ids
+
+    async def _ensure_shared(self, user: str, album: dict[str, Any], share: list[str]) -> None:
+        """The users in `share` join the album as editors (they add their own assets to it).
+
+        Also for an album found by name (made by hand) or created without its users. Add only:
+        nobody is ever removed from an album.
         """
         if not self.writing or album["id"] in self._shared_checked:
             return
         members = {u.get("user", {}).get("id") for u in album.get("albumUsers") or []}
         members.add((album.get("owner") or {}).get("id") or album.get("ownerId"))
-        missing = [uid for u, uid in self._user_ids.items() if u != user and uid not in members]
+        missing = [uid for uid in share if uid not in members]
         if missing:
             await self._apis[user].share_album(album["id"], missing)
         self._shared_checked.add(album["id"])
@@ -1222,7 +1254,10 @@ class ImmichManager:
         result: dict[str, int] = {}
         found_by: dict[str, dict[str, str]] = {}
         for person, album_name in self.config["people"].items():
-            album_id = await self._album(f"person:{person}", album_name, self.owner, True)
+            share = await self.album_share("face")
+            # no `album` in the rule: no album (the people are still found and counted)
+            album_id = None if share is None else await self._album(
+                f"person:{person}", album_name, self.owner, share)
             new = 0
             found_by[album_name] = {}
             self._people_found[person] = {}
@@ -1293,8 +1328,9 @@ class ImmichManager:
             record["end"] = max(trip.end, _parse_time(record.get("end")) or trip.end).isoformat()
             record["closed"] = trip.closed
             album_id = record.get("album")
-            if album_id is None and self.writing:
-                album_id = await self._album(f"trip:{record['name']}", record["name"], self.owner, True)
+            share = await self.album_share("trip")
+            if album_id is None and self.writing and share is not None:
+                album_id = await self._album(f"trip:{record['name']}", record["name"], self.owner, share)
                 record["album"] = album_id
             new = 0
             for user, ids in trip.assets.items():
@@ -1698,8 +1734,8 @@ class ImmichManager:
             # totals (the album gets each video once; one removed by hand stays out); the unsure
             # ones are tagged for the recognition rule's page (immich_ui.run_recognition)
             matched[album_name] = sum(len(ids) for ids in sure.values())
-            if sure:
-                album_id = await self._album(f"person:{person}", album_name, self.owner, True)
+            if sure and (share := await self.album_share("face")) is not None:
+                album_id = await self._album(f"person:{person}", album_name, self.owner, share)
                 for user, ids in sure.items():
                     await self._add(album_id, user, ids)
             if unsure:

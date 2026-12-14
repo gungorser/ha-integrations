@@ -106,6 +106,11 @@ RULE_SCHEMA = vol.Schema({
     vol.Required("name"): cv.string,
     vol.Optional("description", default=""): cv.string,  # under the name on the rule's tile
     vol.Optional("icon", default="mdi:image-multiple"): cv.icon,
+    # the album class: a rule that writes this makes its albums (the person albums of `face`, a
+    # trip album of `trip`, the monthly albums of `monthly`) and shares them with the Immich users
+    # in `share` (by name, first name or e-mail name; the owner is always a member; add only).
+    # No `album`: the rule makes no album
+    vol.Optional("album"): vol.Schema({vol.Optional("share", default=list): [cv.string]}),
     # `dashboard: null`: no page and no tile on the Foto tab (settings and `run` only); left out:
     # the page of `defaults: dashboard:`
     vol.Optional("dashboard"): vol.Any(None, DASHBOARD_SCHEMA),
@@ -643,7 +648,9 @@ async def apply_action(
             if isinstance(action["assign_people"], dict):
                 tag = person_tag(action["assign_people"]["tag_prefix"], person)
                 await api.tag_assets((await api.tag_ids([tag]))[tag], [asset_id])
-            album_id = await manager._album(f"person:{person}", album_name, manager.owner, True)
+            if (share := await manager.album_share("face")) is None:  # the rule makes no album
+                continue
+            album_id = await manager._album(f"person:{person}", album_name, manager.owner, share)
             await manager._add(album_id, user, {asset_id})
     if action.get("trash"):
         mode = "trash"
@@ -772,8 +779,11 @@ async def commit_session(manager: ImmichManager, run: dict[str, Any], rule_id: s
         try:
             api, info = await _owner_api(manager, aid)
             user = next(u for u, a in manager._apis.items() if a is api)
+            share = await manager.album_share("face")
             for person in picked_people(manager, run, info["tags"]):
-                album_id = await manager._album(f"person:{person}", manager.config["people"][person], manager.owner, True)
+                if share is None:  # the rule makes no album
+                    break
+                album_id = await manager._album(f"person:{person}", manager.config["people"][person], manager.owner, share)
                 await manager._add(album_id, user, {aid})
             ready.setdefault(user, []).append(aid)
         except Exception:  # noqa: BLE001 - counted, the photo stays in the session
@@ -833,9 +843,12 @@ async def has_face(api: Any, asset_id: str) -> bool:
     return bool(info.get("people") or info.get("unassignedFaces"))
 
 
-async def run_monthly(manager: ImmichManager, run: dict[str, Any]) -> dict[str, int]:
+async def run_monthly(manager: ImmichManager, run: dict[str, Any], rule_id: str = "daily") -> dict[str, int]:
     """Photos and videos of a source (tag `source/<id>`, the owner's) into monthly albums named
     `<prefix>_<source>_<month>_<year>` by capture time. Add only."""
+    share = await manager.album_share(rule_id)
+    if share is None:  # no `album` in the rule: no album
+        return {"albümler": 0, "yeni": 0}
     api = manager._apis[manager.owner]
     tag = (await api.tag_ids([f"source/{run['source']}"]))[f"source/{run['source']}"]
     months: dict[str, set[str]] = {}
@@ -848,7 +861,7 @@ async def run_monthly(manager: ImmichManager, run: dict[str, Any]) -> dict[str, 
     added = 0
     for name, ids in sorted(months.items()):
         album_id = await manager._album(f"partou:{name}" if run["source"] == "partou" else f"monthly:{name}",
-                                        name, manager.owner, True)
+                                        name, manager.owner, share)
         added += await manager._add(album_id, manager.owner, ids)
     return {"albümler": len(months), "yeni": added}
 
@@ -869,7 +882,7 @@ async def run_rules(manager: ImmichManager) -> dict[str, Any]:
         if run is None:
             continue
         if "monthly" in run:
-            summary[rule_id] = await run_monthly(manager, run["monthly"])
+            summary[rule_id] = await run_monthly(manager, run["monthly"], rule_id)
             continue
         if "recognize" in run:
             if run["recognize"].get("faceless") and await manager._apis[manager.owner].face_queue_busy():

@@ -109,3 +109,18 @@ def _register_pin() -> None:
             ):
                 return False
             return await super().gw_request(request)
+
+
+from custom_components.gungors.immich import ImmichManager  # noqa: E402
+
+ORIG_ALBUM_SHARE = ImmichManager.album_share
+
+
+@pytest.fixture(autouse=True)
+def _albums_shared_with_everyone(monkeypatch):
+    """Tests of the album code do not write an immich_rules.yaml: every rule shares with all users."""
+
+    async def share(self, rule_id):
+        return [uid for u, uid in self._user_ids.items() if u != self.owner]
+
+    monkeypatch.setattr(ImmichManager, "album_share", share)

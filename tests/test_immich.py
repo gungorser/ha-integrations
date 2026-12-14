@@ -1532,3 +1532,33 @@ async def test_tagged_webhook_takes_a_committed_photo_off_the_queue_without_a_ru
     await manager._async_webhook(hass, "id", Req(other))
     assert set(manager._queues["face"]) == {"a2"}
     assert runs == [] and manager._uploads == 0 and manager._waiter is None
+
+
+async def test_album_class_shares_with_named_immich_users_and_no_album_without_it(
+    rules_setup, hass, monkeypatch
+) -> None:
+    from tests.conftest import ORIG_ALBUM_SHARE
+
+    manager, _ = rules_setup
+    monkeypatch.setattr(ImmichManager, "album_share", ORIG_ALBUM_SHARE)
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write("""
+rules:
+  face:
+    name: Yüz
+    album: {share: [Melike, halil, nobody]}
+  trip:
+    name: Gezi
+""")
+    manager._user_ids = {manager.owner: "u-sercan"}
+    me = "u-sercan"
+
+    async def users():
+        return [{"id": me, "name": "Sercan G", "email": "s@x"},
+                {"id": "u-melike", "name": "Melike Gungor", "email": "m@x"},
+                {"id": "u-halil", "name": "H", "email": "halil@x"}]
+
+    monkeypatch.setattr(manager._apis[manager.owner], "request",
+                        lambda method, path, **kw: users(), raising=False)
+    manager._immich_users = None
+    assert await manager.album_share("face") == ["u-melike", "u-halil"]
+    assert await manager.album_share("trip") is None
