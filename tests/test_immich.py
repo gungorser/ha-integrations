@@ -1010,6 +1010,8 @@ class TagApi(FakeApi):
         mine = [a for a in self.s.assets.values() if a["ownerId"] == f"id-{self.user}"]
         if "tagIds" in body:
             return [a for a in mine if any(a["id"] in self.tags.get(t[2:], ()) for t in body["tagIds"])]
+        if "personIds" in body:
+            return [a for a in mine if set(body["personIds"]) & a.get("_people", set())]
         return [a for a in mine if a["type"] == body.get("type", a["type"])]
 
     async def trash(self, ids, force=False):
@@ -1690,6 +1692,23 @@ async def _round(manager, *asset_ids: str) -> None:
     for aid in asset_ids:
         await manager._async_webhook(manager.hass, "id", _upload(aid))
     await manager._waiter
+
+
+async def test_full_run_puts_the_photos_named_by_hand_into_the_person_album(rules_setup, hass) -> None:
+    manager, server = rules_setup
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(NEW_ROUND_YAML)
+    server.people["sercan"] = [{"id": "pk", "name": "Kaan"}]
+    server.asset("seen", "sercan", t(1), HOME, people={"pk"}, faces=1)  # Immich knows Kaan here
+    server.asset("named", "sercan", t(2), HOME, faces=0)                # named by hand on the page
+    server.asset("other", "sercan", t(3), HOME, faces=0)
+    TagApi.tags["rule/face/by_person/kaan"] = {"named"}
+    await manager.async_run(force=True)
+    assert album_named(server, "Kaan")["_assets"] == {"seen", "named"}
+    for album in list(server.albums):  # the albums are deleted and made again by the next Sync
+        del server.albums[album]
+    manager._state["added"].clear()
+    await manager.async_run(force=True)
+    assert album_named(server, "Kaan")["_assets"] == {"seen", "named"}
 
 
 async def test_upload_round_processes_only_the_new_assets(rules_setup, hass, monkeypatch) -> None:

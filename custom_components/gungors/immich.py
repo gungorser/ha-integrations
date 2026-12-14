@@ -1424,9 +1424,12 @@ class ImmichManager:
         self, scope: dict[str, tuple[str, dict[str, Any]]] | None = None
     ) -> tuple[dict[str, int], dict[str, dict[str, str]]]:
         """New assets per person album, and per user what was found (for the sensor). `scope`: only
-        these assets (id -> (user, info)) are looked at, by the people Immich recognised on them."""
+        these assets (id -> (user, info)) are looked at, by the people Immich recognised on them. A full run
+        also takes the photos tagged with the person's tag by hand (`rule/face/by_person/<name>`)."""
         result: dict[str, int] = {}
         found_by: dict[str, dict[str, str]] = {}
+        prefix = await self._person_tag_prefix() if scope is None else None
+        tags: dict[str, dict[str, str]] = {}  # user -> tag name -> id, read once per run
         for person, album_name in self.config["people"].items():
             key = person.strip().casefold()
             found: dict[str, tuple[list[str], list[dict[str, Any]]]] = {}
@@ -1445,6 +1448,16 @@ class ImmichManager:
                             if a["id"] not in seen:
                                 seen.add(a["id"])
                                 assets.append(a)
+                    if prefix:  # the people named by hand on the recognition page carry the person tag
+                        if user not in tags:
+                            tags[user] = {t["value"]: t["id"] for t in await api.request("GET", "/tags") or []}
+                        from .immich_ui import person_tag  # noqa: PLC0415  (immich_ui imports this module)
+
+                        if (tag_id := tags[user].get(person_tag(prefix, person))):
+                            for a in self._own(user, await api.search({"tagIds": [tag_id]})):
+                                if a["id"] not in seen:
+                                    seen.add(a["id"])
+                                    assets.append(a)
                 else:
                     ids = []
                     assets = self._own(user, [
@@ -1471,6 +1484,16 @@ class ImmichManager:
                 found_by[album_name][user] = f"{len(ids)} kişi, {len(own)} foto" if ids else "kişi yok"
             result[album_name] = new
         return result, found_by
+
+    async def _person_tag_prefix(self) -> str | None:
+        """The face rule's `recognize.person_tag` (the tags of the people named on the recognition page)."""
+        from .immich_ui import load_rules  # noqa: PLC0415  (immich_ui imports this module)
+
+        try:
+            rules = await self.hass.async_add_executor_job(load_rules, self.hass)
+        except ValueError:
+            return None
+        return (((rules.get("face") or {}).get("run") or {}).get("recognize") or {}).get("person_tag")
 
     async def _run_trips(self) -> tuple[list[Trip], list[str]]:
         """The trips and their albums; an album that is gone is made again by name and gets the trip's

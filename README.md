@@ -890,3 +890,10 @@ forget the `added` memory and take back a photo removed from them by hand. Both 
 them true in the YAML. Person, trip and other albums keep respecting hand removals. An item of `daily` without
 `overrides_album` takes the `run.monthly` one of the YAML when it is the same source, else false. `yeni` of the albums
 counts what Immich really added.
+
+### Person albums also from the person tag (4.37.1)
+
+A full run (Sync, HA start) fills a person album from the people Immich recognised and also from the photos
+tagged by hand on the recognition page (`rule/face/by_person/<name>`, the face rule's `recognize.person_tag`, only
+when that tag exists; the tag is read, never created). Without it an album deleted and made again lost every
+person named by hand. Round after an upload still looks at the new photos' Immich people only. Add only.
