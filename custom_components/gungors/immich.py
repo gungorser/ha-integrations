@@ -818,6 +818,7 @@ class ImmichManager:
         self._webhook_id: str | None = None
         self._waiter: asyncio.Task | None = None
         self._fetching = False  # a source fetch is running
+        self._faces_at = -1e9  # monotonic time of the last face queue refresh (`faces_only`)
         self._uploads = 0  # webhook calls since the last run
         self._upload: dict[str, Any] = {}  # on `sensor.immich_processing` as `upload`
         # person -> user -> (Immich person ids, assets with that person); from the people run
@@ -1152,7 +1153,9 @@ class ImmichManager:
         self._stage("Immich ve video işlemleri bekleniyor")
         await self._async_wait_and_run(force=force, full=True)
 
-    async def async_run(self, force: bool = False, scan_videos: bool = True, only_new: bool = False) -> None:
+    async def async_run(
+        self, force: bool = False, scan_videos: bool = True, only_new: bool = False, faces_only: bool = False
+    ) -> None:
         """One run; `force` (gungors.immich_run) also checks Partou outside its daily time.
         `scan_videos` False: the video scan has been done before (run after an upload).
         `only_new`: the round after an upload webhook. The steps are the same as in a full run (Sync, HA
@@ -1163,6 +1166,9 @@ class ImmichManager:
         self._running = True
         self.status = "çalışıyor"
         self._notify()
+        if faces_only:  # the recognition page is opened: only its queue is made again
+            await self._run_faces_only()
+            return
         now = dt_util.utcnow()
         summary: dict[str, Any] = {"mode": self.mode}
         uploads, self._uploads = self._uploads, 0
@@ -1230,6 +1236,27 @@ class ImmichManager:
             summary["partou"] = self.summary["partou"]
         self.summary = summary if scope is None else {**self.summary, **summary}
         self._notify()
+
+    async def _run_faces_only(self) -> None:
+        """`async_run(faces_only=True)`: the recognition rules over the whole library (their queues), no
+        people, trips, other rules or sources. The caller has set `_running`."""
+        from .immich_ui import run_rules  # noqa: PLC0415  (immich_ui imports this module)
+
+        started = dt_util.utcnow()
+        try:
+            await self._ensure_users()
+            rules = await run_rules(self, only="recognize")
+            self.summary = {**self.summary, "rules": {**(self.summary.get("rules") or {}), **rules},
+                            "yüz_yenileme": {"süre": round((dt_util.utcnow() - started).total_seconds(), 1),
+                                             "son": started.isoformat()}}
+            self.status = "tamam"
+            self._faces_at = time.monotonic()
+        except ImmichError as err:
+            _LOGGER.warning("Immich recognition refresh failed: %s", err)
+            self.status = "hata"
+        finally:
+            self._running = False
+            self._notify()
 
     def _index_scope(self, scope: dict[str, tuple[str, dict[str, Any]]]) -> None:
         """The new assets into the position index (what a full run does with a search of the library)."""

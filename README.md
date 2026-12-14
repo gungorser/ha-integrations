@@ -897,3 +897,12 @@ A full run (Sync, HA start) fills a person album from the people Immich recognis
 tagged by hand on the recognition page (`rule/face/by_person/<name>`, the face rule's `recognize.person_tag`, only
 when that tag exists; the tag is read, never created). Without it an album deleted and made again lost every
 person named by hand. Round after an upload still looks at the new photos' Immich people only. Add only.
+
+### The recognition page makes its queue when it opens (4.37.2)
+
+`async_run(faces_only=True)` runs only the recognition rules over the whole library (the face queue), no
+sources, people, trips or other rules; one run at a time like every run. The websocket command
+`gungors/immich_refresh` (sent by the card when the page opens, card 1.11.0) calls it unless the last refresh is
+under 30 s old, waits for a run that is going on, and answers after at most 10 s (`refreshed` false: the page shows the
+queue it has). The menu shows no counts. Photos Immich's face detection has not reached yet are skipped as before
+("yüz kuyruğu dolu, sonra").
