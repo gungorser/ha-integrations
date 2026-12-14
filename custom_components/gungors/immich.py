@@ -758,14 +758,20 @@ PARTOU_TAG = "source/partou"  # on every photo and video the Partou source uploa
 
 
 def daily_items(saved: dict[str, Any], default: dict[str, Any]) -> list[dict[str, Any]]:
-    """The items of the `daily` rule: {source, prefix, share}. Saved `items` win; settings saved before
-    4.32.0 (`prefix`, `source`, `share` of the rule) are the Partou item as they were; else the YAML default."""
+    """The items of the `daily` rule: {source, prefix, share, overrides_immich}. Saved `items` win; settings
+    saved before 4.32.0 (`prefix`, `source`, `share` of the rule) are the Partou item as they were; else the
+    YAML default. `overrides_immich` (the source's photos are the truth: a pull and the albums repair what was
+    removed in Immich): an item without it takes the default's when it is the default's source, else off."""
     if isinstance(saved.get("items"), list):
-        return [i for i in saved["items"] if isinstance(i, dict) and i.get("source")]
-    legacy = {k: saved[k] for k in ("prefix", "source", "share") if saved.get(k) is not None}
-    if legacy:
-        return [{"source": default["source"], "prefix": default["prefix"], **legacy}]
-    return [{"source": default["source"], "prefix": default["prefix"]}]
+        items = [dict(i) for i in saved["items"] if isinstance(i, dict) and i.get("source")]
+    else:
+        legacy = {k: saved[k] for k in ("prefix", "source", "share") if saved.get(k) is not None}
+        items = [{"source": default["source"], "prefix": default["prefix"], **legacy}]
+    for item in items:
+        if "overrides_immich" not in item:
+            item["overrides_immich"] = item["source"] == default["source"] and bool(default.get("overrides_immich"))
+        item["overrides_immich"] = bool(item["overrides_immich"])
+    return items
 
 
 class ImmichManager:
@@ -1372,9 +1378,11 @@ class ImmichManager:
         if missing:
             await self._apis[user].share_album(album["id"], missing)
 
-    async def _add(self, album_id: str | None, user: str, ids: set[str]) -> int:
-        """Add the not yet added `ids` (owned by `user`); returns how many are new."""
-        new = sorted(ids - self._added(album_id)) if album_id else sorted(ids)
+    async def _add(self, album_id: str | None, user: str, ids: set[str], override: bool = False) -> int:
+        """Add the not yet added `ids` (owned by `user`); returns how many are new. `override`: what was
+        added before is not remembered, every id is added (Immich says `duplicate` for those already in the
+        album): a photo removed from the album by hand comes back."""
+        new = sorted(ids - (set() if override else self._added(album_id))) if album_id else sorted(ids)
         if not new or not self.writing or album_id is None:
             return len(new)
         done = await self._apis[user].add_to_album(album_id, new)
@@ -1532,6 +1540,21 @@ class ImmichManager:
     def _partou_ids(self) -> set[str]:
         return set(self._state["partou"].get("assets", {}).values())
 
+    async def _source_overrides(self, source: str) -> bool:
+        """The `overrides_immich` flag of the source's item in the `daily` list (Configure > Günlük, the YAML
+        default of `daily`): off for a source without an item or when the rules file is not readable."""
+        from .immich_ui import load_rules  # noqa: PLC0415  (immich_ui imports this module)
+
+        try:
+            rule = (await self.hass.async_add_executor_job(load_rules, self.hass)).get("daily") or {}
+        except ValueError:
+            return False
+        run = (rule.get("run") or {}).get("monthly")
+        if not run:
+            return False
+        return any(i["source"] == source and i["overrides_immich"]
+                   for i in daily_items(self.saved_settings("daily"), run))
+
     async def _partou_state(self, immich: ImmichApi, asset_id: str) -> str:
         """What Immich has of an uploaded Partou item that is not among the tagged ones: `etiketsiz` (there,
         no source/partou tag), `çöpte`, or `yok` (deleted for good)."""
@@ -1571,6 +1594,7 @@ class ImmichManager:
                     await immich.tag_assets(tag, sorted(uploaded.values()))
                 self._state["partou"]["_tagged"] = True
             await self._ensure_users()
+            override = await self._source_overrides("partou")
             present = {a["id"] for a in self._own(self.owner, await immich.search({"tagIds": [tag]}))}
             for child in await api.children():
                 first = child.get("firstName") or child["id"]
@@ -1587,7 +1611,7 @@ class ImmichManager:
                             todo.append(i)
                             continue
                         group = "adres yok"
-                    elif asset_id in present or not present:
+                    elif asset_id in present or not present or not override:
                         continue
                     else:
                         group = await self._partou_state(immich, asset_id)

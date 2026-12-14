@@ -869,5 +869,15 @@ downloaded and uploaded again (`yeniden yüklendi`), an asset that exists withou
 (`etiket eklendi`), an asset in the Immich trash is left alone (`çöpte`: trash a Partou photo you do not want, do
 not delete it for good, it would come back), an item the portal gives without a download address cannot be
 fetched (`adres yok`, tried again at every pull). `sensor.immich_processing` `summary.partou.<child>` holds the
-counts and `liste`: up to 25 lines `date file group` for the items that are not normal. This is a property of
-the source; the `daily` rule is not involved.
+counts and `liste`: up to 25 lines `date file group` for the items that are not normal. This repair runs only
+for a source whose item in the `daily` list has `overrides_immich` (below).
+
+### `overrides_immich` on a `daily` item (4.36.3)
+
+An item of the `daily` rule (`{source: partou, prefix: kaan, share: [...], overrides_immich: true}`; Configure >
+Günlük, a boolean in the item form) says that its source is the truth over what is done by hand in Immich:
+the item's monthly albums forget the `added` memory (a photo removed from `kaan_partou_<month>` is added again at
+the next run) and the pull repair above runs. Without it (default false) the memory keeps hand removals and the
+pull only uploads new items. It is per item, in the `daily` rule only: person albums, trips and Immich-owned albums
+never override (a photo removed from the Sercan album stays removed). An item without the key takes the
+`run.monthly.overrides_immich` of the rule's YAML when it is the same source, else false.

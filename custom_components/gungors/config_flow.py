@@ -589,7 +589,8 @@ class GungorsOptionsFlow(OptionsFlow):
                 found["items"] = [
                     {**i, "share": i.get("share", default_share or [])}
                     for i in daily_items(saved, {"source": default.get("source", "partou"),
-                                                 "prefix": default.get("prefix", "kaan")})
+                                                 "prefix": default.get("prefix", "kaan"),
+                                                 "overrides_immich": default.get("overrides_immich", False)})
                 ]
             if default_share is not None and found.get("people"):  # rows without `share` start from the YAML list
                 found["people"] = [{**row, "share": row.get("share", default_share)} for row in found["people"]]
