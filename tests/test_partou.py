@@ -87,7 +87,7 @@ async def setup(hass: HomeAssistant, monkeypatch):
     config = IMMICH_SCHEMA(
         {"url": "http://immich", "users": {"sercan": "k1", "melike": "k2"},
          "owner": "sercan", "people": {"Kaan": "Kaan"}, "trips": {"min_assets": 1},
-         "partou": {"username": "u", "password": "p", "after": "00:00"}}
+         "partou": {"username": "u", "password": "p"}}
     )
     manager = ImmichManager(hass, config)
     await manager.async_start()
@@ -169,21 +169,20 @@ async def test_uploads_skip_the_person_faceless_and_trip_rules(setup) -> None:
     assert album_named(server, "antalya_2025")["_assets"] == {"a1", "a2"}
 
 
-async def test_once_a_day_after_the_time(setup, freezer) -> None:
+async def test_pulled_every_interval(setup, freezer) -> None:
     manager, server, portal = setup
-    manager.config["partou"]["after"] = datetime.time(18, 0)
+    manager.config["partou"]["every"] = 3600
     manager.mode = MODE_DRY
     tz = dt_util.get_default_time_zone()
     freezer.move_to(datetime.datetime(2026, 11, 19, 17, 0, tzinfo=tz))
     await manager.async_run()
-    assert portal.logins == 0
-    freezer.move_to(datetime.datetime(2026, 11, 19, 18, 5, tzinfo=tz))
-    await manager.async_run()
+    assert portal.logins == 1
+    freezer.move_to(datetime.datetime(2026, 11, 19, 17, 30, tzinfo=tz))
     await manager.async_run()
     assert portal.logins == 1
     await manager.async_run(force=True)  # gungors.immich_run
     assert portal.logins == 2
-    freezer.move_to(datetime.datetime(2026, 11, 20, 18, 5, tzinfo=tz))
+    freezer.move_to(datetime.datetime(2026, 11, 19, 18, 45, tzinfo=tz))
     await manager.async_run()
     assert portal.logins == 3
 

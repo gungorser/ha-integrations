@@ -117,6 +117,7 @@ WORKFLOW_TRIGGER = "AssetMetadataExtraction"  # after EXIF (GPS for trips), befo
 WORKFLOW_STEP = "immich-plugin-core#webhook"
 WORKFLOW_TAGGED_NAME = "gungors-tagged"  # second workflow per user: a tag was added in Immich
 WORKFLOW_TAGGED_TRIGGER = "AssetTagged"
+PARTOU_CHECK = 600  # seconds between looks at whether a source is due
 QUEUE_POLL = 5  # s between queue checks while waiting for the queues of an upload
 QUEUE_WAIT_MAX = datetime.timedelta(minutes=30)  # then run anyway; the timer catches the rest
 QUEUE_UNREADABLE_WAIT = 600  # s to wait instead when the queues are not readable
@@ -184,12 +185,10 @@ IMMICH_SCHEMA = vol.Schema(
         vol.Required("url"): cv.url,
         vol.Required("users"): vol.All({cv.string: cv.string}, vol.Length(min=1)),
         vol.Optional("owner"): cv.string,
-        vol.Optional("scan_interval", default=600): vol.All(
-            vol.Coerce(int), vol.Any(0, vol.Range(min=60))
-        ),
+        vol.Optional("scan_interval"): vol.Coerce(int),  # obsolete (4.31.0): ignored
         vol.Optional("people", default={}): {cv.string: cv.string},
-        vol.Optional("share_albums", default=False): cv.boolean,
-        vol.Optional("on_upload", default=False): cv.boolean,
+        vol.Optional("share_albums"): cv.boolean,  # obsolete (4.31.0): a rule's `album: share` decides
+        vol.Optional("on_upload"): cv.boolean,  # obsolete (4.31.0): the webhook is always on
         vol.Optional("trips", default={}): vol.Schema(
             {
                 vol.Optional("distance_km", default=50): vol.Coerce(float),
@@ -218,7 +217,9 @@ IMMICH_SCHEMA = vol.Schema(
                 vol.Required("username"): cv.string,
                 vol.Required("password"): cv.string,
                 vol.Optional("albums", default={}): {cv.string: cv.string},
-                vol.Optional("after", default="18:00"): cv.time,
+                vol.Optional("after"): object,  # obsolete (4.31.0), see `every`
+                # how often the portal is pulled (seconds); the timer only pulls sources
+                vol.Optional("every", default=86400): vol.All(vol.Coerce(int), vol.Range(min=300)),
             }
         ),
         vol.Optional("videos", default={}): vol.Schema(
@@ -813,16 +814,15 @@ class ImmichManager:
             self._unsub()
             self._unsub = None
         self._upload = {}
-        if self.config.get("on_upload") or self._state.get("workflows"):
-            self.hass.async_create_background_task(
-                self._async_setup_upload(), "gungors immich workflows"
-            )
-        if not self.config["scan_interval"]:
+        self.hass.async_create_background_task(
+            self._async_setup_upload(), "gungors immich workflows"
+        )
+        if not self.config.get("partou"):
             return
         self._unsub = async_track_time_interval(
             self.hass,
             self._async_tick,
-            datetime.timedelta(seconds=self.config["scan_interval"]),
+            datetime.timedelta(seconds=PARTOU_CHECK),
             name="gungors immich",
         )
 
@@ -853,7 +853,7 @@ class ImmichManager:
 
     async def _async_setup_upload(self) -> None:
         """Webhook + one `gungors` workflow per user (on), or the workflows disabled (off)."""
-        on = bool(self.config.get("on_upload"))
+        on = True  # the webhook and the workflows are always on (4.31.0)
         url: str | None = None
         if on:
             webhook_id = self._state.get("webhook_id")
@@ -1010,9 +1010,6 @@ class ImmichManager:
     async def _async_tick(self, _now: datetime.datetime) -> None:
         """The timer pulls Partou (its daily time); what that uploads comes back as upload webhooks
         and runs the rules. Without the upload workflows (`on_upload` off) it is a full run."""
-        if not self._webhook_id:
-            await self.async_run()
-            return
         if self.config.get("partou") and self.writing and not self._running:
             self.summary = {**self.summary, "partou": await self._run_partou(dt_util.utcnow(), False)}
             await self._store.async_save(self._state)
@@ -1111,8 +1108,6 @@ class ImmichManager:
             summary["rules"] = await run_rules(self)
             if scan_videos and self.config["videos"].get("ml_url"):
                 self._start_video_scan()
-            if self.config["share_albums"]:
-                summary["shared"] = await self._run_share()
             if self.writing:
                 await self._store.async_save(self._state)
             self.status = "tamam"
@@ -1195,10 +1190,18 @@ class ImmichManager:
             await self._ensure_shared(user, album, share)
         return album_id
 
-    async def album_share(self, rule_id: str) -> list[str] | None:
-        """The Immich user ids a rule's albums are shared with: its `album: {share: [names]}` in
-        immich_rules.yaml. None: the rule has no `album`, so it makes no album. A name is matched to
-        an Immich user by name, first name or e-mail name (case ignored); unknown names are logged."""
+    def saved_settings(self, rule_id: str) -> dict[str, Any]:
+        """What the user saved for a rule in Configure > Immich (the entry's `immich_rules`)."""
+        for entry in self.hass.config_entries.async_entries(DOMAIN):
+            return (entry.options.get("immich_rules") or {}).get(rule_id) or {}
+        return {}
+
+    async def album_share(self, rule_id: str, person: str | None = None) -> list[str] | None:
+        """The Immich user ids a rule's albums are shared with. A rule makes albums only with an
+        `album:` in immich_rules.yaml (None: no album). The names come from what was saved in
+        Configure (the `share` setting of the rule, or of the person's row for `face`), else from the
+        default `album: {share: [..]}` of the YAML. A name is matched to an Immich user by name, first
+        name or e-mail name (case ignored); unknown names are logged."""
         from .immich_ui import load_rules  # noqa: PLC0415  (immich_ui imports this module)
 
         try:
@@ -1208,11 +1211,20 @@ class ImmichManager:
         album = (rules.get(rule_id) or {}).get("album")
         if album is None:
             return None
+        names = album["share"]
+        saved = self.saved_settings(rule_id)
+        if person is not None:
+            row = next((r for r in saved.get("people") or []
+                        if str((r or {}).get("name") or "").strip().lower() == person.strip().lower()), None)
+            if row is not None and row.get("share") is not None:
+                names = row["share"]
+        elif saved.get("share") is not None:
+            names = saved["share"]
         if self._immich_users is None:
             self._immich_users = await self._apis[self.owner].request("GET", "/users") or []
         mine = self._user_ids[self.owner]
         ids: list[str] = []
-        for name in album["share"]:
+        for name in names:
             key = str(name).strip().lower()
             for user in self._immich_users:
                 full = str(user.get("name") or "").strip().lower()
@@ -1254,7 +1266,7 @@ class ImmichManager:
         result: dict[str, int] = {}
         found_by: dict[str, dict[str, str]] = {}
         for person, album_name in self.config["people"].items():
-            share = await self.album_share("face")
+            share = await self.album_share("face", person)
             # no `album` in the rule: no album (the people are still found and counted)
             album_id = None if share is None else await self._album(
                 f"person:{person}", album_name, self.owner, share)
@@ -1372,26 +1384,6 @@ class ImmichManager:
             await self._apis[self.owner].rename_album(album_id, name)
         record["name"], record["base"] = name, base
 
-    async def _run_share(self) -> list[str]:
-        """Share every album a user owns with the other users (editors), except faceless ones."""
-        faceless = {aid for key, aid in self._state["albums"].items() if key.startswith("faceless:")}
-        lines: list[str] = []
-        for user, api in self._apis.items():
-            me = self._user_ids[user]
-            for album in await api.albums():
-                members = [u.get("user", {}).get("id") for u in album.get("albumUsers") or []]
-                if not members or members[0] != me or album["id"] in faceless:
-                    continue
-                if album.get("albumName") == OLD_FACELESS_ALBUM:
-                    continue
-                missing = [uid for uid in self._user_ids.values() if uid not in members]
-                if not missing:
-                    continue
-                if self.writing:
-                    await api.share_album(album["id"], missing)
-                lines.append(album.get("albumName") or album["id"])
-        return lines
-
     # partou
 
     def _partou_ids(self) -> set[str]:
@@ -1401,13 +1393,12 @@ class ImmichManager:
         """Copy new Partou album items to the owner's library (tag `source/partou`; the monthly
         albums are the `monthly` rule, immich_ui.run_monthly).
 
-        Once a day after `after` (local), or when forced. Writes in every mode but
+        Every `every` seconds (a day by default), or when forced. Writes in every mode but
         `Kapalı`. Each Partou id is uploaded once (`.storage`: Partou id -> Immich id).
         """
         conf = self.config["partou"]
-        local = dt_util.as_local(now)
-        today = local.date().isoformat()
-        if not force and (local.time() < conf["after"] or self._state["partou"].get("_day") == today):
+        last = _parse_time(self._state["partou"].get("_last"))
+        if not force and last and (now - last).total_seconds() < conf["every"]:
             return self.summary.get("partou") or {"durum": "bekliyor"}
         result: dict[str, Any] = {}
         tz = dt_util.get_default_time_zone()
@@ -1439,7 +1430,7 @@ class ImmichManager:
                     if len(uploaded) % 25 == 0:
                         await self._store.async_save(self._state)
                 result[first] = {"toplam": len(items), "yeni": len(new)}
-            self._state["partou"]["_day"] = today
+            self._state["partou"]["_last"] = now.isoformat()
         except PartouError as err:
             _LOGGER.warning("Partou failed: %s", err)
             result["hata"] = str(err)
@@ -1734,7 +1725,7 @@ class ImmichManager:
             # totals (the album gets each video once; one removed by hand stays out); the unsure
             # ones are tagged for the recognition rule's page (immich_ui.run_recognition)
             matched[album_name] = sum(len(ids) for ids in sure.values())
-            if sure and (share := await self.album_share("face")) is not None:
+            if sure and (share := await self.album_share("face", person)) is not None:
                 album_id = await self._album(f"person:{person}", album_name, self.owner, share)
                 for user, ids in sure.items():
                     await self._add(album_id, user, ids)

@@ -152,8 +152,8 @@ RULE_SCHEMA = vol.Schema({
         # by capture time (add only, no tag written)
         vol.Schema({
             vol.Required("monthly"): vol.Schema({
-                vol.Required("prefix"): cv.slug,
-                vol.Required("source"): cv.slug,
+                vol.Optional("prefix", default="kaan"): cv.slug,   # the rule's settings `prefix`/`source` win
+                vol.Optional("source", default="partou"): cv.slug,
             }),
         }),
         # recognition: the page's queue is computed (kept in memory): scanned videos inside a person's
@@ -648,7 +648,7 @@ async def apply_action(
             if isinstance(action["assign_people"], dict):
                 tag = person_tag(action["assign_people"]["tag_prefix"], person)
                 await api.tag_assets((await api.tag_ids([tag]))[tag], [asset_id])
-            if (share := await manager.album_share("face")) is None:  # the rule makes no album
+            if (share := await manager.album_share("face", person)) is None:  # the rule makes no album
                 continue
             album_id = await manager._album(f"person:{person}", album_name, manager.owner, share)
             await manager._add(album_id, user, {asset_id})
@@ -779,9 +779,8 @@ async def commit_session(manager: ImmichManager, run: dict[str, Any], rule_id: s
         try:
             api, info = await _owner_api(manager, aid)
             user = next(u for u, a in manager._apis.items() if a is api)
-            share = await manager.album_share("face")
             for person in picked_people(manager, run, info["tags"]):
-                if share is None:  # the rule makes no album
+                if (share := await manager.album_share("face", person)) is None:  # the rule makes no album
                     break
                 album_id = await manager._album(f"person:{person}", manager.config["people"][person], manager.owner, share)
                 await manager._add(album_id, user, {aid})
@@ -849,6 +848,8 @@ async def run_monthly(manager: ImmichManager, run: dict[str, Any], rule_id: str 
     share = await manager.album_share(rule_id)
     if share is None:  # no `album` in the rule: no album
         return {"albümler": 0, "yeni": 0}
+    saved = manager.saved_settings(rule_id)
+    run = {**run, **{k: str(saved[k]).strip() for k in ("prefix", "source") if saved.get(k)}}
     api = manager._apis[manager.owner]
     tag = (await api.tag_ids([f"source/{run['source']}"]))[f"source/{run['source']}"]
     months: dict[str, set[str]] = {}
