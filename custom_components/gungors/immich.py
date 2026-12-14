@@ -1229,6 +1229,8 @@ class ImmichManager:
             if len(ids) > NEW_MAX:
                 return False
             infos = await self._timed(steps, "foto bilgisi", self._asset_infos(ids)) if ids else {}
+            # the hidden video half of a motion photo is no asset of its own: it does not start a full run
+            infos = {i: v for i, v in infos.items() if v[1].get("visibility", "timeline") not in ("hidden", "locked")}
             if any(info.get("type") == "VIDEO" for _, info in infos.values()):
                 return False  # videos wait for the scan result: the full run decides
             from .immich_ui import run_rules_new  # noqa: PLC0415  (immich_ui imports this module)
