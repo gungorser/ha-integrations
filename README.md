@@ -839,3 +839,9 @@ everything.
 A full run (Sync button, HA start) checks that each trip's album still exists. A deleted one is made again
 under the same name, shared as the `trip` rule says, and the trip's photos are added again (add only). The
 rounds for new photos do not check this.
+
+### Motion photos (4.35.2)
+
+An Android motion photo is two Immich assets: the still and its hidden video half. Every search result of every
+rule goes through `ImmichManager._own`, which drops hidden and locked assets, so the video half is never
+counted in a trip and never put into any album. The trip index skips them as well.

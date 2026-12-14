@@ -478,7 +478,10 @@ def _parse_time(value: str | None) -> datetime.datetime | None:
 
 
 def point_from_asset(user: str, asset: dict[str, Any]) -> Point | None:
-    """Asset JSON (with exifInfo) -> Point; None without a capture time."""
+    """Asset JSON (with exifInfo) -> Point; None without a capture time, and for a hidden or locked
+    asset (the video half of an Android motion photo lives inside its still: it is no photo of its own)."""
+    if asset.get("visibility", "timeline") in ("hidden", "locked"):
+        return None
     time = _parse_time(asset.get("fileCreatedAt"))
     if time is None:
         return None
@@ -1300,11 +1303,10 @@ class ImmichManager:
             assets = self._own(user, await api.search(body))
             index = {} if full else self._index.setdefault(user, {})
             for asset in assets:
-                if asset.get("isTrashed"):
-                    index.pop(asset["id"], None)
-                    continue
-                point = point_from_asset(user, asset)
-                if point is not None and point.id not in partou:
+                point = None if asset.get("isTrashed") else point_from_asset(user, asset)
+                if point is None:
+                    index.pop(asset["id"], None)  # trashed, hidden (a motion photo's video half) or no time
+                elif point.id not in partou:
                     index[point.id] = point
             self._index[user] = index
         if full:
@@ -1312,9 +1314,14 @@ class ImmichManager:
         self._last_scan = now
 
     def _own(self, user: str, assets: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Only the user's own assets: a search also returns a partner's shared ones."""
+        """Only the user's own, visible assets: a search also returns a partner's shared ones and the
+        hidden video half of an Android motion photo (it lives inside its still and must never be put
+        into an album of its own). Every search result of every rule passes here."""
         me = self._user_ids[user]
-        return [a for a in assets if a.get("ownerId") in (None, me)]
+        return [
+            a for a in assets
+            if a.get("ownerId") in (None, me) and a.get("visibility", "timeline") not in ("hidden", "locked")
+        ]
 
     # albums
 

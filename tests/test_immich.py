@@ -348,6 +348,27 @@ async def test_trip_album_renamed_when_closed(setup) -> None:
     assert album_named(server, "ispanya_2025")["_assets"] == {"a1", "v2", "v3", "v4", "v5"}
 
 
+async def test_hidden_video_half_of_a_motion_photo_stays_out_of_the_trip_album(setup) -> None:
+    manager, server = setup
+    for day in range(1, 5):
+        server.asset(f"a{day}", "sercan", t(day), ANTALYA, country="Turkey", state="Antalya")
+    server.asset("half", "sercan", t(2), ANTALYA, kind="VIDEO", country="Turkey", state="Antalya", visibility="hidden")
+    server.asset("h", "sercan", t(6), HOME)
+    manager.mode = MODE_ALBUM
+    await manager.async_run()
+    assert album_named(server, "antalya_2025")["_assets"] == {"a1", "a2", "a3", "a4"}
+
+
+async def test_hidden_assets_are_dropped_from_every_search_result(setup) -> None:
+    manager, server = setup
+    server.asset("a", "sercan", t(1), ANTALYA)
+    server.asset("half", "sercan", t(1), ANTALYA, kind="VIDEO", visibility="hidden")
+    server.asset("lock", "sercan", t(1), ANTALYA, visibility="locked")
+    await manager._ensure_users()
+    found = manager._own("sercan", list(server.assets.values()))
+    assert [a["id"] for a in found] == ["a"]
+
+
 async def test_deleted_trip_album_is_made_again_by_a_full_run(setup) -> None:
     manager, server = setup
     for day in range(1, 5):
