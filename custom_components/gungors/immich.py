@@ -1143,7 +1143,7 @@ class ImmichManager:
             # People, trips and the rules do not use each other's results: they run side by side.
             (summary["people"], summary["people_users"]), (trips, summary["trips"]), summary["rules"] = await asyncio.gather(
                 self._timed(steps, "kişiler", self._run_people()),
-                self._timed(steps, "geziler", self._run_trips()),
+                self._timed(steps, "geziler", self._run_trips(verify=True)),
                 self._timed(steps, "kurallar", run_rules(self)),
             )
             summary["süre_yüz"] = dict(self.face_timing)
@@ -1451,7 +1451,9 @@ class ImmichManager:
             result[album_name] = new
         return result, found_by
 
-    async def _run_trips(self) -> tuple[list[Trip], list[str]]:
+    async def _run_trips(self, verify: bool = False) -> tuple[list[Trip], list[str]]:
+        """`verify`: also look whether each trip's album still exists (a full run); a deleted one is made
+        again by name and gets the trip's photos again (add only)."""
         conf = self.config["trips"]
         detail = {**DEFAULT_DETAIL, **conf["detail"]}
         points = [p for index in self._index.values() for p in index.values()]
@@ -1497,6 +1499,10 @@ class ImmichManager:
             record["closed"] = trip.closed
             album_id = record.get("album")
             share = await self.album_share("trip")
+            if album_id and verify and self.writing and share is not None \
+                    and await self._apis[self.owner].album(album_id) is None:
+                self._state["added"].pop(album_id, None)
+                album_id = record["album"] = None
             if album_id is None and self.writing and share is not None:
                 album_id = await self._album(f"trip:{record['name']}", record["name"], self.owner, share)
                 record["album"] = album_id
