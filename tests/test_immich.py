@@ -369,6 +369,25 @@ async def test_hidden_assets_are_dropped_from_every_search_result(setup) -> None
     assert [a["id"] for a in found] == ["a"]
 
 
+async def test_a_changed_share_list_reaches_the_trip_album_at_once(setup, monkeypatch) -> None:
+    manager, server = setup
+    ids = ["id-melike"]
+
+    async def share(self, rule_id, person=None, names=None):
+        return list(ids)
+
+    monkeypatch.setattr(immich_module.ImmichManager, "album_share", share)
+    for day in range(1, 5):
+        server.asset(f"a{day}", "sercan", t(day), ANTALYA, country="Turkey", state="Antalya")
+    server.asset("h", "sercan", t(6), HOME)
+    manager.mode = MODE_ALBUM
+    await manager.async_run()
+    assert "id-halil" not in album_named(server, "antalya_2025")["_users"]
+    ids.append("id-halil")  # Settings: a name was added to the share list
+    await manager.async_run()  # same HA run, existing album
+    assert "id-halil" in album_named(server, "antalya_2025")["_users"]
+
+
 async def test_deleted_trip_album_is_made_again_by_a_full_run(setup) -> None:
     manager, server = setup
     for day in range(1, 5):
@@ -1712,6 +1731,19 @@ async def test_round_judges_an_asset_again_and_repairs_a_deleted_trip_album(rule
     assert "old" not in manager._queues["face"]  # judged again: it left the queue
     assert album_named(server, "antalya_2025")["_assets"] == {"a1", "a2", "a3", "a4"}  # the album is back
     manager._stop_upload()
+
+
+async def test_full_run_forgets_the_scan_of_a_gone_or_hidden_video(rules_setup, hass, monkeypatch) -> None:
+    manager, server = rules_setup
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(NEW_ROUND_YAML)
+    server.asset("v", "sercan", t(1), HOME, kind="VIDEO")
+    server.asset("hid", "sercan", t(2), HOME, kind="VIDEO", visibility="hidden")
+    manager._state["videos"].update({
+        "v": {"u": "sercan", "faces": 1}, "hid": {"u": "sercan", "faces": 1}, "gone": {"u": "sercan", "faces": 1},
+    })
+    await manager.async_run(force=True)
+    assert set(manager._state["videos"]) == {"v"}
+    assert manager.summary["rules"]["face"]["video kaydı silindi"] == 2
 
 
 async def test_upload_round_is_the_full_run_on_fewer_assets(rules_setup, hass, monkeypatch) -> None:

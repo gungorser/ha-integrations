@@ -1040,6 +1040,12 @@ async def run_recognition(
         answered |= skipped  # not asked, not scanned for faces, no person tag
         sure: dict[str, set[str]] = {}
         videos = found_ids(await api.search({"type": "VIDEO"}))  # not trashed or deleted since the scan
+        if scope is None and videos:  # Immich is the truth: the scan record of a gone or hidden video goes
+            gone = [aid for aid, r in scans.items() if r.get("u") == user and aid not in videos]
+            for aid in gone:
+                del scans[aid]
+            if gone:
+                counts["video kaydı silindi"] += len(gone)
         for aid, record in scans.items():
             if record.get("u") != user or "faces" not in record or aid not in videos or not in_scope(aid):
                 continue

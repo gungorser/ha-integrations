@@ -793,7 +793,6 @@ class ImmichManager:
         self._new_ids: set[str] = set()  # assets of the upload webhooks not processed yet
         self._unknown_uploads = False  # a webhook without an asset id
         self._last_new: datetime.datetime | None = None  # last round of new assets
-        self._shared_checked: set[str] = set()  # shared albums whose users were checked
         # live video scan queue (sensor.immich_video_queue), updated after each video
         self.video_queue: dict[str, Any] = {}
         self._video_summary: dict[str, Any] = {}
@@ -1160,7 +1159,7 @@ class ImmichManager:
             # People, trips and the rules do not use each other's results: they run side by side.
             (summary["people"], people_users), (trips, summary["trips"]), summary["rules"] = await asyncio.gather(
                 self._timed(steps, "kişiler", self._run_people(scope)),
-                self._timed(steps, "geziler", self._run_trips(verify=True)),
+                self._timed(steps, "geziler", self._run_trips()),
                 self._timed(steps, "kurallar", run_rules(self, scope=scope)),
             )
             if scope is None:
@@ -1291,6 +1290,8 @@ class ImmichManager:
         if album_id and (album := await api.album(album_id)) is not None:
             await self._ensure_shared(user, album, share)
             return album_id
+        if album_id:  # the stored album is gone from Immich: what was added to it is forgotten too
+            self._state["added"].pop(album_id, None)
         album_id = None
         for album in await api.albums(name=name):
             if album.get("albumName") == name and (
@@ -1359,16 +1360,16 @@ class ImmichManager:
         """The users in `share` join the album as editors (they add their own assets to it).
 
         Also for an album found by name (made by hand) or created without its users. Add only:
-        nobody is ever removed from an album.
+        nobody is ever removed from an album. Asked from Immich every time (the album was just read
+        from it): a changed share list takes effect at the next run, in every kind of album.
         """
-        if not self.writing or album["id"] in self._shared_checked:
+        if not self.writing:
             return
         members = {u.get("user", {}).get("id") for u in album.get("albumUsers") or []}
         members.add((album.get("owner") or {}).get("id") or album.get("ownerId"))
         missing = [uid for uid in share if uid not in members]
         if missing:
             await self._apis[user].share_album(album["id"], missing)
-        self._shared_checked.add(album["id"])
 
     async def _add(self, album_id: str | None, user: str, ids: set[str]) -> int:
         """Add the not yet added `ids` (owned by `user`); returns how many are new."""
@@ -1430,9 +1431,9 @@ class ImmichManager:
             result[album_name] = new
         return result, found_by
 
-    async def _run_trips(self, verify: bool = False) -> tuple[list[Trip], list[str]]:
-        """`verify`: also look whether each trip's album still exists (a full run); a deleted one is made
-        again by name and gets the trip's photos again (add only)."""
+    async def _run_trips(self) -> tuple[list[Trip], list[str]]:
+        """The trips and their albums; an album that is gone is made again by name and gets the trip's
+        photos again (add only)."""
         conf = self.config["trips"]
         detail = {**DEFAULT_DETAIL, **conf["detail"]}
         points = [p for index in self._index.values() for p in index.values()]
@@ -1476,15 +1477,13 @@ class ImmichManager:
             record["start"] = min(trip.start, _parse_time(record.get("start")) or trip.start).isoformat()
             record["end"] = max(trip.end, _parse_time(record.get("end")) or trip.end).isoformat()
             record["closed"] = trip.closed
-            album_id = record.get("album")
+            key = f"trip:{record['name']}"
+            if (hint := record.pop("album", None)) and key not in self._state["albums"]:
+                self._state["albums"][key] = hint  # records of older versions kept the album id themselves
             share = await self.album_share("trip")
-            if album_id and verify and self.writing and share is not None \
-                    and await self._apis[self.owner].album(album_id) is None:
-                self._state["added"].pop(album_id, None)
-                album_id = record["album"] = None
-            if album_id is None and self.writing and share is not None:
-                album_id = await self._album(f"trip:{record['name']}", record["name"], self.owner, share)
-                record["album"] = album_id
+            album_id = None
+            if self.writing and share is not None:  # asked from Immich every run: made again when gone
+                album_id = await self._album(key, record["name"], self.owner, share)
             new = 0
             for user, ids in trip.assets.items():
                 new += await self._add(album_id, user, ids)
@@ -1516,13 +1515,15 @@ class ImmichManager:
 
     async def _rename_trip(self, record: dict[str, Any], name: str, base: str) -> None:
         """Rename a trip album that nobody renamed by hand."""
-        album_id = record.get("album")
+        old_key = f"trip:{record['name']}"
+        album_id = self._state["albums"].get(old_key)
         if album_id and self.writing:
             album = await self._apis[self.owner].album(album_id)
             if album is None or album.get("albumName") != record["name"]:
                 record["base"] = base  # renamed by hand (or gone): keep it
                 return
             await self._apis[self.owner].rename_album(album_id, name)
+            self._state["albums"][f"trip:{name}"] = self._state["albums"].pop(old_key)
         record["name"], record["base"] = name, base
 
     # partou
