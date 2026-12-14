@@ -2,7 +2,7 @@
 
 - `button.evi_senkronla` (config entry, on the integration's service device): the whole-house
   sync, every device to the `on_sync` of the layer on its top (`gungors.sync`).
-- `button.immich_sync` ("Immich senkronla", same device, unavailable while Immich is not
+- `button.immich_fetch_<source>` ("<Source> çek": fetch that source now, see README), `button.immich_sync` ("Immich senkronla", same device, unavailable while Immich is not
   configured): the whole Immich Sync, what `gungors.immich_run` does.
 """
 from __future__ import annotations
@@ -23,7 +23,16 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     """The sync buttons, on the integration's page (its service device)."""
-    async_add_entities([HouseSyncButton(entry), ImmichSyncButton(entry)])
+    from .immich_ui import load_sources  # noqa: PLC0415
+
+    try:
+        sources = await hass.async_add_executor_job(load_sources, hass)
+    except ValueError:  # no readable rules file: the one source there is
+        sources = {"partou": {"name": "Partou"}}
+    async_add_entities([
+        HouseSyncButton(entry), ImmichSyncButton(entry),
+        *(ImmichFetchButton(entry, sid, src.get("name", sid)) for sid, src in sources.items()),
+    ])
 
 
 class HouseSyncButton(ButtonEntity):
@@ -70,3 +79,29 @@ class ImmichSyncButton(ButtonEntity):
         manager = async_get_manager(self.hass)
         if manager is not None:
             manager.async_sync()
+
+
+class ImmichFetchButton(ButtonEntity):
+    """Fetch the content of one source now (the source's own Fetch, what its timer does too)."""
+
+    _attr_icon = "mdi:cloud-download"
+
+    def __init__(self, entry: ConfigEntry, source: str, name: str) -> None:
+        self._source = source
+        self._attr_name = f"{name} çek"
+        self._attr_unique_id = f"immich_fetch_{source}"
+        self.entity_id = f"button.immich_fetch_{source}"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name="Gungor Customizations",
+            entry_type=DeviceEntryType.SERVICE,
+        )
+
+    @property
+    def available(self) -> bool:
+        return async_get_manager(self.hass) is not None
+
+    async def async_press(self) -> None:
+        manager = async_get_manager(self.hass)
+        if manager is not None:
+            manager.async_fetch(self._source)

@@ -872,12 +872,21 @@ fetched (`adres yok`, tried again at every pull). `sensor.immich_processing` `su
 counts and `liste`: up to 25 lines `date file group` for the items that are not normal. This repair runs only
 for a source whose item in the `daily` list has `overrides_source` (below).
 
-### Override flags (4.36.4)
+### Fetch button and override flags (4.37.0)
 
-Two flags, two things. `overrides_source` (on an item of the `daily` list: `{source: partou, prefix: kaan,
-share: [...], overrides_source: true}`): the source's photos and videos are the truth, so the pull repair above runs
-for it. `overrides_album` (the `album:` block of a rule, `album: {share: [...], overrides_album: true}`, and per `daily`
-item): the rule's albums forget the `added` memory and take back a photo removed from them by hand. Both default to
-false; only the Partou `daily` item sets them true in the YAML, person, trip and other albums keep respecting hand
-removals. An item without a flag takes the `run.monthly` flag of the YAML when it is the same source. `yeni` of
-the albums counts what Immich really added (a photo already in the album is not counted).
+Each source has a Fetch button (`button.immich_fetch_<source>`, "Partou çek"): it pulls the content of that source
+now. The source's timer (`every`) does the same, one code path. The Sync button and the start of HA no longer
+fetch; what a fetch uploads comes back as Immich upload webhooks and starts the normal round, what it only repaired
+(a tag added) gets the monthly albums run right after the fetch. A fetch does not start while a run, a Sync or another
+fetch is going on. Its report is `summary.partou` (per child `toplam`, `yeni`, `yeniden yüklendi`, `etiket eklendi`,
+`çöpte`, `adres yok`, `liste`, and `son`, the time of the fetch); it is kept in `.storage` and stays through every
+later round and a restart.
+
+Two flags, two things. `overrides_source` is a property of the source (Configure > Kaynaklar > Partou, default from
+`sources:` in the YAML): the portal is the truth, so the fetch repairs the difference described above (a photo deleted
+for good in Immich is uploaded again at every fetch; trash it instead to keep it away). `overrides_album` (the
+`album:` block of a rule, `album: {share: [...], overrides_album: true}`, and per `daily` item): the rule's albums
+forget the `added` memory and take back a photo removed from them by hand. Both default to false; only Partou sets
+them true in the YAML. Person, trip and other albums keep respecting hand removals. An item of `daily` without
+`overrides_album` takes the `run.monthly` one of the YAML when it is the same source, else false. `yeni` of the albums
+counts what Immich really added.

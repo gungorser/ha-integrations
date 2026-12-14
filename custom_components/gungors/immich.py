@@ -223,6 +223,8 @@ IMMICH_SCHEMA = vol.Schema(
                 vol.Optional("after"): object,  # obsolete (4.31.0), see `every`
                 # how often the portal is pulled (seconds); the timer only pulls sources
                 vol.Optional("every", default=86400): vol.All(vol.Coerce(int), vol.Range(min=300)),
+                # the portal is the truth: a fetch repairs what is missing in Immich (absent: the YAML default)
+                vol.Optional("overrides_source"): cv.boolean,
             }
         ),
         vol.Optional("videos", default={}): vol.Schema(
@@ -759,15 +761,14 @@ def async_get_manager(hass: HomeAssistant) -> ImmichManager | None:
 PARTOU_TAG = "source/partou"  # on every photo and video the Partou source uploaded
 
 
-OVERRIDES = ("overrides_source", "overrides_album")
+OVERRIDES = ("overrides_album",)
 
 
 def daily_items(saved: dict[str, Any], default: dict[str, Any]) -> list[dict[str, Any]]:
-    """The items of the `daily` rule: {source, prefix, share, overrides_source, overrides_album}. Saved `items` win; settings
+    """The items of the `daily` rule: {source, prefix, share, overrides_album}. Saved `items` win; settings
     saved before 4.32.0 (`prefix`, `source`, `share` of the rule) are the Partou item as they were; else the
-    YAML default. `overrides_source` (the source's photos and videos are the truth: the pull repairs what was removed in
-    Immich) and `overrides_album` (the item's monthly albums take back what was removed by hand): an item
-    without a flag takes the default's when it is the default's source, else off."""
+    YAML default. `overrides_album` (the item's monthly albums take back what was removed by hand): an item without the flag
+    takes the default's when it is the default's source, else off."""
     if isinstance(saved.get("items"), list):
         items = [dict(i) for i in saved["items"] if isinstance(i, dict) and i.get("source")]
     else:
@@ -816,6 +817,7 @@ class ImmichManager:
         # run on upload: webhook -> wait for the Immich queues to empty -> run
         self._webhook_id: str | None = None
         self._waiter: asyncio.Task | None = None
+        self._fetching = False  # a source fetch is running
         self._uploads = 0  # webhook calls since the last run
         self._upload: dict[str, Any] = {}  # on `sensor.immich_processing` as `upload`
         # person -> user -> (Immich person ids, assets with that person); from the people run
@@ -829,6 +831,8 @@ class ImmichManager:
             self._state.setdefault(key, {})
         self._state.setdefault("trips", [])
         self._apply_config()
+        if isinstance(self._state["partou"].get("_summary"), dict):
+            self.summary = {**self.summary, "partou": self._state["partou"]["_summary"]}
         # what came in while HA was down (webhooks are lost then): one Sync when HA is up
         async_at_started(self.hass, self._at_started)
 
@@ -1051,17 +1055,44 @@ class ImmichManager:
                 return
 
     async def _async_tick(self, _now: datetime.datetime) -> None:
-        """The timer pulls Partou (its daily time); what that uploads comes back as upload webhooks
-        and runs the rules. Without the upload workflows (`on_upload` off) it is a full run."""
-        if self.config.get("partou") and self.writing and not self._running:
-            partou = await self._run_partou(dt_util.utcnow(), False)
+        """The timer fetches the sources (each at its own `every`)."""
+        await self._fetch(force=False)
+
+    @callback
+    def async_fetch(self, source: str = "partou") -> None:
+        """The source's Fetch button: pull its content now (what it uploads comes back as upload webhooks
+        and runs the rules)."""
+        if source != "partou" or not self.config.get("partou"):
+            return
+        self.hass.async_create_background_task(self._fetch(force=True), f"gungors immich fetch {source}")
+
+    async def _fetch(self, force: bool) -> None:
+        """One fetch of the Partou source, the same for the timer and the button. Not while a run, a Sync or
+        another fetch is going on. What it only repaired (a tag added) gets no webhook: the monthly albums are
+        run here; what it uploaded comes back as webhooks."""
+        if (
+            not self.config.get("partou") or self.mode == MODE_OFF or self._running
+            or self._fetching or (self._sync_task and not self._sync_task.done())
+        ):
+            return
+        self._fetching = True
+        self.status = "çalışıyor"
+        self._notify()
+        try:
+            await self._ensure_users()
+            partou = await self._run_partou(dt_util.utcnow(), force)
             self.summary = {**self.summary, "partou": partou}
-            if any(isinstance(v, dict) and v.get("yeni") for v in partou.values()):
+            if any(isinstance(v, dict) and (v.get("yeni") or v.get("etiket eklendi")) for v in partou.values()):
                 from .immich_ui import run_rules  # noqa: PLC0415  (immich_ui imports this module)
 
-                # what Partou brought: into the monthly albums (the upload webhooks skip this rule)
                 self.summary = {**self.summary, "daily": await run_rules(self, only="monthly")}
             await self._store.async_save(self._state)
+        except ImmichError as err:
+            _LOGGER.warning("Immich fetch failed: %s", err)
+            self.summary = {**self.summary, "partou": {**(self.summary.get("partou") or {}), "hata": str(err)}}
+        finally:
+            self._fetching = False
+            self.status = "tamam"
             self._notify()
 
     async def async_set_mode(self, mode: str, run: bool = True) -> None:
@@ -1102,8 +1133,8 @@ class ImmichManager:
 
     @callback
     def async_sync(self, force: bool = True) -> None:
-        """The Sync button (`force`: Partou outside its daily time too) and the start of HA: Partou
-        first, then the same wait as after an upload (Immich queues, video scan), then the rules."""
+        """The Sync button (`force` is kept for the callers) and the start of HA: the
+        same the same wait as after an upload (Immich queues, video scan), then the rules."""
         if (
             self.mode == MODE_OFF or self._running
             or (self._sync_task and not self._sync_task.done())
@@ -1118,13 +1149,6 @@ class ImmichManager:
         self._notify()
 
     async def _sync(self, force: bool = True) -> None:
-        self._stage("kaynaklar")
-        try:
-            await self._ensure_users()
-            if self.config.get("partou") and self.writing:  # sources first: what they bring is detected below
-                self.summary = {**self.summary, "partou": await self._run_partou(dt_util.utcnow(), force)}
-        except ImmichError as err:
-            _LOGGER.warning("Immich sync sources failed: %s", err)
         self._stage("Immich ve video işlemleri bekleniyor")
         await self._async_wait_and_run(force=force, full=True)
 
@@ -1157,8 +1181,6 @@ class ImmichManager:
                     scope = {i: v for i, v in scope.items()
                              if v[1].get("visibility", "timeline") not in ("hidden", "locked")}
             if scope is None:
-                if self.config.get("partou"):
-                    summary["partou"] = await self._timed(steps, "partou", self._run_partou(now, force))
                 await self._timed(steps, "dizin", self._refresh_index(now))
             else:
                 self._index_scope(scope)
@@ -1204,6 +1226,8 @@ class ImmichManager:
         summary["mod"] = "tam" if scope is None else "yeni"
         if self._upload:
             summary["upload"] = {**self._upload, "yeni": uploads}
+        if "partou" in self.summary:  # the fetch's own report stays through every run
+            summary["partou"] = self.summary["partou"]
         self.summary = summary if scope is None else {**self.summary, **summary}
         self._notify()
 
@@ -1561,19 +1585,19 @@ class ImmichManager:
         return bool((rule.get("album") or {}).get("overrides_album"))
 
     async def _source_overrides(self, source: str) -> bool:
-        """The `overrides_source` flag of the source's item in the `daily` list (Configure > Günlük, the YAML
-        default of `daily`): off for a source without an item or when the rules file is not readable."""
-        from .immich_ui import load_rules  # noqa: PLC0415  (immich_ui imports this module)
+        """The source's `overrides_source`: the portal is the truth, a fetch repairs what Immich lost (uploads
+        again what is gone for good, tags what lost its tag). The source's own setting, else the default of
+        `sources:` in immich_rules.yaml; off when neither says."""
+        saved = (self.config.get(source) or {}).get("overrides_source")
+        if saved is not None:
+            return bool(saved)
+        from .immich_ui import load_sources  # noqa: PLC0415  (immich_ui imports this module)
 
         try:
-            rule = (await self.hass.async_add_executor_job(load_rules, self.hass)).get("daily") or {}
+            found = await self.hass.async_add_executor_job(load_sources, self.hass)
         except ValueError:
             return False
-        run = (rule.get("run") or {}).get("monthly")
-        if not run:
-            return False
-        return any(i["source"] == source and i["overrides_source"]
-                   for i in daily_items(self.saved_settings("daily"), run))
+        return bool(((found.get(source) or {}).get("settings") or {}).get("overrides_source", {}).get("default"))
 
     async def _partou_state(self, immich: ImmichApi, asset_id: str) -> str:
         """What Immich has of an uploaded Partou item that is not among the tagged ones: `etiketsiz` (there,
@@ -1663,6 +1687,8 @@ class ImmichManager:
                     counts["liste"] = rows
                 result[first] = counts
             self._state["partou"]["_last"] = now.isoformat()
+            result["son"] = now.isoformat()
+            self._state["partou"]["_summary"] = result  # shown again after a restart
         except PartouError as err:
             _LOGGER.warning("Partou failed: %s", err)
             result["hata"] = str(err)

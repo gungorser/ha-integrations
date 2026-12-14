@@ -1640,7 +1640,7 @@ def test_daily_items_saved_list_wins_and_old_settings_become_the_partou_item() -
     from custom_components.gungors.immich import daily_items
 
     default = {"source": "partou", "prefix": "kaan"}
-    off = {"overrides_source": False, "overrides_album": False}
+    off = {"overrides_album": False}
     assert daily_items({}, default) == [{"source": "partou", "prefix": "kaan", **off}]
     assert daily_items({"prefix": "baby", "share": ["x"]}, default) == [
         {"source": "partou", "prefix": "baby", "share": ["x"], **off}]
@@ -1648,14 +1648,14 @@ def test_daily_items_saved_list_wins_and_old_settings_become_the_partou_item() -
     assert daily_items({"items": items, "prefix": "old"}, default) == [{**i, **off} for i in items]
 
 
-def test_daily_items_overrides_source_is_per_item_and_the_default_covers_its_own_source() -> None:
+def test_daily_items_overrides_album_is_per_item_and_the_default_covers_its_own_source() -> None:
     from custom_components.gungors.immich import daily_items
 
-    default = {"source": "partou", "prefix": "kaan", "overrides_source": True}
-    assert daily_items({}, default)[0]["overrides_source"] is True
-    items = [{"source": "partou", "prefix": "a"}, {"source": "partou", "prefix": "b", "overrides_source": False},
+    default = {"source": "partou", "prefix": "kaan", "overrides_album": True}
+    assert daily_items({}, default)[0]["overrides_album"] is True
+    items = [{"source": "partou", "prefix": "a"}, {"source": "partou", "prefix": "b", "overrides_album": False},
              {"source": "other", "prefix": "c"}]
-    assert [i["overrides_source"] for i in daily_items({"items": items}, default)] == [True, False, False]
+    assert [i["overrides_album"] for i in daily_items({"items": items}, default)] == [True, False, False]
 
 
 NEW_ROUND_YAML = """

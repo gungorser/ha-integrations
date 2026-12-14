@@ -338,7 +338,9 @@ def _immich_form_values(conf: dict[str, Any]) -> dict[str, Any]:
         "sources": {"items": [
             {"source": "partou", "username": (conf.get("partou") or {}).get("username", ""),
              "password": conf["partou"].get("password", ""),
-             "every": _duration((conf.get("partou") or {}).get("every", 86400))}
+             "every": _duration((conf.get("partou") or {}).get("every", 86400)),
+             **({"overrides_source": conf["partou"]["overrides_source"]}
+                if conf["partou"].get("overrides_source") is not None else {})}
         ] if conf.get("partou") else []},
     }
 
@@ -401,7 +403,7 @@ def _immich_from_form(
     if username:
         old_partou = old.get("partou") or {}
         partou = {
-            k: v for k, v in old_partou.items() if k not in ("username", "password", "after", "every")
+            k: v for k, v in old_partou.items() if k not in ("username", "password", "after", "every", "overrides_source")
         }
         partou["username"] = username
         password = partou_in.get("password") or ""
@@ -411,6 +413,8 @@ def _immich_from_form(
         if not partou["password"]:
             raise vol.Invalid("partou_password")
         partou["every"] = max(300, _seconds(partou_in.get("every"), 86400))
+        if partou_in.get("overrides_source") is not None:
+            partou["overrides_source"] = bool(partou_in["overrides_source"])
         conf["partou"] = partou
     IMMICH_SCHEMA(copy.deepcopy(conf))  # raises vol.Invalid
     return conf
@@ -573,6 +577,10 @@ class GungorsOptionsFlow(OptionsFlow):
                     self._sync_after_save()
                 return self.async_create_entry(data=options)
         values = _immich_form_values(immich)
+        for row in values["sources"]["items"]:  # a setting not saved yet shows the YAML default
+            for key, item in (sources.get(row["source"], {}).get("settings") or {}).items():
+                if key not in row and "default" in item:
+                    row[key] = item["default"]
         old_videos = _video_values_from_conf(immich.get("videos") or {}, immich.get("people"))
         old_videos["trip"] = _trip_values_from_conf(immich.get("trips") or {})
         for rule_id, rule in rules.items():
@@ -590,7 +598,6 @@ class GungorsOptionsFlow(OptionsFlow):
                     {**i, "share": i.get("share", default_share or [])}
                     for i in daily_items(saved, {"source": default.get("source", "partou"),
                                                  "prefix": default.get("prefix", "kaan"),
-                                                 "overrides_source": default.get("overrides_source", False),
                                                  "overrides_album": default.get("overrides_album", False)})
                 ]
             if default_share is not None and found.get("people"):  # rows without `share` start from the YAML list

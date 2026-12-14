@@ -1,8 +1,8 @@
 """Tests for the Partou step of the Immich run (partou.py, immich.py `_run_partou`)."""
 from __future__ import annotations
 
+import asyncio
 import datetime
-import os
 import io
 from typing import Any
 
@@ -100,8 +100,17 @@ async def setup(hass: HomeAssistant, monkeypatch):
     manager = ImmichManager(hass, config)
     await manager.async_start()
     manager.async_stop()
+    if manager._sync_task:  # the start-up Sync of HA is not part of these tests
+        manager._sync_task.cancel()
+        await asyncio.gather(manager._sync_task, return_exceptions=True)
     manager._apis = {u: UploadApi(server, u) for u in ("sercan", "melike")}
     return manager, server, portal
+
+
+async def _pull(manager) -> None:
+    """A fetch of the source, then a full run (what the upload webhooks would start)."""
+    await manager._fetch(True)
+    await manager.async_run(force=True)
 
 
 async def test_uploads_once_into_monthly_albums_also_in_dry_run(setup) -> None:
@@ -109,15 +118,15 @@ async def test_uploads_once_into_monthly_albums_also_in_dry_run(setup) -> None:
     portal.items = [item("b", datetime.date(2026, 11, 19), "video"),
                     item("a", datetime.date(2026, 3, 26))]
     manager.mode = MODE_DRY  # Partou writes in every mode but Kapalı
-    await manager.async_run(force=True)
-    assert manager.summary["partou"] == {"Kaan": {"toplam": 2, "yeni": 2}}
+    await _pull(manager)
+    assert manager.summary["partou"].pop("son") and manager.summary["partou"] == {"Kaan": {"toplam": 2, "yeni": 2}}
     assert server.assets["im-partou-b"]["_name"] == "IMG-b.mp4"
     # No EXIF: the portal's day at noon, local time.
     taken = dt_util.parse_datetime(server.assets["im-partou-a"]["fileCreatedAt"])
     assert dt_util.as_local(taken).replace(tzinfo=None) == datetime.datetime(2026, 3, 26, 12)
 
     portal.items.insert(0, item("c", datetime.date(2026, 11, 20)))
-    await manager.async_run(force=True)
+    await _pull(manager)
     assert manager.summary["partou"]["Kaan"]["yeni"] == 1
     assert len([a for a in server.assets if a.startswith("im-")]) == 3
     assert manager.writing is False
@@ -131,7 +140,7 @@ async def test_monthly_rule_splits_tagged_photos_by_capture_month(setup, monkeyp
     portal.items = [item("b", datetime.date(2026, 11, 19), "video"),
                     item("a", datetime.date(2026, 3, 26))]
     manager.mode = MODE_DRY
-    await manager.async_run(force=True)
+    await _pull(manager)
     assert not any(a.get("albumName", "").startswith("kaan_partou") for a in server.albums.values())
     monkeypatch.setattr(UploadApi, "search", lambda self, q: _by_tag(server, q), raising=False)
     manager.mode = "Albüm"
@@ -148,7 +157,7 @@ async def test_monthly_album_takes_back_a_photo_removed_in_immich_only_when_the_
     manager, server, portal = setup
     portal.items = [item("a", datetime.date(2026, 3, 26))]
     manager.mode = MODE_DRY
-    await manager.async_run(force=True)
+    await _pull(manager)
     monkeypatch.setattr(UploadApi, "search", lambda self, q: _by_tag(server, q), raising=False)
     manager.mode = "Albüm"
     await run_monthly(manager, {"prefix": "kaan", "source": "partou"})
@@ -170,7 +179,7 @@ async def test_off_mode_does_nothing(setup) -> None:
     manager, server, portal = setup
     portal.items = [item("a", datetime.date(2026, 3, 26))]
     manager.mode = "Kapalı"
-    await manager.async_run(force=True)
+    await _pull(manager)
     assert portal.logins == 0 and server.writes == 0
 
 
@@ -178,17 +187,17 @@ async def test_uploads_skip_the_person_faceless_and_trip_rules(setup) -> None:
     manager, server, portal = setup
     server.people["sercan"] = [{"id": "pk", "name": "Kaan"}]
     manager.mode = MODE_ALBUM
-    await manager.async_run(force=True)  # first run: faceless looks from now on
+    await _pull(manager)  # first run: faceless looks from now on
     manager._state["since"] = (dt_util.utcnow() - datetime.timedelta(days=2)).isoformat()
     server.asset("a1", "sercan", t(1), ANTALYA, country="Turkey", state="Antalya")
     portal.items = [item("p", datetime.date(2025, 7, 2))]
-    await manager.async_run(force=True)
+    await _pull(manager)
     pid = "im-partou-p"
     server.assets[pid]["createdAt"] = (dt_util.utcnow() - datetime.timedelta(days=1, hours=1)).isoformat()
     server.assets[pid]["exifInfo"].update(latitude=HOME[0], longitude=HOME[1])  # daycare GPS
     server.assets[pid]["_people"] = {"pk"}  # Immich found Kaan's face
     server.asset("a2", "sercan", t(5), ANTALYA, country="Turkey", state="Antalya")
-    await manager.async_run(force=True)
+    await _pull(manager)
     assert album_named(server, "check_before_delete") is None
     assert pid not in (album_named(server, "Kaan") or {"_assets": set()})["_assets"]
     # The daycare photo (at home, 2 July) does not split the Antalya trip.
@@ -201,15 +210,15 @@ async def test_pulled_every_interval(setup, freezer) -> None:
     manager.mode = MODE_DRY
     tz = dt_util.get_default_time_zone()
     freezer.move_to(datetime.datetime(2026, 11, 19, 17, 0, tzinfo=tz))
-    await manager.async_run()
+    await manager._fetch(False)
     assert portal.logins == 1
     freezer.move_to(datetime.datetime(2026, 11, 19, 17, 30, tzinfo=tz))
-    await manager.async_run()
+    await manager._fetch(False)
     assert portal.logins == 1
-    await manager.async_run(force=True)  # gungors.immich_run
+    await manager._fetch(True)  # gungors.immich_run
     assert portal.logins == 2
     freezer.move_to(datetime.datetime(2026, 11, 19, 18, 45, tzinfo=tz))
-    await manager.async_run()
+    await manager._fetch(False)
     assert portal.logins == 3
 
 
@@ -219,7 +228,7 @@ async def test_portal_error_does_not_stop_the_run(setup) -> None:
     server.asset("k1", "sercan", t(1, 1), HOME, people={"pk"})
     portal.fail = "login: 401"
     manager.mode = MODE_DRY
-    await manager.async_run(force=True)
+    await _pull(manager)
     assert manager.status == "tamam"
     assert manager.summary["partou"] == {"hata": "login: 401"}
     assert manager.summary["people"] == {"Kaan": 1}
@@ -261,32 +270,15 @@ async def test_timer_pulls_partou_and_runs_the_daily_rule_only_for_new_items(set
     assert calls == []
 
 
-DAILY_YAML = """
-rules:
-  daily:
-    name: Günlük
-    album: {share: []}
-    dashboard: null
-    run:
-      monthly: {prefix: kaan, source: partou, overrides_source: %s, overrides_album: false}
-"""
-
-
-def _daily_rule(hass, overrides: bool) -> None:
-    os.makedirs(hass.config.path("gungors"), exist_ok=True)
-    with open(hass.config.path("gungors/immich_rules.yaml"), "w") as fh:
-        fh.write(DAILY_YAML % str(overrides).lower())
-
-
-async def test_sync_compares_the_portal_with_immich_and_repairs_the_difference(setup, hass) -> None:
+async def test_sync_compares_the_portal_with_immich_and_repairs_the_difference(setup) -> None:
     manager, server, portal = setup
-    _daily_rule(hass, True)
+    manager.config["partou"]["overrides_source"] = True
     portal.items = [item("a", datetime.date(2026, 3, 26)), item("b", datetime.date(2026, 3, 27)),
                     item("c", datetime.date(2026, 3, 28)), item("d", datetime.date(2026, 3, 29)),
                     {**item("e", datetime.date(2026, 3, 30)), "fullSizeUrl": None}]
     manager.mode = MODE_DRY
     UploadApi.tagged.clear()
-    await manager.async_run(force=True)
+    await _pull(manager)
     first = manager.summary["partou"]["Kaan"]
     assert {k: v for k, v in first.items() if k != "liste"} == {"toplam": 5, "yeni": 4, "adres yok": 1}
     assert len(manager.summary["partou"]["Kaan"]["liste"]) == 1
@@ -297,7 +289,7 @@ async def test_sync_compares_the_portal_with_immich_and_repairs_the_difference(s
     UploadApi.tagged["source/partou"].discard(uploaded["d"])
     UploadApi.tagged["source/partou"].discard(uploaded["c"])
     old_b = uploaded["b"]
-    await manager.async_run(force=True)
+    await _pull(manager)
     kaan = manager.summary["partou"]["Kaan"]
     assert kaan["toplam"] == 5 and kaan["yeni"] == 0
     assert kaan["yeniden yüklendi"] == 1 and kaan["çöpte"] == 1 and kaan["etiket eklendi"] == 1
@@ -306,21 +298,49 @@ async def test_sync_compares_the_portal_with_immich_and_repairs_the_difference(s
     assert uploaded["d"] in UploadApi.tagged["source/partou"]
     assert uploaded["c"] not in UploadApi.tagged["source/partou"] and server.assets[uploaded["c"]]["isTrashed"]
     assert len(kaan["liste"]) == 4 and kaan["liste"][0].startswith("2026-03-27 IMG-b.jpeg")
-    await manager.async_run(force=True)  # nothing left to repair, only what has no address
+    await _pull(manager)  # nothing left to repair, only what has no address
     assert manager.summary["partou"]["Kaan"].get("yeniden yüklendi") is None
     assert manager.summary["partou"]["Kaan"]["çöpte"] == 1
 
 
-async def test_pull_repairs_nothing_when_the_daily_item_does_not_override_immich(setup, hass) -> None:
+async def test_pull_repairs_nothing_when_the_daily_item_does_not_override_immich(setup) -> None:
     manager, server, portal = setup
-    _daily_rule(hass, False)
+    manager.config["partou"]["overrides_source"] = False
     portal.items = [item("a", datetime.date(2026, 3, 26)), item("b", datetime.date(2026, 3, 27))]
     manager.mode = MODE_DRY
     UploadApi.tagged.clear()
-    await manager.async_run(force=True)
+    await _pull(manager)
     uploaded = manager._state["partou"]["assets"]
     del server.assets[uploaded["b"]]
     UploadApi.tagged["source/partou"].discard(uploaded["a"])
-    await manager.async_run(force=True)
-    assert manager.summary["partou"]["Kaan"] == {"toplam": 2, "yeni": 0}
+    await _pull(manager)
+    assert manager.summary["partou"]["Kaan"] == {"toplam": 2, "yeni": 0} and manager.summary["partou"]["son"]
     assert uploaded["b"] not in server.assets and uploaded["a"] not in UploadApi.tagged["source/partou"]
+
+
+async def test_sync_does_not_fetch_and_the_fetch_report_survives_later_rounds(setup) -> None:
+    manager, server, portal = setup
+    portal.items = [item("a", datetime.date(2026, 3, 26))]
+    manager.mode = MODE_DRY
+    await manager.async_run(force=True)  # a full run: no source is fetched
+    assert portal.logins == 0
+    await manager._fetch(True)
+    assert portal.logins == 1 and manager.summary["partou"]["Kaan"]["yeni"] == 1
+    saved = manager._state["partou"]["_summary"]
+    await manager.async_run(force=True)  # the next full run and a round after an upload keep the report
+    await manager.async_run(only_new=True)
+    assert manager.summary["partou"] == saved
+
+
+async def test_fetch_is_refused_while_a_run_or_a_fetch_is_going_on(setup) -> None:
+    manager, server, portal = setup
+    manager.mode = MODE_DRY
+    manager._fetching = True
+    await manager._fetch(True)
+    manager._fetching = False
+    manager._running = True
+    await manager._fetch(True)
+    manager._running = False
+    assert portal.logins == 0
+    await manager._fetch(True)
+    assert portal.logins == 1
