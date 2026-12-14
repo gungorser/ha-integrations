@@ -156,7 +156,6 @@ RULE_SCHEMA = vol.Schema({
             vol.Required("monthly"): vol.Schema({
                 vol.Optional("prefix", default="kaan"): cv.slug,   # the rule's settings `prefix`/`source` win
                 vol.Optional("source", default="partou"): cv.slug,
-                vol.Optional("overrides_source", default=False): cv.boolean,  # the pull repairs what Immich lost
                 vol.Optional("overrides_album", default=False): cv.boolean,   # monthly albums take back removals
             }),
         }),
