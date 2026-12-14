@@ -747,6 +747,17 @@ def async_get_manager(hass: HomeAssistant) -> ImmichManager | None:
 PARTOU_TAG = "source/partou"  # on every photo and video the Partou source uploaded
 
 
+def daily_items(saved: dict[str, Any], default: dict[str, Any]) -> list[dict[str, Any]]:
+    """The items of the `daily` rule: {source, prefix, share}. Saved `items` win; settings saved before
+    4.32.0 (`prefix`, `source`, `share` of the rule) are the Partou item as they were; else the YAML default."""
+    if isinstance(saved.get("items"), list):
+        return [i for i in saved["items"] if isinstance(i, dict) and i.get("source")]
+    legacy = {k: saved[k] for k in ("prefix", "source", "share") if saved.get(k) is not None}
+    if legacy:
+        return [{"source": default["source"], "prefix": default["prefix"], **legacy}]
+    return [{"source": default["source"], "prefix": default["prefix"]}]
+
+
 class ImmichManager:
     """Runs the album rules; state in `.storage/gungors.immich`."""
 
@@ -1196,7 +1207,9 @@ class ImmichManager:
             return (entry.options.get("immich_rules") or {}).get(rule_id) or {}
         return {}
 
-    async def album_share(self, rule_id: str, person: str | None = None) -> list[str] | None:
+    async def album_share(
+        self, rule_id: str, person: str | None = None, names: list[str] | None = None
+    ) -> list[str] | None:
         """The Immich user ids a rule's albums are shared with. A rule makes albums only with an
         `album:` in immich_rules.yaml (None: no album). The names come from what was saved in
         Configure (the `share` setting of the rule, or of the person's row for `face`), else from the
@@ -1211,15 +1224,13 @@ class ImmichManager:
         album = (rules.get(rule_id) or {}).get("album")
         if album is None:
             return None
-        names = album["share"]
         saved = self.saved_settings(rule_id)
-        if person is not None:
-            row = next((r for r in saved.get("people") or []
-                        if str((r or {}).get("name") or "").strip().lower() == person.strip().lower()), None)
-            if row is not None and row.get("share") is not None:
-                names = row["share"]
-        elif saved.get("share") is not None:
-            names = saved["share"]
+        if names is None:  # an item of the rule (daily) brings its own list
+            names = saved["share"] if saved.get("share") is not None else album["share"]
+            if person is not None:
+                row = next((r for r in saved.get("people") or []
+                            if str((r or {}).get("name") or "").strip().lower() == person.strip().lower()), None)
+                names = row["share"] if row is not None and row.get("share") is not None else album["share"]
         if self._immich_users is None:
             self._immich_users = await self._apis[self.owner].request("GET", "/users") or []
         mine = self._user_ids[self.owner]
