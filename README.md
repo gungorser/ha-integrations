@@ -810,3 +810,7 @@ Daily list (4.32.0): the `daily` rule's setting `items` is a list, one row per s
 source's own settings (Partou: `username`, `password`, `every`; stored in `immich.partou`, not with the rule's items).
 Each row splits the photos tagged `source/<source>` into `<prefix>_<source>_<month>_<year>`. Settings saved before
 (`prefix`, `source`, `share` of the rule) are read as the Partou row. The separate Partou section of Configure is gone.
+
+Sources list (4.33.0): Configure > Immich > Kaynaklar is a list, one row per source (Partou is one element): `source` and
+that source's settings (Partou: `username`, `password`, `every`, stored in `immich.partou`). The `daily` rule's items
+only hold the album settings (`source`, `prefix`, `share`); `source` names a row of the sources list.

@@ -38,10 +38,17 @@ rules:
     settings:
       items:
         name: Kaynaklar
-        selector: {object: {multiple: true, label_field: source, fields: {source: {selector: {text: {}}}, prefix: {selector: {text: {}}}, share: {selector: {select: {multiple: true, custom_value: true, options: []}}}, username: {selector: {text: {}}}, password: {selector: {text: {type: password}}}, every: {selector: {duration: {}}}}}}
+        selector: {object: {multiple: true, label_field: source, fields: {source: {selector: {text: {}}}, prefix: {selector: {text: {}}}, share: {selector: {select: {multiple: true, custom_value: true, options: []}}}}}}
     run:
       monthly: {prefix: kaan, source: partou}
     dashboard: null
+sources:
+  partou:
+    name: Partou
+    settings:
+      username: {name: E-posta, selector: {text: {type: email}}}
+      password: {name: Şifre, selector: {text: {type: password}}}
+      every: {name: Sıklık, selector: {duration: {}}}
 """
 
 
@@ -174,8 +181,9 @@ def _immich_input(without: tuple = (), **changes) -> dict:
         "general": {"url": "http://immich", "owner": "sercan"},
         "users": {"users": [{"name": "sercan", "key": ""}, {"name": "melike", "key": ""}]},
         "people": {"people": {"Kaan": "Kaan"}},
-        "rule_daily": {"items": [{"source": "partou", "prefix": "kaan", "username": "a@b.c", "password": "********",
-                                  "every": {"hours": 1, "minutes": 0, "seconds": 0}}]},
+        "rule_daily": {"items": [{"source": "partou", "prefix": "kaan"}]},
+        "sources": {"items": [{"source": "partou", "username": "a@b.c", "password": "********",
+                               "every": {"hours": 1, "minutes": 0, "seconds": 0}}]},
     }
     for key, value in changes.items():
         data[key] = {**data.get(key, {}), **value}
@@ -201,7 +209,7 @@ async def test_immich_form_keeps_secrets_and_adds_a_user(hass: HomeAssistant) ->
     assert immich["partou"]["every"] == 3600
     assert immich["trips"] == IMMICH["trips"]  # kept: the trip rule sets them
     assert "share_albums" not in immich and "on_upload" not in immich
-    # the Partou login lives in `immich.partou` only, not with the rule's saved items
+    # the Partou login is the Kaynaklar list's (`immich.partou`); the daily item only has the album settings
     assert entry.options["immich_rules"]["daily"]["items"] == [{"source": "partou", "prefix": "kaan"}]
 
 
@@ -272,7 +280,8 @@ async def test_immich_form_holds_secrets_and_durations(hass: HomeAssistant) -> N
     values = _immich_form_values(IMMICH)
     assert values["users"]["users"][1] == {"name": "melike", "key": "k2"}
     assert values["users"]["users"][0] == {"name": "sercan", "key": "k1"}
-    assert "source_partou" not in values
+    assert values["sources"]["items"] == [{"source": "partou", "username": "a@b.c", "password": "pw",
+                                           "every": {"hours": 1, "minutes": 0, "seconds": 0}}]
 
 
 async def test_sync_now_checkbox_saves_and_starts_the_run(hass: HomeAssistant, monkeypatch) -> None:
