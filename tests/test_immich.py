@@ -1711,6 +1711,24 @@ async def test_full_run_puts_the_photos_named_by_hand_into_the_person_album(rule
     assert album_named(server, "Kaan")["_assets"] == {"seen", "named"}
 
 
+async def test_faces_only_run_makes_only_the_face_queue_again(rules_setup, hass, monkeypatch) -> None:
+    manager, server = rules_setup
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(NEW_ROUND_YAML)
+    server.people["sercan"] = [{"id": "pk", "name": "Kaan"}]
+    server.asset("old", "sercan", t(1), HOME, faces=0)
+    await manager.async_run(force=True)
+    assert set(manager._queues["face"]) == {"old"}
+    people_before = manager.summary["people"]
+    server.asset("late", "sercan", t(2), HOME, faces=0)  # appeared without a webhook
+    called: list[str] = []
+    monkeypatch.setattr(type(manager), "_run_trips", lambda self: called.append("trips"))
+    monkeypatch.setattr(type(manager), "_run_people", lambda self, scope=None: called.append("people"))
+    await manager.async_run(faces_only=True)
+    assert set(manager._queues["face"]) == {"old", "late"} and called == []
+    assert manager.summary["people"] == people_before and manager.summary["yüz_yenileme"]["süre"] >= 0
+    assert manager._running is False and manager.status == "tamam"
+
+
 async def test_upload_round_processes_only_the_new_assets(rules_setup, hass, monkeypatch) -> None:
     manager, server = rules_setup
     monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)

@@ -267,6 +267,10 @@ def load_sources(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
         raise ValueError(f"{RULES_FILE}: {err}") from err
 
 
+REFRESH_WAIT = 10  # seconds the recognition page waits for a refresh of its queue
+REFRESH_EVERY = 30  # seconds before the queue is made again
+
+
 def person_tag(prefix: str, person: str) -> str:
     """`<prefix><name>`: the name in lowercase, spaces as `_`."""
     return prefix + "_".join(person.strip().lower().split())
@@ -568,6 +572,30 @@ async def ws_items(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) ->
         position = (manager._state.get("face_sessions") or {}).get(msg["rule"], {}).get("position")
         result["position"] = position if position in items else None
     connection.send_result(msg["id"], result)
+
+
+@websocket_api.websocket_command({vol.Required("type"): "gungors/immich_refresh"})
+@websocket_api.async_response
+async def ws_refresh(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
+    """The recognition page was opened: make the face queue again, as the common run does with
+    `faces_only` (nothing else). Not within 30 s of the last one; a run going on is waited for (it makes the
+    queue too); after REFRESH_WAIT s the page shows the queue it has (`refreshed` false)."""
+    if (manager := _manager(hass, connection, msg)) is None:
+        return
+
+    async def refresh() -> None:
+        while manager._running:
+            await asyncio.sleep(0.5)
+        if time.monotonic() - manager._faces_at >= REFRESH_EVERY:
+            await manager.async_run(faces_only=True)
+
+    task = hass.async_create_background_task(refresh(), "gungors immich face refresh")
+    try:
+        await asyncio.wait_for(asyncio.shield(task), REFRESH_WAIT)
+    except asyncio.TimeoutError:
+        connection.send_result(msg["id"], {"refreshed": False})
+        return
+    connection.send_result(msg["id"], {"refreshed": True})
 
 
 @websocket_api.websocket_command({
@@ -1189,7 +1217,7 @@ def async_setup_ui(hass: HomeAssistant) -> None:
     if data.get(DATA_UI):
         return
     data[DATA_UI] = True
-    for command in (ws_rules, ws_sources, ws_face_check, ws_items, ws_count, ws_action, ws_asset, ws_strip,
+    for command in (ws_rules, ws_sources, ws_face_check, ws_items, ws_refresh, ws_count, ws_action, ws_asset, ws_strip,
                     ws_person, ws_visit, ws_commit, ws_cancel):
         websocket_api.async_register_command(hass, command)
     hass.http.register_view(ImmichMediaView())
