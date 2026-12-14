@@ -1721,6 +1721,10 @@ async def test_upload_round_falls_back_to_a_full_run(rules_setup, hass, monkeypa
     server.asset("b", "sercan", t(3), HOME, faces=0)
     await _round(manager, "b")
     assert modes == ["tam", "tam"] and manager.summary["mod"] == "yeni"
+    # 3b) the hidden video half of a motion photo: no full run
+    server.asset("half", "sercan", t(3), HOME, kind="VIDEO", visibility="hidden")
+    await _round(manager, "half")
+    assert modes == ["tam", "tam"] and manager.summary["mod"] == "yeni"
     # 4) too many: full
     monkeypatch.setattr("custom_components.gungors.immich.NEW_MAX", 1)
     server.asset("c", "sercan", t(4), HOME, faces=0)

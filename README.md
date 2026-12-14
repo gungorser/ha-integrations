@@ -845,3 +845,6 @@ rounds for new photos do not check this.
 An Android motion photo is two Immich assets: the still and its hidden video half. Every search result of every
 rule goes through `ImmichManager._own`, which drops hidden and locked assets, so the video half is never
 counted in a trip and never put into any album. The trip index skips them as well.
+
+The round for new photos (4.35.3) ignores hidden and locked assets too: the video half of a newly uploaded
+motion photo no longer turns the round into a full run.
