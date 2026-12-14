@@ -37,7 +37,7 @@ from homeassistant.util.yaml import load_yaml
 from .const import DOMAIN
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .immich import MONTHS, ImmichError, ImmichManager, async_get_manager, person_band
+from .immich import MONTHS, ImmichError, ImmichManager, async_get_manager, daily_items, person_band
 from .video_faces import MlApi, MlError, extract_frame, ffmpeg_command, frame_times, parse_duration
 
 MAX_ITEMS = 2000
@@ -842,29 +842,34 @@ async def has_face(api: Any, asset_id: str) -> bool:
     return bool(info.get("people") or info.get("unassignedFaces"))
 
 
-async def run_monthly(manager: ImmichManager, run: dict[str, Any], rule_id: str = "daily") -> dict[str, int]:
-    """Photos and videos of a source (tag `source/<id>`, the owner's) into monthly albums named
-    `<prefix>_<source>_<month>_<year>` by capture time. Add only."""
-    share = await manager.album_share(rule_id)
-    if share is None:  # no `album` in the rule: no album
-        return {"albümler": 0, "yeni": 0}
-    saved = manager.saved_settings(rule_id)
-    run = {**run, **{k: str(saved[k]).strip() for k in ("prefix", "source") if saved.get(k)}}
-    api = manager._apis[manager.owner]
-    tag = (await api.tag_ids([f"source/{run['source']}"]))[f"source/{run['source']}"]
-    months: dict[str, set[str]] = {}
-    for asset in manager._own(manager.owner, await api.search({"tagIds": [tag]})):
-        if asset.get("isTrashed") or not (taken := dt_util.parse_datetime(asset.get("fileCreatedAt") or "")):
+async def run_monthly(manager: ImmichManager, run: dict[str, Any], rule_id: str = "daily") -> dict[str, Any]:
+    """The `daily` rule: for every item (source, prefix, share) the photos and videos of the source
+    (tag `source/<source>`, the owner's) go into monthly albums `<prefix>_<source>_<month>_<year>` by
+    capture time. Add only. Settings: the rule's saved `items`, else the YAML default."""
+    result: dict[str, Any] = {}
+    for item in daily_items(manager.saved_settings(rule_id), run):
+        source = str(item["source"]).strip()
+        prefix = str(item.get("prefix") or run["prefix"]).strip()
+        share = await manager.album_share(rule_id, names=item.get("share") if item.get("share") is not None else None)
+        if share is None:  # no `album` in the rule: no album
+            result[source] = {"albümler": 0, "yeni": 0}
             continue
-        taken = dt_util.as_local(taken)
-        name = f"{run['prefix']}_{run['source']}_{MONTHS[taken.month - 1]}_{taken.year}"
-        months.setdefault(name, set()).add(asset["id"])
-    added = 0
-    for name, ids in sorted(months.items()):
-        album_id = await manager._album(f"partou:{name}" if run["source"] == "partou" else f"monthly:{name}",
-                                        name, manager.owner, share)
-        added += await manager._add(album_id, manager.owner, ids)
-    return {"albümler": len(months), "yeni": added}
+        api = manager._apis[manager.owner]
+        tag = (await api.tag_ids([f"source/{source}"]))[f"source/{source}"]
+        months: dict[str, set[str]] = {}
+        for asset in manager._own(manager.owner, await api.search({"tagIds": [tag]})):
+            if asset.get("isTrashed") or not (taken := dt_util.parse_datetime(asset.get("fileCreatedAt") or "")):
+                continue
+            taken = dt_util.as_local(taken)
+            name = f"{prefix}_{source}_{MONTHS[taken.month - 1]}_{taken.year}"
+            months.setdefault(name, set()).add(asset["id"])
+        added = 0
+        for name, ids in sorted(months.items()):
+            album_id = await manager._album(f"partou:{name}" if source == "partou" else f"monthly:{name}",
+                                            name, manager.owner, share)
+            added += await manager._add(album_id, manager.owner, ids)
+        result[source] = {"albümler": len(months), "yeni": added}
+    return result
 
 
 async def run_rules(manager: ImmichManager) -> dict[str, Any]:

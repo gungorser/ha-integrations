@@ -38,7 +38,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import DOMAIN
 from .defaults import async_get_defaults
-from .immich import IMMICH_SCHEMA, async_get_manager
+from .immich import IMMICH_SCHEMA, async_get_manager, daily_items
 from .rules import defaults_json
 
 _LOGGER = logging.getLogger(__name__)
@@ -317,7 +317,6 @@ def _immich_schema(
                     vol.Schema({vol.Optional("people"): selector.ObjectSelector()}),
                     {"collapsed": True},
                 )}),
-            **_source_sections(sources or {}),
             vol.Optional("sync_now", default=False): selector.BooleanSelector(),
         }
     )
@@ -325,7 +324,6 @@ def _immich_schema(
 
 def _immich_form_values(conf: dict[str, Any]) -> dict[str, Any]:
     """Stored immich -> suggested form values (secrets left out: empty keeps them)."""
-    partou = conf.get("partou") or {}
     return {
         "general": {
             **{k: conf[k] for k in ("url", "owner") if k in conf},
@@ -334,11 +332,6 @@ def _immich_form_values(conf: dict[str, Any]) -> dict[str, Any]:
         # only an admin can open it
         "users": {"users": [{"name": u, "key": k} for u, k in (conf.get("users") or {}).items()]},
         "people": {"people": conf.get("people") or {}},
-        "source_partou": {
-            **{k: partou[k] for k in ("username",) if k in partou},
-            "every": _duration(partou.get("every", 86400)),
-            **({"password": partou["password"]} if partou.get("password") else {}),
-        },
     }
 
 
@@ -386,12 +379,16 @@ def _immich_from_form(
             conf.pop("videos", None)
         else:
             conf["videos"] = videos
-    if "source_partou" not in user_input:  # sources file broken: the stored source stays
+    partou_in = next(
+        (i for i in ((user_input.get("rule_daily") or {}).get("items") or []) if (i or {}).get("source") == "partou"),
+        None,
+    )
+    if partou_in is None and "rule_daily" not in user_input:  # no daily section (rules file broken): keep it
         if old.get("partou"):
             conf["partou"] = old["partou"]
         IMMICH_SCHEMA(copy.deepcopy(conf))
         return conf
-    partou_in = user_input.get("source_partou") or {}
+    partou_in = partou_in or {}
     username = (partou_in.get("username") or "").strip()
     if username:
         old_partou = old.get("partou") or {}
@@ -539,6 +536,11 @@ class GungorsOptionsFlow(OptionsFlow):
                 if item.get("on_save") == "detect_faces" and values.get(key):
                     values[key] = False  # a one-time action, not a stored setting
                     self._sync_after_save()  # the whole Sync: Immich detection + recognition + video scan
+            if isinstance(values.get("items"), list):  # a source's login and frequency live in `immich.partou`
+                values["items"] = [
+                    {k: v for k, v in i.items() if k not in ("username", "password", "every")}
+                    for i in values["items"] if isinstance(i, dict)
+                ]
             options.setdefault("immich_rules", {})[rule_id] = values
 
     async def async_step_immich(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -578,6 +580,23 @@ class GungorsOptionsFlow(OptionsFlow):
             saved = {**old_videos.get(rule_id, {}), **legacy, **(stored.get(rule_id) or {})}
             found = {k: saved[k] for k in rule.get("settings") or {} if k in saved}
             default_share = (rule.get("album") or {}).get("share")
+            partou_conf = immich.get("partou") or {}
+            if "items" in (rule.get("settings") or {}) and "items" not in found:
+                # settings saved before the daily list: they are the Partou item, as they were
+                default = (rule.get("run") or {}).get("monthly") or {}
+                found["items"] = [
+                    {**i, "share": i.get("share", default_share or [])}
+                    for i in daily_items(saved, {"source": default.get("source", "partou"),
+                                                 "prefix": default.get("prefix", "kaan")})
+                ]
+            if found.get("items"):  # a source's own settings (Partou: login, how often) sit in its item
+                found["items"] = [
+                    {**i, **({"username": partou_conf.get("username", ""),
+                              "password": partou_conf.get("password", ""),
+                              "every": _duration(partou_conf.get("every", 86400))}
+                             if i.get("source") == "partou" else {})}
+                    for i in found["items"]
+                ]
             if default_share is not None and found.get("people"):  # rows without `share` start from the YAML list
                 found["people"] = [{**row, "share": row.get("share", default_share)} for row in found["people"]]
             if found:

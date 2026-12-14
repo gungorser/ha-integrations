@@ -1551,3 +1551,14 @@ rules:
     assert await manager.album_share("daily") == ["u-halil"]
     assert await manager.album_share("face", "Kaan") == ["u-halil", "u-melike"]
     assert await manager.album_share("face", "x") == ["u-melike"]  # no list saved: the YAML default
+
+
+def test_daily_items_saved_list_wins_and_old_settings_become_the_partou_item() -> None:
+    from custom_components.gungors.immich import daily_items
+
+    default = {"source": "partou", "prefix": "kaan"}
+    assert daily_items({}, default) == [{"source": "partou", "prefix": "kaan"}]
+    assert daily_items({"prefix": "baby", "share": ["x"]}, default) == [
+        {"source": "partou", "prefix": "baby", "share": ["x"]}]
+    items = [{"source": "partou", "prefix": "a"}, {"source": "other", "prefix": "b", "share": []}]
+    assert daily_items({"items": items, "prefix": "old"}, default) == items

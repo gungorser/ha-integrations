@@ -128,10 +128,10 @@ async def test_monthly_rule_splits_tagged_photos_by_capture_month(setup, monkeyp
     monkeypatch.setattr(UploadApi, "search", lambda self, q: _by_tag(server, q), raising=False)
     manager.mode = "Albüm"
     result = await run_monthly(manager, {"prefix": "kaan", "source": "partou"})
-    assert result == {"albümler": 2, "yeni": 2}
+    assert result == {"partou": {"albümler": 2, "yeni": 2}}
     assert album_named(server, "kaan_partou_mart_2026")["_assets"] == {"im-partou-a"}
     assert album_named(server, "kaan_partou_kasim_2026")["_assets"] == {"im-partou-b"}
-    assert (await run_monthly(manager, {"prefix": "kaan", "source": "partou"}))["yeni"] == 0
+    assert (await run_monthly(manager, {"prefix": "kaan", "source": "partou"}))["partou"]["yeni"] == 0
 
 
 def _by_tag(server, query):

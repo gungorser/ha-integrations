@@ -72,7 +72,7 @@
               "video_ml_url": "Immich videoda yüzü tek karede arar. Dolu olursa gungors her videodan birkaç kare alıp Immich'in kendi yüz modeline sorar (dışarıya bir şey gitmez). Boş = video taraması kapalı.",
               "video_every": "Kaç saniyede bir kare alınsın (varsayılan 3). Düşürmek taramayı yavaşlatır ve işlemciyi yorar. Değişiklik sadece henüz taranmamış videolarda geçerli; taranmış videolar yeniden taranmaz.",
               "video_frames": "Bir videodan alınacak en çok kare sayısı (varsayılan 10).",
-              "people": "Satır ekleyip çıkarabilirsin. Kişi: Immich'te yüzü tanınan kişinin adı. Albüm: fotoğraflarının toplanacağı albüm (boşsa kişi adı). Videoda skor max ve üstü: kişinin albümüne girer; min ile max arası: Yüz tanıma sayfasına düşer; min altı: kişi değil. Fotoğraflarda skor yok.",
+              "people": "Satır ekleyip çıkarabilirsin. Kişi: Immich'te yüzü tanınan kişinin adı. Albüm adı: fotoğraflarının toplanacağı albüm (boşsa kişi adı). Albüm kiminle paylaşılsın: o albümün düzenleyici olarak ekleneceği Immich kullanıcıları. Videoda skor max ve üstü: kişinin albümüne girer; min ile max arası: Yüz tanıma sayfasına düşer; min altı: kişi değil. Fotoğraflarda skor yok.",
               "delete_mode": "Çöp simgesine basılınca fotoğraf: çöp kutusuna gider (Immich'te ayarlı süre içinde geri alınır) ya da kalıcı silinir (geri alınamaz)."
             }
           },
@@ -81,11 +81,23 @@
             "description": "Tatil ve gezi albümleri.",
             "data": {
               "distance_km": "Gezi için evden uzaklık",
-              "advanced": "Gelişmiş ayarlar"
+              "advanced": "Gelişmiş ayarlar",
+              "share": "Albüm kiminle paylaşılsın"
             },
             "data_description": {
               "distance_km": "Evden bu kadar uzakta çekilen ilk fotoğraf bir tatil başlatır, evde çekilen ilk fotoğraf bitirir. Her tatil için ayrı bir albüm açılır (ör. antalya_2025).",
-              "advanced": "İsteğe bağlı. min_days: bir ülkedeki en kısa tatil (ör. netherlands: 2); detail: hangi ülkede il ya da şehir adı kullanılsın; names: ülke adlarının albümdeki yazımı."
+              "advanced": "İsteğe bağlı. min_days: bir ülkedeki en kısa tatil (ör. netherlands: 2); detail: hangi ülkede il ya da şehir adı kullanılsın; names: ülke adlarının albümdeki yazımı.",
+              "share": "Albümün düzenleyici olarak ekleneceği Immich kullanıcıları (ad, ilk ad ya da e-posta adı). Boşsa özel albüm."
+            }
+          },
+          "rule_daily": {
+            "name": "Günlük",
+            "description": "Düzenli çekilen kaynakların fotoğraflarını aylık albümlere böler. Her satır bir kaynak.",
+            "data": {
+              "items": "Kaynaklar"
+            },
+            "data_description": {
+              "items": "Her satırın kendi ayarı var: kaynak (ör. partou), albüm öneki (albüm adı önek_kaynak_ay_yıl olur, ör. kaan_partou_mart_2026) ve albümün paylaşılacağı kişiler. Ay, fotoğrafın çekim zamanına göre. Yeni kaynak satır eklemekle gelir."
             }
           },
           "people": {
@@ -113,11 +125,12 @@
             "data": {
               "username": "Partou e-postası",
               "password": "Partou şifresi",
-              "after": "Her gün şu saatten sonra çek"
+              "every": "Ne sıklıkla çekilsin"
             },
             "data_description": {
               "username": "Kreşin Partou'da paylaştığı fotoğraflar her gün Immich'e, aylık albümlere aktarılır. Boş bırakırsan kapalı.",
-              "password": "Kayıtlı şifre gizli görünür, göz simgesiyle açılır."
+              "password": "Kayıtlı şifre gizli görünür, göz simgesiyle açılır.",
+              "every": "Kaynak bu aralıkla kontrol edilir (saat:dakika). Varsayılan 24 saat."
             }
           }
         },

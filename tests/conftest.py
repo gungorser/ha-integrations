@@ -120,7 +120,7 @@ ORIG_ALBUM_SHARE = ImmichManager.album_share
 def _albums_shared_with_everyone(monkeypatch):
     """Tests of the album code do not write an immich_rules.yaml: every rule shares with all users."""
 
-    async def share(self, rule_id, person=None):
+    async def share(self, rule_id, person=None, names=None):
         return [uid for u, uid in self._user_ids.items() if u != self.owner]
 
     monkeypatch.setattr(ImmichManager, "album_share", share)

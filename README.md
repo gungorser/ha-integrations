@@ -805,3 +805,8 @@ ignored); `scan_interval` and `share_albums` are ignored (old entries still load
 every `every` seconds (Partou: Configure > Immich > Partou, "Ne sıklıkla çekilsin", default 24 h; `after` is ignored).
 Albums: the `share` names come from the rule's saved `share` setting (face: the `share` of the person's row), else
 from `album: {share: [..]}` in the YAML. The `monthly` rule's `prefix` and `source` are settings of the rule too.
+
+Daily list (4.32.0): the `daily` rule's setting `items` is a list, one row per source: `source`, `prefix`, `share` and the
+source's own settings (Partou: `username`, `password`, `every`; stored in `immich.partou`, not with the rule's items).
+Each row splits the photos tagged `source/<source>` into `<prefix>_<source>_<month>_<year>`. Settings saved before
+(`prefix`, `source`, `share` of the rule) are read as the Partou row. The separate Partou section of Configure is gone.

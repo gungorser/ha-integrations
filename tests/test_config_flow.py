@@ -30,6 +30,31 @@ IMMICH = {
 }
 
 
+DAILY_RULES = """
+rules:
+  daily:
+    name: Günlük
+    album: {share: [melike]}
+    settings:
+      items:
+        name: Kaynaklar
+        selector: {object: {multiple: true, label_field: source, fields: {source: {selector: {text: {}}}, prefix: {selector: {text: {}}}, share: {selector: {select: {multiple: true, custom_value: true, options: []}}}, username: {selector: {text: {}}}, password: {selector: {text: {type: password}}}, every: {selector: {duration: {}}}}}}
+    run:
+      monthly: {prefix: kaan, source: partou}
+    dashboard: null
+"""
+
+
+@pytest.fixture(autouse=True)
+def daily_rules(hass: HomeAssistant):
+    """The rules file of most tests: the `daily` rule, whose items hold the Partou settings."""
+    import os
+
+    os.makedirs(hass.config.path("gungors"), exist_ok=True)
+    with open(hass.config.path("gungors/immich_rules.yaml"), "w") as handle:
+        handle.write(DAILY_RULES)
+
+
 @pytest.fixture(autouse=True)
 def no_immich_network(monkeypatch):
     async def run(self, force: bool = False) -> None:
@@ -149,7 +174,8 @@ def _immich_input(without: tuple = (), **changes) -> dict:
         "general": {"url": "http://immich", "owner": "sercan"},
         "users": {"users": [{"name": "sercan", "key": ""}, {"name": "melike", "key": ""}]},
         "people": {"people": {"Kaan": "Kaan"}},
-        "source_partou": {"username": "a@b.c", "password": "********", "every": {"hours": 1, "minutes": 0, "seconds": 0}},
+        "rule_daily": {"items": [{"source": "partou", "prefix": "kaan", "username": "a@b.c", "password": "********",
+                                  "every": {"hours": 1, "minutes": 0, "seconds": 0}}]},
     }
     for key, value in changes.items():
         data[key] = {**data.get(key, {}), **value}
@@ -175,6 +201,8 @@ async def test_immich_form_keeps_secrets_and_adds_a_user(hass: HomeAssistant) ->
     assert immich["partou"]["every"] == 3600
     assert immich["trips"] == IMMICH["trips"]  # kept: the trip rule sets them
     assert "share_albums" not in immich and "on_upload" not in immich
+    # the Partou login lives in `immich.partou` only, not with the rule's saved items
+    assert entry.options["immich_rules"]["daily"]["items"] == [{"source": "partou", "prefix": "kaan"}]
 
 
 async def test_immich_form_removes_a_user_and_turns_off(hass: HomeAssistant) -> None:
@@ -216,13 +244,13 @@ async def test_trip_rule_settings_without_a_page(hass: HomeAssistant, tmp_path) 
     result = await _open(hass, entry, "services", "immich")
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        _immich_input(rule_trip={"distance_km": 60, "advanced": {"detail": {"turkey": "street"}}}),
+        _immich_input(without=("rule_daily",), rule_trip={"distance_km": 60, "advanced": {"detail": {"turkey": "street"}}}),
     )
     assert result["type"] is FlowResultType.FORM  # an invalid value is refused
     assert result["errors"] == {"base": "invalid"}
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        _immich_input(rule_trip={"distance_km": 60, "advanced": {"min_days": {"netherlands": 3}}}),
+        _immich_input(without=("rule_daily",), rule_trip={"distance_km": 60, "advanced": {"min_days": {"netherlands": 3}}}),
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options["immich"]["trips"] == {"min_days": {"netherlands": 3}, "distance_km": 60.0}
@@ -242,9 +270,9 @@ async def test_immich_form_holds_secrets_and_durations(hass: HomeAssistant) -> N
     from custom_components.gungors.config_flow import _immich_form_values
 
     values = _immich_form_values(IMMICH)
-    assert values["source_partou"]["password"] == "pw"
+    assert values["users"]["users"][1] == {"name": "melike", "key": "k2"}
     assert values["users"]["users"][0] == {"name": "sercan", "key": "k1"}
-    assert values["source_partou"]["every"] == {"hours": 1, "minutes": 0, "seconds": 0}
+    assert "source_partou" not in values
 
 
 async def test_sync_now_checkbox_saves_and_starts_the_run(hass: HomeAssistant, monkeypatch) -> None:
@@ -289,7 +317,7 @@ rules:
     # the stored values show in the section until saved there
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
-        _immich_input(without=("people",), rule_face={"video_ml_url": "http://ml2", "video_every": 2, "people": [{"name": "Kaan", "album": "Kaan", "min": 0.4, "max": 0.55}, {"name": "Melike", "min": 0.3}]}),
+        _immich_input(without=("people", "rule_daily"), rule_face={"video_ml_url": "http://ml2", "video_every": 2, "people": [{"name": "Kaan", "album": "Kaan", "min": 0.4, "max": 0.55}, {"name": "Melike", "min": 0.3}]}),
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options["immich"]["videos"] == {
@@ -299,7 +327,7 @@ rules:
     assert entry.options["immich"]["people"] == {"Kaan": "Kaan", "Melike": "Melike"}
     result = await _open(hass, entry, "services", "immich")
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], _immich_input(without=("people",), rule_face={"video_ml_url": ""})
+        result["flow_id"], _immich_input(without=("people", "rule_daily"), rule_face={"video_ml_url": ""})
     )
     assert "videos" not in entry.options["immich"]
 
@@ -384,7 +412,7 @@ rules:
     assert "rule_settings" not in result.get("menu_options", [])
     assert "rule_face" in result["data_schema"].schema
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], _immich_input(rule_face={"min_score": 0.4, "detect": True}),
+        result["flow_id"], _immich_input(without=("rule_daily",), rule_face={"min_score": 0.4, "detect": True}),
     )
     assert result["type"] == FlowResultType.CREATE_ENTRY
     assert entry.options["immich_rules"] == {"face": {"min_score": 0.4, "detect": False}}
