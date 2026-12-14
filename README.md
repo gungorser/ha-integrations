@@ -870,14 +870,14 @@ downloaded and uploaded again (`yeniden yüklendi`), an asset that exists withou
 not delete it for good, it would come back), an item the portal gives without a download address cannot be
 fetched (`adres yok`, tried again at every pull). `sensor.immich_processing` `summary.partou.<child>` holds the
 counts and `liste`: up to 25 lines `date file group` for the items that are not normal. This repair runs only
-for a source whose item in the `daily` list has `overrides_immich` (below).
+for a source whose item in the `daily` list has `overrides_source` (below).
 
-### `overrides_immich` on a `daily` item (4.36.3)
+### Override flags (4.36.4)
 
-An item of the `daily` rule (`{source: partou, prefix: kaan, share: [...], overrides_immich: true}`; Configure >
-Günlük, a boolean in the item form) says that its source is the truth over what is done by hand in Immich:
-the item's monthly albums forget the `added` memory (a photo removed from `kaan_partou_<month>` is added again at
-the next run) and the pull repair above runs. Without it (default false) the memory keeps hand removals and the
-pull only uploads new items. It is per item, in the `daily` rule only: person albums, trips and Immich-owned albums
-never override (a photo removed from the Sercan album stays removed). An item without the key takes the
-`run.monthly.overrides_immich` of the rule's YAML when it is the same source, else false.
+Two flags, two things. `overrides_source` (on an item of the `daily` list: `{source: partou, prefix: kaan,
+share: [...], overrides_source: true}`): the source's photos and videos are the truth, so the pull repair above runs
+for it. `overrides_album` (the `album:` block of a rule, `album: {share: [...], overrides_album: true}`, and per `daily`
+item): the rule's albums forget the `added` memory and take back a photo removed from them by hand. Both default to
+false; only the Partou `daily` item sets them true in the YAML, person, trip and other albums keep respecting hand
+removals. An item without a flag takes the `run.monthly` flag of the YAML when it is the same source. `yeni` of
+the albums counts what Immich really added (a photo already in the album is not counted).
