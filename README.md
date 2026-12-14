@@ -833,3 +833,9 @@ assigned to a person (the library search returns `people`). People, trips and th
 `sensor.immich_processing` `summary.süre_yüz` shows the face rule's sub-steps (library search, face requests and
 their count, photos skipped because a person is assigned). Nothing is cached: every full Sync still looks at
 everything.
+
+### Deleted trip albums (4.35.1)
+
+A full run (Sync button, HA start) checks that each trip's album still exists. A deleted one is made again
+under the same name, shared as the `trip` rule says, and the trip's photos are added again (add only). The
+rounds for new photos do not check this.

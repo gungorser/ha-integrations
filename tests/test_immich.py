@@ -348,6 +348,23 @@ async def test_trip_album_renamed_when_closed(setup) -> None:
     assert album_named(server, "ispanya_2025")["_assets"] == {"a1", "v2", "v3", "v4", "v5"}
 
 
+async def test_deleted_trip_album_is_made_again_by_a_full_run(setup) -> None:
+    manager, server = setup
+    for day in range(1, 5):
+        server.asset(f"a{day}", "sercan", t(day), ANTALYA, country="Turkey", state="Antalya")
+    server.asset("h", "sercan", t(6), HOME)
+    manager.mode = MODE_ALBUM
+    await manager.async_run()
+    album = album_named(server, "antalya_2025")
+    assert album["_assets"] == {"a1", "a2", "a3", "a4"}
+    del server.albums[album["id"]]  # the user deleted the album
+    assert album_named(server, "antalya_2025") is None
+    await manager.async_run()
+    again = album_named(server, "antalya_2025")
+    assert again is not None
+    assert again["_assets"] == {"a1", "a2", "a3", "a4"}
+
+
 async def test_setup_from_yaml(hass: HomeAssistant, monkeypatch) -> None:
     from homeassistant.setup import async_setup_component  # noqa: PLC0415
 
