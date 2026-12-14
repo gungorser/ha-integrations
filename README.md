@@ -799,3 +799,9 @@ albums of `face`, trip albums of `trip`, the monthly albums of `monthly`); witho
 are still found and counted). `share` names are matched to Immich users by name, first name or e-mail name (case
 ignored, read from `GET /users` each run, unknown names are logged); the owner is always a member. Add only,
 nobody is removed from an album. The global `share_albums` option still shares every album with all gungors users.
+
+Settings cleanup (4.31.0): the webhook and the `gungors` / `gungors-tagged` workflows are always on (`on_upload` is
+ignored); `scan_interval` and `share_albums` are ignored (old entries still load). The only timer pulls the sources
+every `every` seconds (Partou: Configure > Immich > Partou, "Ne sıklıkla çekilsin", default 24 h; `after` is ignored).
+Albums: the `share` names come from the rule's saved `share` setting (face: the `share` of the person's row), else
+from `album: {share: [..]}` in the YAML. The `monthly` rule's `prefix` and `source` are settings of the rule too.

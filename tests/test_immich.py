@@ -370,38 +370,13 @@ async def test_setup_from_yaml(hass: HomeAssistant, monkeypatch) -> None:
     assert hass.states.get("sensor.immich_processing").attributes["last_run"] != before
 
 
-async def test_scan_interval_zero_means_no_timer(hass: HomeAssistant) -> None:
+async def test_no_timer_without_a_source(hass: HomeAssistant) -> None:
     base = {"url": "http://immich", "users": {"sercan": "k1"}}
-    assert IMMICH_SCHEMA({**base, "scan_interval": 0})["scan_interval"] == 0
-    with pytest.raises(vol.Invalid):
-        IMMICH_SCHEMA({**base, "scan_interval": 30})
-    manager = ImmichManager(hass, IMMICH_SCHEMA({**base, "scan_interval": 0}))
+    # obsolete keys are accepted and ignored (4.31.0)
+    manager = ImmichManager(hass, IMMICH_SCHEMA({**base, "scan_interval": 600, "on_upload": False, "share_albums": True}))
     manager._apply_config()
     assert manager._unsub is None
-
-
-async def test_share_albums(setup) -> None:
-    manager, server = setup
-    manager.config = {**manager.config, "share_albums": True}
-    api = manager._apis["melike"]
-    manager.mode = MODE_DRY
-    await manager.async_run()
-    holiday = await api.create_album("tatil_elle", [])
-    await api.create_album("check_before_delete", [])
-    shared = await manager._apis["sercan"].create_album("ortak", ["id-melike"])
-    writes = server.writes
-
-    await manager.async_run()
-    assert manager.summary["shared"] == ["tatil_elle"]
-    assert server.writes == writes  # dry run
-
-    manager.mode = MODE_ALBUM
-    await manager.async_run()
-    assert holiday["_users"] == ["id-melike", "id-sercan"]
-    assert album_named(server, "check_before_delete")["_users"] == ["id-melike"]
-    assert shared["_users"] == ["id-sercan", "id-melike"]
-    await manager.async_run()
-    assert manager.summary["shared"] == []
+    manager.async_stop()
 
 
 async def test_partner_assets_are_not_counted_twice(setup) -> None:
@@ -713,7 +688,6 @@ async def test_on_upload_sets_up_one_workflow_per_user(setup, monkeypatch) -> No
         "custom_components.gungors.immich.webhook.async_generate_url",
         lambda hass, wid, **kw: f"http://192.168.0.221:8123/api/webhook/{wid}",
     )
-    manager.config = {**manager.config, "on_upload": True}
     await manager._async_setup_upload()
     webhook_id = manager._state["webhook_id"]
     assert webhook_id in manager.hass.data["webhook"]
@@ -736,15 +710,6 @@ async def test_on_upload_sets_up_one_workflow_per_user(setup, monkeypatch) -> No
     assert manager._state["webhook_id"] == webhook_id
     assert manager.summary["upload"]["workflow"]["sercan"] == "güncellendi"
 
-    # off: workflows disabled, webhook gone
-    manager.config = {**manager.config, "on_upload": False}
-    manager._stop_upload()
-    await manager._async_setup_upload()
-    assert webhook_id not in manager.hass.data["webhook"]
-    assert all(not w["enabled"] for u in server.workflows.values() for w in u.values())
-    assert manager.summary["upload"]["workflow"] == {"sercan": "kapatıldı", "melike": "kapatıldı"}
-    assert "workflows" not in manager._state
-
 
 async def test_on_upload_without_workflow_permission(setup, monkeypatch) -> None:
     manager, server = setup
@@ -753,7 +718,6 @@ async def test_on_upload_without_workflow_permission(setup, monkeypatch) -> None
         lambda hass, wid, **kw: f"http://ha/api/webhook/{wid}",
     )
     server.workflow_error = "GET /workflows: 403 Missing required permission"
-    manager.config = {**manager.config, "on_upload": True}
     await manager._async_setup_upload()
     assert "workflow izni yok" in manager.summary["upload"]["workflow"]["sercan"]
     manager._stop_upload()
@@ -1562,3 +1526,28 @@ rules:
     manager._immich_users = None
     assert await manager.album_share("face") == ["u-melike", "u-halil"]
     assert await manager.album_share("trip") is None
+
+
+async def test_saved_share_lists_win_over_the_yaml_default(rules_setup, hass, monkeypatch) -> None:
+    from tests.conftest import ORIG_ALBUM_SHARE
+
+    manager, _ = rules_setup
+    monkeypatch.setattr(ImmichManager, "album_share", ORIG_ALBUM_SHARE)
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write("""
+rules:
+  face:
+    name: Yüz
+    album: {share: [melike]}
+  daily:
+    name: Günlük
+    album: {share: [melike]}
+""")
+    manager._user_ids = {manager.owner: "u-sercan"}
+    manager._immich_users = [{"id": "u-sercan", "name": "Sercan"}, {"id": "u-melike", "name": "Melike"},
+                             {"id": "u-halil", "name": "halil"}]
+    saved = {"daily": {"share": ["halil"]},
+             "face": {"people": [{"name": "kaan", "share": ["halil", "melike"]}, {"name": "x"}]}}
+    monkeypatch.setattr(manager, "saved_settings", lambda rid: saved.get(rid, {}))
+    assert await manager.album_share("daily") == ["u-halil"]
+    assert await manager.album_share("face", "Kaan") == ["u-halil", "u-melike"]
+    assert await manager.album_share("face", "x") == ["u-melike"]  # no list saved: the YAML default

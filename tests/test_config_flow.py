@@ -24,10 +24,9 @@ IMMICH = {
     "url": "http://immich",
     "users": {"sercan": "k1", "melike": "k2"},
     "owner": "sercan",
-    "scan_interval": 0,
     "people": {"Kaan": "Kaan"},
     "trips": {"distance_km": 50, "min_days": {"netherlands": 2}},
-    "partou": {"username": "a@b.c", "password": "pw", "after": "18:00"},
+    "partou": {"username": "a@b.c", "password": "pw", "every": 3600},
 }
 
 
@@ -36,7 +35,11 @@ def no_immich_network(monkeypatch):
     async def run(self, force: bool = False) -> None:
         return None
 
+    async def no_upload(self) -> None:
+        return None
+
     monkeypatch.setattr("custom_components.gungors.immich.ImmichManager.async_run", run)
+    monkeypatch.setattr("custom_components.gungors.immich.ImmichManager._async_setup_upload", no_upload)
 
 
 async def _entry(hass: HomeAssistant, options: dict) -> MockConfigEntry:
@@ -71,7 +74,7 @@ async def test_yaml_is_imported_into_an_entry(hass: HomeAssistant) -> None:
     assert dim(hass) == 50.0
     assert options["immich"]["users"] == {"sercan": "k1", "melike": "k2"}
     assert options["immich"]["partou"]["password"] == "pw"
-    assert options["immich"]["partou"]["after"] == "18:00"
+    assert options["immich"]["partou"]["every"] == 3600
     assert hass.states.get("button.immich_sync") is not None
 
 
@@ -143,11 +146,10 @@ async def test_classes_come_from_yaml(hass: HomeAssistant) -> None:
 
 def _immich_input(without: tuple = (), **changes) -> dict:
     data = {
-        "general": {"url": "http://immich", "scan_interval": {"hours": 0, "minutes": 0, "seconds": 0}, "owner": "sercan",
-                    "share_albums": True},
+        "general": {"url": "http://immich", "owner": "sercan"},
         "users": {"users": [{"name": "sercan", "key": ""}, {"name": "melike", "key": ""}]},
         "people": {"people": {"Kaan": "Kaan"}},
-        "source_partou": {"username": "a@b.c", "password": "********", "after": "18:00:00"},
+        "source_partou": {"username": "a@b.c", "password": "********", "every": {"hours": 1, "minutes": 0, "seconds": 0}},
     }
     for key, value in changes.items():
         data[key] = {**data.get(key, {}), **value}
@@ -170,9 +172,9 @@ async def test_immich_form_keeps_secrets_and_adds_a_user(hass: HomeAssistant) ->
     immich = entry.options["immich"]
     assert immich["users"] == {"sercan": "k1", "melike": "new2", "kaan": "k3"}
     assert immich["partou"]["password"] == "pw"
-    assert immich["partou"]["after"] == "18:00"
+    assert immich["partou"]["every"] == 3600
     assert immich["trips"] == IMMICH["trips"]  # kept: the trip rule sets them
-    assert immich["share_albums"] is True
+    assert "share_albums" not in immich and "on_upload" not in immich
 
 
 async def test_immich_form_removes_a_user_and_turns_off(hass: HomeAssistant) -> None:
@@ -239,10 +241,10 @@ async def test_immich_form_new_user_needs_a_key(hass: HomeAssistant) -> None:
 async def test_immich_form_holds_secrets_and_durations(hass: HomeAssistant) -> None:
     from custom_components.gungors.config_flow import _immich_form_values
 
-    values = _immich_form_values({**IMMICH, "scan_interval": 600})
+    values = _immich_form_values(IMMICH)
     assert values["source_partou"]["password"] == "pw"
     assert values["users"]["users"][0] == {"name": "sercan", "key": "k1"}
-    assert values["general"]["scan_interval"] == {"hours": 0, "minutes": 10, "seconds": 0}
+    assert values["source_partou"]["every"] == {"hours": 1, "minutes": 0, "seconds": 0}
 
 
 async def test_sync_now_checkbox_saves_and_starts_the_run(hass: HomeAssistant, monkeypatch) -> None:

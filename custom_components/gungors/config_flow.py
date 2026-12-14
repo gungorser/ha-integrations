@@ -254,7 +254,7 @@ def _rule_sections(rules: dict[str, dict[str, Any]]) -> dict[Any, Any]:
 PARTOU_FALLBACK: dict[str, dict[str, Any]] = {"partou": {"settings": {
     "username": {"selector": {"text": {"type": "email"}}},
     "password": {"selector": {"text": {"type": "password"}}},
-    "after": {"default": "18:00", "selector": {"time": {}}},
+    "every": {"default": {"hours": 24, "minutes": 0, "seconds": 0}, "selector": {"duration": {}}},
 }}}
 
 
@@ -300,15 +300,12 @@ def _immich_schema(
                         vol.Optional("url"): selector.TextSelector(
                             selector.TextSelectorConfig(type=selector.TextSelectorType.URL)
                         ),
-                        vol.Optional("on_upload", default=False): selector.BooleanSelector(),
-                        vol.Optional("scan_interval", default=_duration(600)): _duration_selector(),
                         vol.Optional("owner"): selector.SelectSelector(
                             selector.SelectSelectorConfig(
                                 options=users, custom_value=True,
                                 mode=selector.SelectSelectorMode.DROPDOWN,
                             )
                         ),
-                        vol.Optional("share_albums", default=False): selector.BooleanSelector(),
                     }
                 ),
                 {"collapsed": True},
@@ -331,15 +328,15 @@ def _immich_form_values(conf: dict[str, Any]) -> dict[str, Any]:
     partou = conf.get("partou") or {}
     return {
         "general": {
-            **{k: conf[k] for k in ("url", "owner", "share_albums", "on_upload") if k in conf},
-            "scan_interval": _duration(conf.get("scan_interval", 600)),
+            **{k: conf[k] for k in ("url", "owner") if k in conf},
         },
         # the form holds the real secrets (password fields hide them, with a show toggle);
         # only an admin can open it
         "users": {"users": [{"name": u, "key": k} for u, k in (conf.get("users") or {}).items()]},
         "people": {"people": conf.get("people") or {}},
         "source_partou": {
-            **{k: partou[k] for k in ("username", "after") if k in partou},
+            **{k: partou[k] for k in ("username",) if k in partou},
+            "every": _duration(partou.get("every", 86400)),
             **({"password": partou["password"]} if partou.get("password") else {}),
         },
     }
@@ -371,9 +368,6 @@ def _immich_from_form(
     conf: dict[str, Any] = {
         "url": url,
         "users": users,
-        "scan_interval": _seconds(general.get("scan_interval"), 600),
-        "share_albums": bool(general.get("share_albums", False)),
-        "on_upload": bool(general.get("on_upload", False)),
         "people": (user_input.get("people") or {}).get("people") or {},
     }
     if "people" in ((rules or {}).get("face", {}).get("settings") or {}):
@@ -402,7 +396,7 @@ def _immich_from_form(
     if username:
         old_partou = old.get("partou") or {}
         partou = {
-            k: v for k, v in old_partou.items() if k not in ("username", "password", "after")
+            k: v for k, v in old_partou.items() if k not in ("username", "password", "after", "every")
         }
         partou["username"] = username
         password = partou_in.get("password") or ""
@@ -411,7 +405,7 @@ def _immich_from_form(
         ) or ""
         if not partou["password"]:
             raise vol.Invalid("partou_password")
-        partou["after"] = str(partou_in.get("after") or "18:00")[:5]
+        partou["every"] = max(300, _seconds(partou_in.get("every"), 86400))
         conf["partou"] = partou
     IMMICH_SCHEMA(copy.deepcopy(conf))  # raises vol.Invalid
     return conf
@@ -583,6 +577,9 @@ class GungorsOptionsFlow(OptionsFlow):
                 legacy.update(stored.get(old_id) or {})
             saved = {**old_videos.get(rule_id, {}), **legacy, **(stored.get(rule_id) or {})}
             found = {k: saved[k] for k in rule.get("settings") or {} if k in saved}
+            default_share = (rule.get("album") or {}).get("share")
+            if default_share is not None and found.get("people"):  # rows without `share` start from the YAML list
+                found["people"] = [{**row, "share": row.get("share", default_share)} for row in found["people"]]
             if found:
                 values[f"rule_{rule_id}"] = found
         return self.async_show_form(
