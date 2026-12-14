@@ -1362,7 +1362,8 @@ class ImmichManager:
         return set(self._state["partou"].get("assets", {}).values())
 
     async def _run_partou(self, now: datetime.datetime, force: bool) -> dict[str, Any]:
-        """Copy new Partou album items to the owner's library, into monthly albums.
+        """Copy new Partou album items to the owner's library (tag `source/partou`; the monthly
+        albums are the `monthly` rule, immich_ui.run_monthly).
 
         Once a day after `after` (local), or when forced. Writes in every mode but
         `Kapalı`. Each Partou id is uploaded once (`.storage`: Partou id -> Immich id).
@@ -1388,10 +1389,8 @@ class ImmichManager:
                 self._state["partou"]["_tagged"] = True
             for child in await api.children():
                 first = child.get("firstName") or child["id"]
-                prefix = conf["albums"].get(first) or f"{slug(first)}_partou"
                 items = await api.album(child["id"])
                 new = [i for i in items if i["id"] not in uploaded and i.get("fullSizeUrl")]
-                months: dict[str, set[str]] = {}
                 for item in reversed(new):  # oldest first
                     data = await api.download(item["fullSizeUrl"])
                     taken = None
@@ -1401,15 +1400,9 @@ class ImmichManager:
                     asset_id = await immich.upload(data, file_name(item), taken)
                     uploaded[item["id"]] = asset_id
                     await immich.tag_assets(tag, [asset_id])
-                    month = f"{prefix}_{MONTHS[taken.month - 1]}_{taken.year}"
-                    months.setdefault(month, set()).add(asset_id)
                     if len(uploaded) % 25 == 0:
                         await self._store.async_save(self._state)
-                for name, ids in sorted(months.items()):
-                    album_id = await self._album(f"partou:{name}", name, self.owner, True)
-                    await self._add(album_id, self.owner, ids)
-                result[first] = {"toplam": len(items), "yeni": len(new),
-                                 "albümler": sorted(months)}
+                result[first] = {"toplam": len(items), "yeni": len(new)}
             self._state["partou"]["_day"] = today
         except PartouError as err:
             _LOGGER.warning("Partou failed: %s", err)

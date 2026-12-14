@@ -788,3 +788,8 @@ starts Immich's `Missing` face detection (`gungors.immich_detect_faces` stays as
 the Immich queues (polled every 5 s, idle twice), then the video scan, then one rule run; `sensor.immich_photo_queue`
 shows `kuyruk`. A second workflow `gungors-tagged` (trigger `AssetTagged`) takes a photo with the
 `committed` tag off the in-memory face queue without a run.
+
+Monthly rule (4.29.0): `run: {monthly: {prefix: kaan, source: partou}}` puts every photo and video tagged
+`source/<source>` (the owner's) into `<prefix>_<source>_<month>_<year>` (e.g. `kaan_partou_mart_2026`) by capture
+time (`fileCreatedAt`, local), add only, no tag written; existing albums are reused. The Partou source itself only
+downloads and tags (`source/partou`); its `albums` option is ignored.

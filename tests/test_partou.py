@@ -102,10 +102,7 @@ async def test_uploads_once_into_monthly_albums_also_in_dry_run(setup) -> None:
                     item("a", datetime.date(2026, 3, 26))]
     manager.mode = MODE_DRY  # Partou writes in every mode but Kapalı
     await manager.async_run(force=True)
-    assert manager.summary["partou"] == {"Kaan": {
-        "toplam": 2, "yeni": 2, "albümler": ["kaan_partou_kasim_2026", "kaan_partou_mart_2026"]}}
-    assert album_named(server, "kaan_partou_mart_2026")["_assets"] == {"im-partou-a"}
-    assert album_named(server, "kaan_partou_kasim_2026")["_assets"] == {"im-partou-b"}
+    assert manager.summary["partou"] == {"Kaan": {"toplam": 2, "yeni": 2}}
     assert server.assets["im-partou-b"]["_name"] == "IMG-b.mp4"
     # No EXIF: the portal's day at noon, local time.
     taken = dt_util.parse_datetime(server.assets["im-partou-a"]["fileCreatedAt"])
@@ -115,9 +112,32 @@ async def test_uploads_once_into_monthly_albums_also_in_dry_run(setup) -> None:
     await manager.async_run(force=True)
     assert manager.summary["partou"]["Kaan"]["yeni"] == 1
     assert len([a for a in server.assets if a.startswith("im-")]) == 3
-    assert album_named(server, "kaan_partou_kasim_2026")["_assets"] == {"im-partou-b", "im-partou-c"}
     assert manager.writing is False
     assert UploadApi.tagged["source/partou"] == {"im-partou-a", "im-partou-b", "im-partou-c"}
+
+
+async def test_monthly_rule_splits_tagged_photos_by_capture_month(setup, monkeypatch) -> None:
+    from custom_components.gungors.immich_ui import run_monthly
+
+    manager, server, portal = setup
+    portal.items = [item("b", datetime.date(2026, 11, 19), "video"),
+                    item("a", datetime.date(2026, 3, 26))]
+    manager.mode = MODE_DRY
+    await manager.async_run(force=True)
+    assert not any(a.get("albumName", "").startswith("kaan_partou") for a in server.albums.values())
+    monkeypatch.setattr(UploadApi, "search", lambda self, q: _by_tag(server, q), raising=False)
+    manager.mode = "Albüm"
+    result = await run_monthly(manager, {"prefix": "kaan", "source": "partou"})
+    assert result == {"albümler": 2, "yeni": 2}
+    assert album_named(server, "kaan_partou_mart_2026")["_assets"] == {"im-partou-a"}
+    assert album_named(server, "kaan_partou_kasim_2026")["_assets"] == {"im-partou-b"}
+    assert (await run_monthly(manager, {"prefix": "kaan", "source": "partou"}))["yeni"] == 0
+
+
+def _by_tag(server, query):
+    async def go():
+        return [a for a in server.assets.values() if a["id"] in UploadApi.tagged.get(query["tagIds"][0], set())]
+    return go()
 
 
 async def test_off_mode_does_nothing(setup) -> None:

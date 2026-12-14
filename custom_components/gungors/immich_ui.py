@@ -37,7 +37,7 @@ from homeassistant.util.yaml import load_yaml
 from .const import DOMAIN
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .immich import ImmichError, ImmichManager, async_get_manager, person_band
+from .immich import MONTHS, ImmichError, ImmichManager, async_get_manager, person_band
 from .video_faces import MlApi, MlError, extract_frame, ffmpeg_command, frame_times, parse_duration
 
 MAX_ITEMS = 2000
@@ -142,6 +142,14 @@ RULE_SCHEMA = vol.Schema({
             vol.Required("missing"): TAG,
             vol.Required("answered"): [TAG],
             vol.Optional("videos", default=False): bool,
+        }),
+        # monthly albums of a source: the photos tagged `source/<source>` go into `<prefix>_<source>_<month>_<year>`
+        # by capture time (add only, no tag written)
+        vol.Schema({
+            vol.Required("monthly"): vol.Schema({
+                vol.Required("prefix"): cv.slug,
+                vol.Required("source"): cv.slug,
+            }),
         }),
         # recognition: the page's queue is computed (kept in memory): scanned videos inside a person's
         # score band (min <= score < max) and, with `faceless`, items without a face. An item with a
@@ -825,6 +833,26 @@ async def has_face(api: Any, asset_id: str) -> bool:
     return bool(info.get("people") or info.get("unassignedFaces"))
 
 
+async def run_monthly(manager: ImmichManager, run: dict[str, Any]) -> dict[str, int]:
+    """Photos and videos of a source (tag `source/<id>`, the owner's) into monthly albums named
+    `<prefix>_<source>_<month>_<year>` by capture time. Add only."""
+    api = manager._apis[manager.owner]
+    tag = (await api.tag_ids([f"source/{run['source']}"]))[f"source/{run['source']}"]
+    months: dict[str, set[str]] = {}
+    for asset in manager._own(manager.owner, await api.search({"tagIds": [tag]})):
+        if asset.get("isTrashed") or not (taken := dt_util.parse_datetime(asset.get("fileCreatedAt") or "")):
+            continue
+        taken = dt_util.as_local(taken)
+        name = f"{run['prefix']}_{run['source']}_{MONTHS[taken.month - 1]}_{taken.year}"
+        months.setdefault(name, set()).add(asset["id"])
+    added = 0
+    for name, ids in sorted(months.items()):
+        album_id = await manager._album(f"partou:{name}" if run["source"] == "partou" else f"monthly:{name}",
+                                        name, manager.owner, True)
+        added += await manager._add(album_id, manager.owner, ids)
+    return {"albümler": len(months), "yeni": added}
+
+
 async def run_rules(manager: ImmichManager) -> dict[str, Any]:
     """The `run` of every rule over every image that has none of its result tags yet. Called by each
     gungors Immich run: after an upload (Immich workflow) and on the sync button (whole library)."""
@@ -839,6 +867,9 @@ async def run_rules(manager: ImmichManager) -> dict[str, Any]:
     for rule_id, rule in rules.items():
         run = rule.get("run")
         if run is None:
+            continue
+        if "monthly" in run:
+            summary[rule_id] = await run_monthly(manager, run["monthly"])
             continue
         if "recognize" in run:
             if run["recognize"].get("faceless") and await manager._apis[manager.owner].face_queue_busy():
