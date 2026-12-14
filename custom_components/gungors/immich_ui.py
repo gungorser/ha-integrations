@@ -21,6 +21,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from typing import Any
 
 from aiohttp import web
@@ -833,6 +834,9 @@ async def ws_cancel(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -
     connection.send_result(msg["id"], {"ok": True})
 
 
+FACE_CHECKS = 8  # simultaneous "has a face" requests to Immich
+
+
 async def has_face(api: Any, asset_id: str) -> bool:
     """A face in the image by Immich: a detected face, or (when the face list is empty) a person or
     an unassigned face on the asset itself."""
@@ -1030,6 +1034,8 @@ async def run_recognition(manager: ImmichManager, run: dict[str, Any], rule_id: 
     counts: Counter = Counter()
     scans = manager._state.get("videos") or {}
     queue: dict[str, str] = {}
+    timing: dict[str, float] = {}
+    manager.face_timing = timing
     for user, api in manager._apis.items():
         people = list(manager.config["people"])
         person_tags = [person_tag(run["person_tag"], p) for p in people]
@@ -1063,15 +1069,30 @@ async def run_recognition(manager: ImmichManager, run: dict[str, Any], rule_id: 
                     want.add(aid)
                 elif score is not None and score >= high:
                     sure.setdefault(person, set()).add(aid)
-        library = manager._own(user, await api.search({}))
+        started = time.monotonic()
+        library = manager._own(user, await api.search({"withPeople": True}))
+        timing["kütüphane araması"] = timing.get("kütüphane araması", 0.0) + time.monotonic() - started
         if run.get("faceless"):
+            to_check = []
             for asset in library:
                 aid = asset["id"]
                 if (asset.get("type") == "VIDEO" or asset.get("isTrashed") or asset.get("visibility", "timeline") != "timeline"
                         or aid in answered or aid in want):
                     continue
-                if not await has_face(api, aid):
-                    want.add(aid)
+                if asset.get("people"):  # Immich already assigned a person: there is a face
+                    timing["kişisi atanmış"] = timing.get("kişisi atanmış", 0) + 1
+                    continue
+                to_check.append(aid)
+            started = time.monotonic()
+            sem = asyncio.Semaphore(FACE_CHECKS)
+
+            async def check(aid: str) -> tuple[str, bool]:
+                async with sem:
+                    return aid, await has_face(api, aid)
+
+            want |= {aid for aid, found in await asyncio.gather(*(check(a) for a in to_check)) if not found}
+            timing["yüz sorgusu"] = timing.get("yüz sorgusu", 0.0) + time.monotonic() - started
+            timing["yüz sorgu sayısı"] = timing.get("yüz sorgu sayısı", 0) + len(to_check)
         for person, ids_ in sure.items():  # a video the scan is sure about: the person's tag
             tag = person_tag(run["person_tag"], person)
             if new_ids := ids_ - skipped - {a["id"] for a in await with_tag(tag)}:
@@ -1080,6 +1101,8 @@ async def run_recognition(manager: ImmichManager, run: dict[str, Any], rule_id: 
         want -= answered
         created = {a["id"]: a.get("fileCreatedAt") or "" for a in library}
         queue.update({aid: created.get(aid, "") for aid in want})
+    timing = {k: round(v, 1) if isinstance(v, float) else v for k, v in timing.items()}
+    manager.face_timing.update(timing)
     before = manager._queues.get(rule_id, {})
     manager._queues[rule_id] = queue
     counts["aday"] = len(queue)

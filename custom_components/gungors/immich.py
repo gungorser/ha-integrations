@@ -775,6 +775,7 @@ class ImmichManager:
         self.summary: dict[str, Any] = {}
         self._store: Store = Store(hass, 1, f"{DOMAIN}.immich")
         self._state: dict[str, Any] = {}
+        self.face_timing: dict[str, Any] = {}  # sub-steps of the last face rule run (seconds, counts)
         self._queues: dict[str, dict[str, str]] = {}  # rule id -> {asset id: capture time}, computed by the rule run
         self._apis: dict[str, ImmichApi] = {}
         self._user_ids: dict[str, str] = {}
@@ -1137,11 +1138,15 @@ class ImmichManager:
                 for user in self._apis
             }
             self._immich_users = None  # users and sharing names are read again each run
-            summary["people"], summary["people_users"] = await self._timed(steps, "kişiler", self._run_people())
-            trips, summary["trips"] = await self._timed(steps, "geziler", self._run_trips())
             from .immich_ui import run_rules  # noqa: PLC0415  (immich_ui imports this module)
 
-            summary["rules"] = await self._timed(steps, "kurallar", run_rules(self))
+            # People, trips and the rules do not use each other's results: they run side by side.
+            (summary["people"], summary["people_users"]), (trips, summary["trips"]), summary["rules"] = await asyncio.gather(
+                self._timed(steps, "kişiler", self._run_people()),
+                self._timed(steps, "geziler", self._run_trips()),
+                self._timed(steps, "kurallar", run_rules(self)),
+            )
+            summary["süre_yüz"] = dict(self.face_timing)
             if scan_videos and self.config["videos"].get("ml_url"):
                 self._start_video_scan()
             if self.writing:
