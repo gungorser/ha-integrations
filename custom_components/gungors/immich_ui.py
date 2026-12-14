@@ -155,6 +155,7 @@ RULE_SCHEMA = vol.Schema({
             vol.Required("monthly"): vol.Schema({
                 vol.Optional("prefix", default="kaan"): cv.slug,   # the rule's settings `prefix`/`source` win
                 vol.Optional("source", default="partou"): cv.slug,
+                vol.Optional("overrides_immich", default=False): cv.boolean,   # the source's item wins over Immich
             }),
         }),
         # recognition: the page's queue is computed (kept in memory): scanned videos inside a person's
@@ -871,7 +872,7 @@ async def run_monthly(manager: ImmichManager, run: dict[str, Any], rule_id: str 
         for name, ids in sorted(months.items()):
             album_id = await manager._album(f"partou:{name}" if source == "partou" else f"monthly:{name}",
                                             name, manager.owner, share)
-            added += await manager._add(album_id, manager.owner, ids)
+            added += await manager._add(album_id, manager.owner, ids, override=bool(item["overrides_immich"]))
         result[source] = {"albümler": len(months), "yeni": added}
     return result
 

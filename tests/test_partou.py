@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+import os
 import io
 from typing import Any
 
@@ -141,6 +142,24 @@ async def test_monthly_rule_splits_tagged_photos_by_capture_month(setup, monkeyp
     assert (await run_monthly(manager, {"prefix": "kaan", "source": "partou"}))["partou"]["yeni"] == 0
 
 
+async def test_monthly_album_takes_back_a_photo_removed_in_immich_only_when_the_item_overrides(setup, monkeypatch) -> None:
+    from custom_components.gungors.immich_ui import run_monthly
+
+    manager, server, portal = setup
+    portal.items = [item("a", datetime.date(2026, 3, 26))]
+    manager.mode = MODE_DRY
+    await manager.async_run(force=True)
+    monkeypatch.setattr(UploadApi, "search", lambda self, q: _by_tag(server, q), raising=False)
+    manager.mode = "Albüm"
+    await run_monthly(manager, {"prefix": "kaan", "source": "partou"})
+    album = album_named(server, "kaan_partou_mart_2026")
+    album["_assets"].clear()  # removed by hand in Immich
+    await run_monthly(manager, {"prefix": "kaan", "source": "partou"})
+    assert album["_assets"] == set()  # remembered: not added again
+    await run_monthly(manager, {"prefix": "kaan", "source": "partou", "overrides_immich": True})
+    assert album["_assets"] == {"im-partou-a"}
+
+
 def _by_tag(server, query):
     async def go():
         return [a for a in server.assets.values() if a["id"] in UploadApi.tagged.get(query["tagIds"][0], set())]
@@ -242,8 +261,26 @@ async def test_timer_pulls_partou_and_runs_the_daily_rule_only_for_new_items(set
     assert calls == []
 
 
-async def test_sync_compares_the_portal_with_immich_and_repairs_the_difference(setup) -> None:
+DAILY_YAML = """
+rules:
+  daily:
+    name: Günlük
+    album: {share: []}
+    dashboard: null
+    run:
+      monthly: {prefix: kaan, source: partou, overrides_immich: %s}
+"""
+
+
+def _daily_rule(hass, overrides: bool) -> None:
+    os.makedirs(hass.config.path("gungors"), exist_ok=True)
+    with open(hass.config.path("gungors/immich_rules.yaml"), "w") as fh:
+        fh.write(DAILY_YAML % str(overrides).lower())
+
+
+async def test_sync_compares_the_portal_with_immich_and_repairs_the_difference(setup, hass) -> None:
     manager, server, portal = setup
+    _daily_rule(hass, True)
     portal.items = [item("a", datetime.date(2026, 3, 26)), item("b", datetime.date(2026, 3, 27)),
                     item("c", datetime.date(2026, 3, 28)), item("d", datetime.date(2026, 3, 29)),
                     {**item("e", datetime.date(2026, 3, 30)), "fullSizeUrl": None}]
@@ -272,3 +309,18 @@ async def test_sync_compares_the_portal_with_immich_and_repairs_the_difference(s
     await manager.async_run(force=True)  # nothing left to repair, only what has no address
     assert manager.summary["partou"]["Kaan"].get("yeniden yüklendi") is None
     assert manager.summary["partou"]["Kaan"]["çöpte"] == 1
+
+
+async def test_pull_repairs_nothing_when_the_daily_item_does_not_override_immich(setup, hass) -> None:
+    manager, server, portal = setup
+    _daily_rule(hass, False)
+    portal.items = [item("a", datetime.date(2026, 3, 26)), item("b", datetime.date(2026, 3, 27))]
+    manager.mode = MODE_DRY
+    UploadApi.tagged.clear()
+    await manager.async_run(force=True)
+    uploaded = manager._state["partou"]["assets"]
+    del server.assets[uploaded["b"]]
+    UploadApi.tagged["source/partou"].discard(uploaded["a"])
+    await manager.async_run(force=True)
+    assert manager.summary["partou"]["Kaan"] == {"toplam": 2, "yeni": 0}
+    assert uploaded["b"] not in server.assets and uploaded["a"] not in UploadApi.tagged["source/partou"]
