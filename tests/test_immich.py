@@ -144,7 +144,7 @@ class FakeImmich:
             "id": aid, "ownerId": f"id-{user}", "type": kind, "isTrashed": False, "isFavorite": False,
             "isArchived": False, "visibility": "timeline",
             "fileCreatedAt": taken.isoformat(), "localDateTime": taken.isoformat(),
-            "createdAt": (uploaded or taken).isoformat(), "updatedAt": taken.isoformat(),
+            "createdAt": (uploaded or taken).isoformat(), "updatedAt": dt_util.utcnow().isoformat(),
             "exifInfo": exif, "_people": set(people), **extra,
         }
         self.faces[aid] = faces
@@ -170,8 +170,18 @@ class FakeApi:
                 continue
             if body.get("createdAfter") and a["createdAt"] <= body["createdAfter"]:
                 continue
+            if body.get("updatedAfter") and a["updatedAt"] <= body["updatedAfter"]:
+                continue
             out.append(a)
         return out
+
+    async def asset_info(self, asset_id):
+        a = self.s.assets.get(asset_id)
+        if a is None:
+            raise ImmichError("GET /assets: 404")
+        names = {p["id"]: p.get("name") for p in self.s.people[self.user]}
+        return {**a, "people": [{"id": pid, "name": names.get(pid)} for pid in sorted(a["_people"])],
+                "tags": [{"value": t} for t, ids in self.s.tags.items() if asset_id in ids]}
 
     async def tag_ids(self, names):
         return {n: f"t:{n}" for n in names}
@@ -723,6 +733,10 @@ async def test_on_upload_without_workflow_permission(setup, monkeypatch) -> None
     manager._stop_upload()
 
 
+async def _no_new_round() -> bool:
+    return False
+
+
 async def test_upload_runs_as_soon_as_the_queues_are_empty_twice(setup, monkeypatch) -> None:
     manager, server = setup
     monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)
@@ -733,6 +747,7 @@ async def test_upload_runs_as_soon_as_the_queues_are_empty_twice(setup, monkeypa
         manager._uploads = 0
 
     monkeypatch.setattr(manager, "async_run", fake_run)
+    monkeypatch.setattr(manager, "_run_new_assets", _no_new_round)  # webhooks without an asset: the full run
     server.queue_states = [True, False, True, False, False, False]
     await manager._async_webhook(manager.hass, "id", None)
     await manager._async_webhook(manager.hass, "id", None)  # a second upload while waiting: one wait
@@ -755,6 +770,7 @@ async def test_upload_during_the_run_starts_another_round(setup, monkeypatch) ->
         manager._uploads = 1 if len(runs) == 1 else 0  # an upload arrives during the first run
 
     monkeypatch.setattr(manager, "async_run", fake_run)
+    monkeypatch.setattr(manager, "_run_new_assets", _no_new_round)  # webhooks without an asset: the full run
     server.queue_states = [False] * 20
     await manager._async_webhook(manager.hass, "id", None)
     await manager._waiter
@@ -771,6 +787,7 @@ async def test_upload_run_when_queues_unreadable(setup, monkeypatch) -> None:
         runs.append(True)
 
     monkeypatch.setattr(manager, "async_run", fake_run)
+    monkeypatch.setattr(manager, "_run_new_assets", _no_new_round)  # webhooks without an asset: the full run
     server.queue_states = [None]
     await manager._async_wait_and_run()
     assert runs == [True]
@@ -898,6 +915,10 @@ class TagApi(FakeApi):
     tags: dict[str, set[str]] = {}  # tag value -> asset ids (shared by both users: ids are unique)
     trashed: list[str] = []
     forced: list[str] = []
+
+    async def asset_info(self, asset_id):
+        info = await super().asset_info(asset_id)
+        return {**info, "tags": [{"value": t} for t, ids in self.tags.items() if asset_id in ids]}
 
     async def request(self, method, path, **kwargs):
         if path == "/tags" and method == "GET":
@@ -1442,6 +1463,7 @@ async def test_upload_scans_videos_before_the_rules_once(video_setup, monkeypatc
 
     monkeypatch.setattr(manager, "_scan_videos_first", fake_scan)
     monkeypatch.setattr(manager, "async_run", fake_run)
+    monkeypatch.setattr(manager, "_run_new_assets", _no_new_round)  # webhooks without an asset: the full run
     server.queue_states = [False] * 10
     await manager._async_webhook(manager.hass, "id", None)
     await manager._waiter
@@ -1562,3 +1584,115 @@ def test_daily_items_saved_list_wins_and_old_settings_become_the_partou_item() -
         {"source": "partou", "prefix": "baby", "share": ["x"]}]
     items = [{"source": "partou", "prefix": "a"}, {"source": "other", "prefix": "b", "share": []}]
     assert daily_items({"items": items, "prefix": "old"}, default) == items
+
+
+NEW_ROUND_YAML = """
+rules:
+  face:
+    name: Yüz
+    album: {share: []}
+    dashboard: null
+    run:
+      recognize:
+        faceless: true
+        person_tag: rule/face/by_person/
+        committed: rule/face/committed
+        exclude: {sources: [partou]}
+"""
+
+
+class _Request:
+    def __init__(self, data: dict) -> None:
+        self.data = data
+
+    async def json(self) -> dict:
+        return self.data
+
+
+def _upload(asset_id: str) -> _Request:
+    return _Request({"type": "AssetMetadataExtraction", "trigger": "AssetMetadataExtraction",
+                     "data": {"id": asset_id, "tags": []}})
+
+
+async def _round(manager, *asset_ids: str) -> None:
+    for aid in asset_ids:
+        await manager._async_webhook(manager.hass, "id", _upload(aid))
+    await manager._waiter
+
+
+async def test_upload_round_processes_only_the_new_assets(rules_setup, hass, monkeypatch) -> None:
+    manager, server = rules_setup
+    monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(NEW_ROUND_YAML)
+    server.people["sercan"] = [{"id": "pk", "name": "Kaan"}]
+    server.asset("old", "sercan", t(1), HOME, faces=0)
+    await manager.async_run(force=True)  # full: the face queue is built
+    assert set(manager._queues["face"]) == {"old"}
+    bodies: list[dict] = []
+    orig = TagApi.search
+
+    async def spy(self, body):
+        bodies.append(body)
+        return await orig(self, body)
+
+    monkeypatch.setattr(TagApi, "search", spy)
+    server.asset("n1", "sercan", t(2), HOME, people={"pk"}, faces=1)  # Kaan's face
+    server.asset("n2", "sercan", t(3), HOME, faces=0)                 # no face
+    server.asset("n3", "sercan", t(4), HOME, faces=0)
+    TagApi.tags["rule/face/committed"] = {"n3"}                        # already answered
+    await _round(manager, "n1", "n2", "n3")
+    assert set(manager._queues["face"]) == {"old", "n2"}               # added, not rebuilt
+    kaan = album_named(server, "Kaan")["_assets"]  # (this fake search ignores personIds: `old` is in too)
+    assert "n1" in kaan and not kaan & {"n2", "n3"}
+    assert manager.summary["mod"] == "yeni" and manager.summary["yeni"] == 3
+    assert manager.summary["rules"]["face"] == {"yeni": 1, "aday": 2}
+    assert "toplam" in manager.summary["süre"] and "kurallar" in manager.summary["süre"]
+    # no library search, no search per person: only the asset reads
+    assert not any(b in ({}, {"type": "VIDEO"}) or "personIds" in b for b in bodies)
+    assert manager.status == "tamam"
+    manager._stop_upload()
+
+
+async def test_upload_round_falls_back_to_a_full_run(rules_setup, hass, monkeypatch) -> None:
+    manager, server = rules_setup
+    monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(NEW_ROUND_YAML)
+    modes: list[str] = []
+    orig = manager.async_run
+
+    async def run(force=False, scan_videos=True):
+        await orig(force=force, scan_videos=scan_videos)
+        modes.append(manager.summary["mod"])
+
+    monkeypatch.setattr(manager, "async_run", run)
+    # 1) the face queue does not exist yet (HA just started): full
+    server.asset("a", "sercan", t(1), HOME, faces=0)
+    await _round(manager, "a")
+    assert modes == ["tam"] and set(manager._queues["face"]) == {"a"}
+    # 2) a video: full
+    server.asset("v", "sercan", t(2), HOME, kind="VIDEO", faces=1)
+    await _round(manager, "v")
+    assert modes == ["tam", "tam"]
+    # 3) an image with the queue ready: a new-assets round
+    server.asset("b", "sercan", t(3), HOME, faces=0)
+    await _round(manager, "b")
+    assert modes == ["tam", "tam"] and manager.summary["mod"] == "yeni"
+    # 4) too many: full
+    monkeypatch.setattr("custom_components.gungors.immich.NEW_MAX", 1)
+    server.asset("c", "sercan", t(4), HOME, faces=0)
+    server.asset("d", "sercan", t(5), HOME, faces=0)
+    await _round(manager, "c", "d")
+    assert modes == ["tam", "tam", "tam"]
+    manager._stop_upload()
+
+
+async def test_upload_without_an_asset_id_looks_at_what_changed(rules_setup, hass, monkeypatch) -> None:
+    manager, server = rules_setup
+    monkeypatch.setattr("custom_components.gungors.immich.QUEUE_POLL", 0)
+    open(hass.config.path("gungors/immich_rules.yaml"), "w").write(NEW_ROUND_YAML)
+    await manager.async_run(force=True)
+    server.asset("n", "sercan", t(2), HOME, faces=0)
+    await manager._async_webhook(manager.hass, "id", _Request({"trigger": "AssetMetadataExtraction", "data": {}}))
+    await manager._waiter
+    assert manager.summary["mod"] == "yeni" and set(manager._queues["face"]) == {"n"}
+    manager._stop_upload()

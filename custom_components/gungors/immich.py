@@ -69,6 +69,7 @@ from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 import datetime
+import time
 import logging
 import asyncio
 import math
@@ -118,6 +119,7 @@ WORKFLOW_STEP = "immich-plugin-core#webhook"
 WORKFLOW_TAGGED_NAME = "gungors-tagged"  # second workflow per user: a tag was added in Immich
 WORKFLOW_TAGGED_TRIGGER = "AssetTagged"
 PARTOU_CHECK = 600  # seconds between looks at whether a source is due
+NEW_MAX = 500  # more new assets than this in one round: a full run
 QUEUE_POLL = 5  # s between queue checks while waiting for the queues of an upload
 QUEUE_WAIT_MAX = datetime.timedelta(minutes=30)  # then run anyway; the timer catches the rest
 QUEUE_UNREADABLE_WAIT = 600  # s to wait instead when the queues are not readable
@@ -647,6 +649,10 @@ class ImmichApi:
     async def faces(self, asset_id: str) -> list[dict[str, Any]]:
         return await self.request("GET", "/faces", params={"id": asset_id})
 
+    async def asset_info(self, asset_id: str) -> dict[str, Any]:
+        """One asset with its EXIF, people and tags."""
+        return await self.request("GET", f"/assets/{asset_id}")
+
     async def thumbnail(self, asset_id: str) -> bytes:
         """The preview image (JPEG) of an asset."""
         try:
@@ -780,6 +786,9 @@ class ImmichManager:
         self._running = False
         self._partou_writing = False  # Partou writes in every mode but `Kapalı`
         self._immich_users: list[dict[str, Any]] | None = None
+        self._new_ids: set[str] = set()  # assets of the upload webhooks not processed yet
+        self._unknown_uploads = False  # a webhook without an asset id
+        self._last_new: datetime.datetime | None = None  # last round of new assets
         self._shared_checked: set[str] = set()  # shared albums whose users were checked
         # live video scan queue (sensor.immich_video_queue), updated after each video
         self.video_queue: dict[str, Any] = {}
@@ -948,6 +957,12 @@ class ImmichManager:
             await self._on_tagged(payload.get("data") or {})
             return
         self._uploads += 1
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+        asset = data.get("asset") if isinstance(data.get("asset"), dict) else data
+        if isinstance(asset.get("id"), str):
+            self._new_ids.add(asset["id"])
+        else:
+            self._unknown_uploads = True
         self._upload["son_yükleme"] = dt_util.utcnow().isoformat()
         if self._waiter and not self._waiter.done():
             return  # already waiting; it runs for these uploads too
@@ -987,7 +1002,7 @@ class ImmichManager:
         self.summary = {**self.summary, "upload": dict(self._upload)}
         self._notify()
 
-    async def _async_wait_and_run(self, force: bool = False) -> None:
+    async def _async_wait_and_run(self, force: bool = False, full: bool = False) -> None:
         """Wait until the Immich queues are empty twice in a row (faces known), then run. Uploads
         that arrive meanwhile keep the queues busy (the wait goes on) or, during the run, start
         another round."""
@@ -1014,7 +1029,10 @@ class ImmichManager:
                 self._queue_note("boş")
             while self._running:
                 await asyncio.sleep(QUEUE_POLL)
-            await self.async_run(force=force, scan_videos=False)
+            if full or force or not await self._run_new_assets():
+                await self.async_run(force=force, scan_videos=False)
+                self._new_ids.clear()
+                self._unknown_uploads = False
             if not self._uploads:  # nothing arrived during the run
                 return
 
@@ -1022,7 +1040,13 @@ class ImmichManager:
         """The timer pulls Partou (its daily time); what that uploads comes back as upload webhooks
         and runs the rules. Without the upload workflows (`on_upload` off) it is a full run."""
         if self.config.get("partou") and self.writing and not self._running:
-            self.summary = {**self.summary, "partou": await self._run_partou(dt_util.utcnow(), False)}
+            partou = await self._run_partou(dt_util.utcnow(), False)
+            self.summary = {**self.summary, "partou": partou}
+            if any(isinstance(v, dict) and v.get("yeni") for v in partou.values()):
+                from .immich_ui import run_rules  # noqa: PLC0415  (immich_ui imports this module)
+
+                # what Partou brought: into the monthly albums (the upload webhooks skip this rule)
+                self.summary = {**self.summary, "daily": await run_rules(self, only="monthly")}
             await self._store.async_save(self._state)
             self._notify()
 
@@ -1088,7 +1112,7 @@ class ImmichManager:
         except ImmichError as err:
             _LOGGER.warning("Immich sync sources failed: %s", err)
         self._stage("Immich ve video işlemleri bekleniyor")
-        await self._async_wait_and_run(force=force)
+        await self._async_wait_and_run(force=force, full=True)
 
     async def async_run(self, force: bool = False, scan_videos: bool = True) -> None:
         """One run; `force` (gungors.immich_run) also checks Partou outside its daily time.
@@ -1101,22 +1125,23 @@ class ImmichManager:
         now = dt_util.utcnow()
         summary: dict[str, Any] = {"mode": self.mode}
         uploads, self._uploads = self._uploads, 0
+        steps: dict[str, float] = {}
         try:
             await self._ensure_users()
             if self.config.get("partou"):
-                summary["partou"] = await self._run_partou(now, force)
-            await self._refresh_index(now)
+                summary["partou"] = await self._timed(steps, "partou", self._run_partou(now, force))
+            await self._timed(steps, "dizin", self._refresh_index(now))
             # Which Immich account each key is, and how many of its own assets it sees.
             summary["users"] = {
                 user: {"hesap": self._accounts.get(user), "foto": len(self._index.get(user, {}))}
                 for user in self._apis
             }
             self._immich_users = None  # users and sharing names are read again each run
-            summary["people"], summary["people_users"] = await self._run_people()
-            trips, summary["trips"] = await self._run_trips()
+            summary["people"], summary["people_users"] = await self._timed(steps, "kişiler", self._run_people())
+            trips, summary["trips"] = await self._timed(steps, "geziler", self._run_trips())
             from .immich_ui import run_rules  # noqa: PLC0415  (immich_ui imports this module)
 
-            summary["rules"] = await run_rules(self)
+            summary["rules"] = await self._timed(steps, "kurallar", run_rules(self))
             if scan_videos and self.config["videos"].get("ml_url"):
                 self._start_video_scan()
             if self.writing:
@@ -1131,10 +1156,125 @@ class ImmichManager:
         if self._video_summary:
             summary["videos"] = self._video_summary
         summary["last_run"] = now.isoformat()
+        summary["süre"] = {**steps, "toplam": round((dt_util.utcnow() - now).total_seconds(), 1)}
+        summary["mod"] = "tam"
         if self._upload:
             summary["upload"] = {**self._upload, "yeni": uploads}
         self.summary = summary
         self._notify()
+
+    @staticmethod
+    async def _timed(steps: dict[str, float], name: str, coro: Any) -> Any:
+        """Await a step and record its seconds (`summary.süre`)."""
+        started = time.monotonic()
+        try:
+            return await coro
+        finally:
+            steps[name] = round(time.monotonic() - started, 1)
+
+    async def _asset_infos(self, ids: set[str]) -> dict[str, tuple[str, dict[str, Any]]]:
+        """Asset id -> (user, info) of the assets that still exist, from their owner's account."""
+        sem = asyncio.Semaphore(8)
+        users = sorted(self._apis, key=lambda u: u != self.owner)
+
+        async def one(aid: str) -> tuple[str, str, dict[str, Any]] | None:
+            async with sem:
+                for user in users:
+                    try:
+                        info = await self._apis[user].asset_info(aid)
+                    except ImmichError:
+                        continue
+                    if info and info.get("ownerId") in (None, self._user_ids[user]):
+                        return aid, user, info
+            return None
+
+        found = await asyncio.gather(*(one(a) for a in sorted(ids)))
+        return {aid: (user, info) for aid, user, info in (f for f in found if f)}
+
+    async def _changed_ids(self) -> set[str]:
+        """Assets changed since the last round (an upload webhook without an asset id)."""
+        since = self._last_new or self._last_scan
+        body: dict[str, Any] = {"updatedAfter": (since - INCREMENTAL_MARGIN).isoformat()} if since else {}
+        ids: set[str] = set()
+        for user, api in self._apis.items():
+            ids |= {a["id"] for a in self._own(user, await api.search(body))}
+        return ids
+
+    async def _run_new_assets(self) -> bool:
+        """The round after an upload: only the assets of the webhooks (or changed since the last
+        round) are processed. False: a full run is needed (too many, a video, a queue not built yet).
+        Sync, HA start and the full scan catch what this does not see."""
+        if self.mode == MODE_OFF:
+            return True
+        ids, unknown = set(self._new_ids), self._unknown_uploads
+        now = dt_util.utcnow()
+        steps: dict[str, float] = {}
+        summary: dict[str, Any] = {"mode": self.mode, "mod": "yeni"}
+        self._running = True
+        self.status = "çalışıyor"
+        self._notify()
+        uploads, self._uploads = self._uploads, 0
+        try:
+            await self._ensure_users()
+            if unknown:
+                ids |= await self._timed(steps, "değişenler", self._changed_ids())
+            if len(ids) > NEW_MAX:
+                return False
+            infos = await self._timed(steps, "foto bilgisi", self._asset_infos(ids)) if ids else {}
+            if any(info.get("type") == "VIDEO" for _, info in infos.values()):
+                return False  # videos wait for the scan result: the full run decides
+            from .immich_ui import run_rules_new  # noqa: PLC0415  (immich_ui imports this module)
+
+            rules = await self._timed(steps, "kurallar", run_rules_new(self, infos))
+            if rules is None:  # a face queue is not built yet (HA just started)
+                return False
+            summary["rules"] = rules
+            self._new_ids -= ids
+            self._unknown_uploads = False
+            partou = self._partou_ids()
+            for user, info in infos.values():
+                if not info.get("isTrashed") and (point := point_from_asset(user, info)) is not None \
+                        and point.id not in partou:
+                    self._index.setdefault(user, {})[point.id] = point
+            summary["people"] = await self._timed(steps, "kişiler", self._run_people_new(infos))
+            trips, summary["trips"] = await self._timed(steps, "geziler", self._run_trips())
+            if self.writing:
+                await self._store.async_save(self._state)
+            self._last_new = now
+            summary["yeni"] = len(infos)
+            self.status = "tamam"
+        except ImmichError as err:
+            _LOGGER.warning("Immich run for new assets failed: %s", err)
+            self.status = "hata"
+            summary["error"] = str(err)
+        finally:
+            self._running = False
+        summary["last_run"] = now.isoformat()
+        summary["süre"] = {**steps, "toplam": round((dt_util.utcnow() - now).total_seconds(), 1)}
+        if self._upload:
+            summary["upload"] = {**self._upload, "yeni": uploads}
+        self.summary = {**self.summary, **summary}
+        self._notify()
+        return True
+
+    async def _run_people_new(self, infos: dict[str, tuple[str, dict[str, Any]]]) -> dict[str, int]:
+        """New assets into the album of each person Immich recognised on them."""
+        result: dict[str, int] = {}
+        partou = self._partou_ids()
+        for person, album_name in self.config["people"].items():
+            key = person.strip().casefold()
+            by_user: dict[str, set[str]] = {}
+            for aid, (user, info) in infos.items():
+                if aid in partou or info.get("isTrashed"):
+                    continue
+                if any((p.get("name") or "").strip().casefold() == key for p in info.get("people") or []):
+                    by_user.setdefault(user, set()).add(aid)
+            share = await self.album_share("face", person) if by_user else None
+            if share is None:
+                continue
+            album_id = await self._album(f"person:{person}", album_name, self.owner, share)
+            result[album_name] = sum([await self._add(album_id, user, ids) for user, ids in by_user.items()])
+        return result
 
     async def _ensure_users(self) -> None:
         for user, api in self._apis.items():
