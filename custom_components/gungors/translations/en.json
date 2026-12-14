@@ -92,12 +92,12 @@
           },
           "rule_daily": {
             "name": "Günlük",
-            "description": "Düzenli çekilen kaynakların fotoğraflarını aylık albümlere böler. Her satır bir kaynak.",
+            "description": "Düzenli çekilen kaynakların fotoğraflarını aylık albümlere böler. Her satır bir kaynak için albüm ayarı.",
             "data": {
               "items": "Kaynaklar"
             },
             "data_description": {
-              "items": "Her satırın kendi ayarı var: kaynak (ör. partou), albüm öneki (albüm adı önek_kaynak_ay_yıl olur, ör. kaan_partou_mart_2026) ve albümün paylaşılacağı kişiler. Ay, fotoğrafın çekim zamanına göre. Yeni kaynak satır eklemekle gelir."
+              "items": "Her satır: kaynak (Kaynaklar listesindeki bir kaynak), albüm öneki (albüm adı önek_kaynak_ay_yıl olur, ör. kaan_partou_mart_2026) ve albümün paylaşılacağı kişiler. Ay, fotoğrafın çekim zamanına göre."
             }
           },
           "people": {
@@ -120,17 +120,14 @@
               "advanced": "İsteğe bağlı. min_days: bir ülkedeki en kısa tatil (ör. netherlands: 2 = Hollanda içinde günübirlik gezi tatil sayılmaz); detail: hangi ülkede il ya da şehir adı kullanılsın; names: ülke adlarının albümdeki yazımı."
             }
           },
-          "source_partou": {
-            "name": "Partou",
+          "sources": {
+            "name": "Kaynaklar",
+            "description": "Fotoğrafları Immich'e getiren kaynaklar.",
             "data": {
-              "username": "Partou e-postası",
-              "password": "Partou şifresi",
-              "every": "Ne sıklıkla çekilsin"
+              "items": "Kaynaklar"
             },
             "data_description": {
-              "username": "Kreşin Partou'da paylaştığı fotoğraflar her gün Immich'e, aylık albümlere aktarılır. Boş bırakırsan kapalı.",
-              "password": "Kayıtlı şifre gizli görünür, göz simgesiyle açılır.",
-              "every": "Kaynak bu aralıkla kontrol edilir (saat:dakika). Varsayılan 24 saat."
+              "items": "Her satır bir kaynak ve kendi ayarları. Partou: e-posta, şifre ve ne sıklıkla çekileceği (kayıtlı şifre gizli görünür, göz simgesiyle açılır). Albümler Günlük kuralında ayarlanır. E-postayı boş bırakırsan Partou kapalı."
             }
           }
         },

@@ -258,18 +258,20 @@ PARTOU_FALLBACK: dict[str, dict[str, Any]] = {"partou": {"settings": {
 }}}
 
 
-def _source_sections(sources: dict[str, dict[str, Any]]) -> dict[Any, Any]:
-    """One closed section per source of immich_rules.yaml (`sources:`), after the rules."""
-    out: dict[Any, Any] = {}
-    for source_id, source in sources.items():
-        inner: dict[Any, Any] = {}
+def _sources_section(sources: dict[str, dict[str, Any]]) -> dict[Any, Any]:
+    """One closed section `sources`: a list, one row per source (Partou is one element). A row has
+    `source` and the settings of that source (immich_rules.yaml `sources:`, e.g. login, how often)."""
+    fields: dict[str, Any] = {
+        "source": {"label": "Kaynak", "required": True,
+                   "selector": {"select": {"options": list(sources)}}},
+    }
+    for source in sources.values():
         for key, item in (source.get("settings") or {}).items():
-            default = item.get("default")
-            marker = vol.Optional(key, default=default) if default is not None else vol.Optional(key)
-            inner[marker] = selector.selector(item["selector"])
-        if inner:
-            out[vol.Required(f"source_{source_id}")] = section(vol.Schema(inner), {"collapsed": True})
-    return out
+            fields.setdefault(key, {"label": item.get("name", key), "selector": item["selector"]})
+    return {vol.Required("sources"): section(vol.Schema({
+        vol.Optional("items"): selector.ObjectSelector(selector.ObjectSelectorConfig(
+            fields=fields, multiple=True, label_field="source")),
+    }), {"collapsed": True})}
 
 
 def _immich_schema(
@@ -312,6 +314,7 @@ def _immich_schema(
             ),
             vol.Required("users"): section(vol.Schema(user_fields), {"collapsed": True}),
             **_rule_sections(rules or {}),
+            **_sources_section(sources or {}),
             **({} if "people" in ((rules or {}).get("face", {}).get("settings") or {}) else {
                 vol.Required("people"): section(
                     vol.Schema({vol.Optional("people"): selector.ObjectSelector()}),
@@ -332,6 +335,11 @@ def _immich_form_values(conf: dict[str, Any]) -> dict[str, Any]:
         # only an admin can open it
         "users": {"users": [{"name": u, "key": k} for u, k in (conf.get("users") or {}).items()]},
         "people": {"people": conf.get("people") or {}},
+        "sources": {"items": [
+            {"source": "partou", "username": (conf.get("partou") or {}).get("username", ""),
+             "password": conf["partou"].get("password", ""),
+             "every": _duration((conf.get("partou") or {}).get("every", 86400))}
+        ] if conf.get("partou") else []},
     }
 
 
@@ -380,10 +388,10 @@ def _immich_from_form(
         else:
             conf["videos"] = videos
     partou_in = next(
-        (i for i in ((user_input.get("rule_daily") or {}).get("items") or []) if (i or {}).get("source") == "partou"),
+        (i for i in ((user_input.get("sources") or {}).get("items") or []) if (i or {}).get("source") == "partou"),
         None,
     )
-    if partou_in is None and "rule_daily" not in user_input:  # no daily section (rules file broken): keep it
+    if partou_in is None and "sources" not in user_input:  # no sources section (rules file broken): keep it
         if old.get("partou"):
             conf["partou"] = old["partou"]
         IMMICH_SCHEMA(copy.deepcopy(conf))
@@ -536,11 +544,6 @@ class GungorsOptionsFlow(OptionsFlow):
                 if item.get("on_save") == "detect_faces" and values.get(key):
                     values[key] = False  # a one-time action, not a stored setting
                     self._sync_after_save()  # the whole Sync: Immich detection + recognition + video scan
-            if isinstance(values.get("items"), list):  # a source's login and frequency live in `immich.partou`
-                values["items"] = [
-                    {k: v for k, v in i.items() if k not in ("username", "password", "every")}
-                    for i in values["items"] if isinstance(i, dict)
-                ]
             options.setdefault("immich_rules", {})[rule_id] = values
 
     async def async_step_immich(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
@@ -580,7 +583,6 @@ class GungorsOptionsFlow(OptionsFlow):
             saved = {**old_videos.get(rule_id, {}), **legacy, **(stored.get(rule_id) or {})}
             found = {k: saved[k] for k in rule.get("settings") or {} if k in saved}
             default_share = (rule.get("album") or {}).get("share")
-            partou_conf = immich.get("partou") or {}
             if "items" in (rule.get("settings") or {}) and "items" not in found:
                 # settings saved before the daily list: they are the Partou item, as they were
                 default = (rule.get("run") or {}).get("monthly") or {}
@@ -588,14 +590,6 @@ class GungorsOptionsFlow(OptionsFlow):
                     {**i, "share": i.get("share", default_share or [])}
                     for i in daily_items(saved, {"source": default.get("source", "partou"),
                                                  "prefix": default.get("prefix", "kaan")})
-                ]
-            if found.get("items"):  # a source's own settings (Partou: login, how often) sit in its item
-                found["items"] = [
-                    {**i, **({"username": partou_conf.get("username", ""),
-                              "password": partou_conf.get("password", ""),
-                              "every": _duration(partou_conf.get("every", 86400))}
-                             if i.get("source") == "partou" else {})}
-                    for i in found["items"]
                 ]
             if default_share is not None and found.get("people"):  # rows without `share` start from the YAML list
                 found["people"] = [{**row, "share": row.get("share", default_share)} for row in found["people"]]
