@@ -213,3 +213,23 @@ def test_helpers() -> None:
     exif[306] = "2026:11:19 11:36:08"
     Image.new("RGB", (4, 4)).save(buf, "JPEG", exif=exif)
     assert exif_time(buf.getvalue(), tz) == datetime.datetime(2026, 11, 19, 11, 36, 8, tzinfo=tz)
+
+
+async def test_timer_pulls_partou_and_runs_the_daily_rule_only_for_new_items(setup, monkeypatch) -> None:
+    manager, server, portal = setup
+    calls: list[str | None] = []
+
+    async def fake_rules(mgr, only=None):
+        calls.append(only)
+        return {"daily": "ok"}
+
+    monkeypatch.setattr("custom_components.gungors.immich_ui.run_rules", fake_rules)
+    manager.mode = MODE_ALBUM
+    portal.items = [item("a", datetime.date(2026, 3, 26))]
+    manager._state["partou"]["_last"] = None
+    await manager._async_tick(dt_util.utcnow())
+    assert calls == ["monthly"] and manager.summary["daily"] == {"daily": "ok"}
+    calls.clear()
+    manager._state["partou"]["_last"] = None
+    await manager._async_tick(dt_util.utcnow())  # nothing new from the portal: no rules
+    assert calls == []

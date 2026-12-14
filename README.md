@@ -814,3 +814,14 @@ Each row splits the photos tagged `source/<source>` into `<prefix>_<source>_<mon
 Sources list (4.33.0): Configure > Immich > Kaynaklar is a list, one row per source (Partou is one element): `source` and
 that source's settings (Partou: `username`, `password`, `every`, stored in `immich.partou`). The `daily` rule's items
 only hold the album settings (`source`, `prefix`, `share`); `source` names a row of the sources list.
+
+New-assets rounds (4.34.0): an upload webhook now carries the asset id (`data.id`, or `data.asset.id`). After the Immich
+queues are empty (and the video scan, see above) gungors processes only those assets (`summary.mod: yeni`): person
+albums from the asset's own people, the face queue (`_queues`) gets new images without a face (not `committed`, not a
+`source/*` photo of `exclude`), the index and the trips take the asset. The `daily` rule does not run in such a round:
+it runs after the timer pulled something from a source and in a full run. A full run (`mod: tam`, as before) is used
+for Sync, HA start, a video among the new assets, more than 500 new assets, or when the face queue was not built yet
+(HA just started). A webhook without an asset id looks at what changed since the last round (`updatedAfter`, 1 h margin).
+A full run still catches what a round cannot see (e.g. old photos Immich recognises later). `sensor.immich_processing`
+`summary.süre` holds the seconds of each step (partou, dizin, kişiler, geziler, kurallar; rounds: foto bilgisi, kurallar,
+kişiler, geziler) and `toplam`.

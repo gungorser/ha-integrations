@@ -872,7 +872,41 @@ async def run_monthly(manager: ImmichManager, run: dict[str, Any], rule_id: str 
     return result
 
 
-async def run_rules(manager: ImmichManager) -> dict[str, Any]:
+async def run_rules_new(manager: ImmichManager, infos: dict[str, tuple[str, dict[str, Any]]]) -> dict[str, Any] | None:
+    """The rules for new assets only (an upload round). The face queue (`manager._queues`) gets the
+    new images that have no face; the other rules wait for the full run (Sync, start). None: a face
+    queue was not built yet, so a full run has to start it."""
+    if not manager.writing:
+        return {}
+    try:
+        rules = await manager.hass.async_add_executor_job(load_rules, manager.hass)
+    except ValueError as err:
+        return {"hata": str(err)}
+    summary: dict[str, Any] = {}
+    for rule_id, rule in rules.items():
+        run = (rule.get("run") or {}).get("recognize")
+        if not run:
+            continue
+        queue = manager._queues.get(rule_id)
+        if queue is None:
+            return None
+        counts: Counter = Counter()
+        for aid, (user, info) in infos.items():
+            tags = {t.get("value") for t in info.get("tags") or [] if isinstance(t, dict)}
+            if (info.get("type") != "IMAGE" or info.get("isTrashed") or info.get("visibility", "timeline") != "timeline"
+                    or run["committed"] in tags
+                    or any(f"source/{s}" in tags for s in run["exclude"]["sources"])):
+                continue
+            if run.get("faceless") and not await has_face(manager._apis[user], aid):
+                if aid not in queue:
+                    counts["yeni"] += 1
+                queue[aid] = info.get("fileCreatedAt") or ""
+        counts["aday"] = len(queue)
+        summary[rule_id] = {k: v for k, v in counts.items() if v}
+    return summary
+
+
+async def run_rules(manager: ImmichManager, only: str | None = None) -> dict[str, Any]:
     """The `run` of every rule over every image that has none of its result tags yet. Called by each
     gungors Immich run: after an upload (Immich workflow) and on the sync button (whole library)."""
     if not manager.writing:
@@ -885,7 +919,7 @@ async def run_rules(manager: ImmichManager) -> dict[str, Any]:
     await manager._ensure_users()
     for rule_id, rule in rules.items():
         run = rule.get("run")
-        if run is None:
+        if run is None or (only is not None and only not in run):
             continue
         if "monthly" in run:
             summary[rule_id] = await run_monthly(manager, run["monthly"], rule_id)
