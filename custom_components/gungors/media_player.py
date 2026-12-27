@@ -7,7 +7,7 @@ becomes a request that travels down the feature chain:
 - volume_up / volume_down     -> Request({"volume_step": +1 / -1})
 - mute_volume                 -> Request({"mute": bool})
 - set_volume_level            -> Request({"volume": float})
-- select_source               -> Request({"source": str, "user_id": HA user id or None})
+- select_source               -> Request({"source": str})
 - play / pause / stop         -> Request({"transport": "play" | "pause" | "stop"})
 - next / previous track       -> Request({"transport": "next" | "previous"})
 - play_media                  -> Request({"play_media": {"type", "id", "extra"}})
@@ -102,9 +102,7 @@ class GungorsMediaPlayer(GungorsEntity, MediaPlayerEntity):
         await self.gw_request(Request({"volume": volume}))
 
     async def async_select_source(self, source: str) -> None:
-        # who asked (a dashboard click carries the HA user): the TV picks that user's app profile
-        user_id = self._context.user_id if self._context is not None else None
-        await self.gw_request(Request({"source": source, "user_id": user_id}))
+        await self.gw_request(Request({"source": source}))
 
     async def async_media_play(self) -> None:
         await self.gw_request(Request({"transport": "play"}))

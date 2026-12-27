@@ -238,6 +238,10 @@ async def _async_entry_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 async def _async_apply_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     options = entry.options
+    if "tv" in options:
+        # 4.39-4.42 kept YouTube profiles here; YouTube remembers the last profile itself now
+        options = {k: v for k, v in options.items() if k != "tv"}
+        hass.config_entries.async_update_entry(entry, options=options)
     if "defaults" in options:
         # Before 3.0.3 the classes were an entry option (before 3.0 the default chain); they
         # come from YAML now. An older chain stays in `defaults_2x` for a rollback.
