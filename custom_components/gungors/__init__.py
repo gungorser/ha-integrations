@@ -51,6 +51,7 @@ PLATFORMS = [
     Platform.COVER,
     Platform.EVENT,
     Platform.LIGHT,
+    Platform.MEDIA_PLAYER,
 ]
 
 # The config entry's own entities: the Budget Thuis sensors and the whole-house sync button.
