@@ -7,7 +7,7 @@ becomes a request that travels down the feature chain:
 - volume_up / volume_down     -> Request({"volume_step": +1 / -1})
 - mute_volume                 -> Request({"mute": bool})
 - set_volume_level            -> Request({"volume": float})
-- select_source               -> Request({"source": str})
+- select_source               -> Request({"source": str, "user_id": HA user id or None})
 - play / pause / stop         -> Request({"transport": "play" | "pause" | "stop"})
 - next / previous track       -> Request({"transport": "next" | "previous"})
 - play_media                  -> Request({"play_media": {"type", "id", "extra"}})
@@ -26,9 +26,11 @@ from homeassistant.components.media_player import (
     MediaPlayerEntityFeature,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 
+from .const import DOMAIN
 from .core import GungorsEntity, Request
 from .platform import async_setup_features_platform, features_schema
 
@@ -54,6 +56,19 @@ class GungorsMediaPlayer(GungorsEntity, MediaPlayerEntity):
     _attr_device_class = MediaPlayerDeviceClass.TV
     _attr_state = None
 
+    @property
+    def device_info(self) -> DeviceInfo | None:
+        """The TV is a device of Gungor Customizations, so its settings sit on the device page."""
+        entries = self.hass.config_entries.async_entries(DOMAIN) if self.hass else []
+        if not entries:
+            return None
+        return DeviceInfo(
+            identifiers={(DOMAIN, f"{entries[0].entry_id}_tv_{self.gw_wrapper}")},
+            name=" ".join(w.upper() if len(w) <= 2 else w.title() for w in self.gw_wrapper.split("_")),
+            entry_type=DeviceEntryType.SERVICE,
+            via_device=(DOMAIN, entries[0].entry_id),
+        )
+
     # --- HA media_player API -> requests -------------------------------------
 
     async def async_turn_on(self) -> None:
@@ -75,7 +90,9 @@ class GungorsMediaPlayer(GungorsEntity, MediaPlayerEntity):
         await self.gw_request(Request({"volume": volume}))
 
     async def async_select_source(self, source: str) -> None:
-        await self.gw_request(Request({"source": source}))
+        # who asked (a dashboard click carries the HA user): the TV picks that user's app profile
+        user_id = self._context.user_id if self._context is not None else None
+        await self.gw_request(Request({"source": source, "user_id": user_id}))
 
     async def async_media_play(self) -> None:
         await self.gw_request(Request({"transport": "play"}))
