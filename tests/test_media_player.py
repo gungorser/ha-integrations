@@ -34,6 +34,19 @@ def fast(monkeypatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def network(hass: HomeAssistant, monkeypatch) -> None:
+    """The TV's remote/adb port answers while one of them is not unavailable (tests have no TV to connect to)."""
+
+    async def tcp_open(host, port, timeout=1.2) -> bool:
+        return any(
+            (hass.states.get(e) is not None and hass.states.get(e).state != "unavailable") for e in (REMOTE, ADB)
+        )
+
+    monkeypatch.setattr(link_media_player, "_tcp_open", tcp_open)
+    monkeypatch.setattr(link_media_player, "DOWN_GRACE", 0.3)
+
+
+@pytest.fixture(autouse=True)
 def services(hass: HomeAssistant, calls) -> None:
     async def noop(call: ServiceCall) -> None:
         return None
@@ -121,6 +134,22 @@ async def test_state_is_the_remotes_not_the_philips_entitys(hass: HomeAssistant)
     assert hass.states.get(WRAPPER).state == "off"
 
 
+async def test_the_remote_dropping_for_a_moment_is_not_off(hass: HomeAssistant) -> None:
+    originals(hass, tv="on", remote="on", adb="idle")
+    await setup(hass)
+    hass.states.async_set(REMOTE, "unavailable")  # the connection drops for a second while the TV is on
+    hass.states.async_set(ADB, "unavailable")
+    await hass.async_block_till_done()
+    assert hass.states.get(WRAPPER).state != "off"
+    hass.states.async_set(REMOTE, "on")
+    await hass.async_block_till_done()
+    assert hass.states.get(WRAPPER).state != "off"
+    hass.states.async_set(REMOTE, "unavailable")  # gone for good: off after the grace time
+    await asyncio.sleep(0.5)
+    await hass.async_block_till_done()
+    assert hass.states.get(WRAPPER).state == "off"
+
+
 async def test_features_follow_the_roles_and_sources_are_known_while_off(hass: HomeAssistant) -> None:
     originals(hass, tv="on", remote="on")
     await setup(hass)
@@ -160,6 +189,9 @@ async def test_the_app_in_front_comes_from_the_foreground_sensor(hass: HomeAssis
     await hass.async_block_till_done()
     state = hass.states.get(WRAPPER)
     assert state.attributes["app"] == "Ana ekran" and state.attributes["source"] == "HDMI 1"
+    hass.states.async_set("sensor.tv_foreground_app", "org.droidtv.playtv")
+    await hass.async_block_till_done()
+    assert hass.states.get(WRAPPER).attributes["app"] == "Watch TV"
     hass.states.async_set("sensor.tv_foreground_app", "com.example.other")
     await hass.async_block_till_done()
     assert hass.states.get(WRAPPER).attributes["app"] == "com.example.other"
@@ -204,6 +236,16 @@ async def test_turn_off_uses_the_remote_and_shows_off_at_once(hass: HomeAssistan
     assert sent(calls, REMOTE, service="turn_off")
     assert not sent(calls, TV, service="turn_off")  # the Philips standby key is a toggle: never used
     assert hass.states.get(WRAPPER).state == "off"  # before the remote said so
+
+
+async def test_a_second_turn_off_is_not_sent(hass: HomeAssistant, calls) -> None:
+    """The remote's key is a toggle and its state is late: a second off would wake the TV it put to sleep."""
+    originals(hass, tv="on", remote="on", adb="idle")
+    await setup(hass)
+    for _ in range(3):
+        await hass.services.async_call("media_player", "turn_off", {"entity_id": WRAPPER}, blocking=True)
+        await hass.async_block_till_done()
+    assert len(sent(calls, REMOTE, service="turn_off")) == 1
 
 
 async def test_turn_off_without_the_remote_uses_the_adb_sleep_key(hass: HomeAssistant, calls) -> None:

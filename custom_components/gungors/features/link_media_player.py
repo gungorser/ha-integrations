@@ -85,10 +85,15 @@ KEY_RETRY = 8.0  # s between two power key presses while the TV does not come on
 OFF_HOLD = 20.0  # s the wrapper shows "off" after turn_off while the originals catch up
 READY_WAIT = 45.0  # s to wait for the Philips entity / adb after the TV came on, before a source is chosen
 CAST_PLAYING = ("playing", "paused", "buffering")
+DOWN_GRACE = 15.0  # s the remote/adb may be unavailable before the TV counts as off (the remote drops for 1-2 s)
+POWER_DEBOUNCE = 10.0  # s after a power command in which the same one is not sent again: the remote's key is a
+# toggle and the remote's state is 2-4 s late, so a second "off" would wake the TV it just put to sleep
+REMOTE_PORT, ADB_PORT = 6466, 5555
 
 YOUTUBE_PACKAGE = "com.google.android.youtube.tv"
 HOME_PACKAGE = "com.google.android.tvlauncher"
 HOME_APP = "Ana ekran"
+APP_NAMES = {HOME_PACKAGE: HOME_APP, "org.droidtv.playtv": "Watch TV"}
 # The "Who's watching?" screen: the red YouTube logo at the top centre on a dark screen. Pixels of
 # a 1920x1080 screenshot (raw RGBA after a 16 byte header); `adb_command` runs this on the TV.
 YOUTUBE_PROFILE_PROBE = (
@@ -99,6 +104,16 @@ YOUTUBE_PROFILE_PROBE = (
 YOUTUBE_PROFILE_WAIT = 30.0  # s to wait for the screen after the app started
 YOUTUBE_PROFILE_POLL = 1.5  # s between two looks
 YOUTUBE_KEY_GAP = 0.5  # s between two key presses
+
+async def _tcp_open(host: str, port: int, timeout: float = 1.2) -> bool:
+    """The TV's port answers (its state in Home Assistant lags by seconds)."""
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
+    except (OSError, asyncio.TimeoutError):
+        return False
+    writer.close()
+    return True
+
 
 _MAC = re.compile(r"^[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}$")
 _PLAYER = cv.entity_domain("media_player")
@@ -156,6 +171,9 @@ class MediaPlayerLink(Feature):
     _link_wanted: tuple[bool, float] | None = None
     _link_tv_sources: list[str] = []
     _link_bg_tasks: set | None = None
+    _link_gone_at: float | None = None  # since when remote and adb are both unavailable
+    _link_was_on = False
+    _link_last_power: dict[bool, float] = {}
 
     # --- originals -------------------------------------------------------------
 
@@ -174,20 +192,37 @@ class MediaPlayerLink(Feature):
     def _link_first(self, roles: tuple[str, ...]) -> str | None:
         return next((role for role in roles if self._link_up(role) is not None), None)
 
-    def _link_is_on(self) -> bool:
-        """The TV is on: the remote says so (2 s after it is), else adb, else the Philips entity."""
+    def _link_raw_on(self) -> bool | None:
+        """What the originals say now: True/False, None when remote and adb are both unavailable."""
         conf = self.gw_conf(KEY) or {}
         if conf.get("remote") or conf.get("adb"):
             for role in ("remote", "adb"):
                 state = self._link_up(role)
                 if state is not None:
                     return state.state not in (STATE_OFF, "standby")
-            return False  # off the network: the TV is off
+            return None
         tv = self._link_up("tv")
         return tv is not None and tv.state == STATE_ON
 
-    def _link_network(self) -> bool:
-        """The TV is on the network: remote or adb answer."""
+    def _link_is_on(self) -> bool:
+        """The TV is on: the remote says so (2 s after it is), else adb, else the Philips entity. The
+        remote drops for a second or two while the TV is on: gone for less than DOWN_GRACE is still on."""
+        raw = self._link_raw_on()
+        if raw is not None:
+            self._link_gone_at = None
+            self._link_was_on = raw
+            return raw
+        if self._link_gone_at is None:
+            self._link_gone_at = time.monotonic()
+            if self._link_was_on and self.hass is not None:
+                self.async_on_remove(async_call_later(self.hass, DOWN_GRACE + 0.1, self._link_wanted_over))
+        return self._link_was_on and time.monotonic() - self._link_gone_at < DOWN_GRACE
+
+    async def _link_network(self) -> bool:
+        """The TV is on the network: its remote or adb port answers (else, without an address, the states say)."""
+        address = (self.gw_conf(KEY) or {}).get("wake_address")
+        if address:
+            return await _tcp_open(address, REMOTE_PORT) or await _tcp_open(address, ADB_PORT)
         return self._link_first(("remote", "adb")) is not None
 
     # --- features ----------------------------------------------------------------
@@ -277,7 +312,7 @@ class MediaPlayerLink(Feature):
         sensor = self.hass.states.get(conf["foreground"]) if conf.get("foreground") else None
         if sensor is not None and sensor.state not in (STATE_OFF, STATE_UNAVAILABLE, STATE_UNKNOWN, "unknown"):
             names = {package: name for name, package in conf.get("apps", {}).items()}
-            app = names.get(sensor.state) or (HOME_APP if sensor.state == HOME_PACKAGE else sensor.state)
+            app = names.get(sensor.state) or APP_NAMES.get(sensor.state) or sensor.state
             trusted = True
         elif adb is not None:
             app = adb.attributes.get("source") or adb.attributes.get("app_name")
@@ -427,7 +462,15 @@ class MediaPlayerLink(Feature):
 
     # --- power ---------------------------------------------------------------------
 
+    def _link_debounced(self, on: bool) -> bool:
+        """The same power command was sent a moment ago (the originals have not caught up yet)."""
+        last = self._link_last_power.get(on)
+        return last is not None and time.monotonic() - last < POWER_DEBOUNCE
+
     async def _link_power(self, on: bool) -> None:
+        if self._link_debounced(on):
+            return
+        self._link_last_power = {**self._link_last_power, on: time.monotonic(), not on: None}
         if not on:
             self._link_cancel_bg()  # a turn on that is still running ends
             remote = self._link_up("remote")
@@ -477,7 +520,7 @@ class MediaPlayerLink(Feature):
             now = loop.time() - start
             if self._link_is_on():
                 return
-            if self._link_network():
+            if await self._link_network():
                 if now - last_key >= KEY_RETRY:
                     last_key = now
                     await self._link_key_on()
@@ -489,7 +532,7 @@ class MediaPlayerLink(Feature):
             return
         raise HomeAssistantError(
             f"{self.gw_wrapper}: the TV did not turn on"
-            + (" (Wake-on-LAN sent, no answer)" if mac and not self._link_network() else "")
+            + (" (Wake-on-LAN sent, no answer)" if mac and not await self._link_network() else "")
         )
 
     async def _link_magic(self, mac: str, address: str | None) -> None:
