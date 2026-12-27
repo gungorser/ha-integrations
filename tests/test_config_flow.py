@@ -146,7 +146,7 @@ async def _open(hass: HomeAssistant, entry: MockConfigEntry, *path: str) -> dict
     """Configure: menu Ev konfigürasyonu / Services, Services: menu Immich / Budget Thuis."""
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.MENU
-    assert result["menu_options"] == ["fields", "services", "tv"]
+    assert result["menu_options"] == ["fields", "services"]
     for step in path:
         result = await hass.config_entries.options.async_configure(
             result["flow_id"], {"next_step_id": step}
@@ -430,25 +430,10 @@ rules:
     assert entry.options["immich"]["url"] == "http://immich"  # the rest is kept
 
 
-async def test_tv_options_step(hass: HomeAssistant) -> None:
-    """Configure > TV: the YouTube profiles are saved as options["tv"]["youtube"]."""
-    entry = MockConfigEntry(domain=DOMAIN, options={})
+async def test_the_old_tv_profile_options_are_removed(hass: HomeAssistant) -> None:
+    """4.39-4.42 kept YouTube profiles in the options; YouTube remembers the last profile itself now."""
+    entry = MockConfigEntry(domain=DOMAIN, options={"tv": {"youtube": {"profiles": []}}, "fields": {}})
     entry.add_to_hass(hass)
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    assert "tv" in result["menu_options"]
-    result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "tv"})
-    assert result["step_id"] == "tv"
-    rows = [
-        {"name": "Melike", "person": "person.melike", "default": False},
-        {"name": "Sercan", "person": "person.sercan", "default": True},
-    ]
-    result = await hass.config_entries.options.async_configure(result["flow_id"], {"profiles": rows})
-    assert result["type"] == FlowResultType.CREATE_ENTRY
-    assert entry.options["tv"]["youtube"] == {"profiles": rows}
-
-    # one default at most
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "tv"})
-    both = [{**r, "default": True} for r in rows]
-    result = await hass.config_entries.options.async_configure(result["flow_id"], {"profiles": both})
-    assert result["errors"] == {"base": "one_default"}
+    assert await async_setup_component(hass, DOMAIN, {})
+    await hass.async_block_till_done()
+    assert "tv" not in entry.options and "fields" in entry.options

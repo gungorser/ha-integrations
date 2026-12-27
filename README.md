@@ -657,9 +657,8 @@ that can do it (ha-configs `gungors/packages/media_player.yaml`). The module doc
 | Role | Original (example) | Used for |
 | --- | --- | --- |
 | `remote` | Android TV Remote | on/off state (2 s), power, volume, mute, transport |
-| `keys` | its `remote.*` entity | D-pad keys of the YouTube profile pick (optional, else adb) |
-| `adb` | Android TV (ADB) | starting apps (`apps`: name -> package), screenshot, explicit sleep/wake keys |
-| `tv` | Philips TV (`philips_js`) | HDMI / Watch TV sources only (it says "on" ~25 s late) |
+| `adb` | Android TV (ADB) | starting apps (`apps`: name -> package) and the TV app (Watch TV), explicit sleep/wake keys |
+| `tv` | Philips TV (`philips_js`) | HDMI inputs only (it says "on" ~25 s late) |
 | `cast` | Cast (Spotify) | volume level, play_media, now playing |
 | `wake`, `wake_address` | MAC, the TV's IP | Wake-on-LAN straight to the TV |
 | `foreground` | `sensor.tv_foreground_app` | the app in front (the adb entity reports the launcher whatever runs) |
@@ -672,16 +671,13 @@ that can do it (ha-configs `gungors/packages/media_player.yaml`). The module doc
   a TV that left the network (about 20 s after it was turned off) first gets magic packets sent to
   `wake_address` and broadcast. Needs the `wake_on_lan` integration. A failure is a persistent
   notification.
-- Source: inputs go to the Philips entity, apps start through adb. While the TV is off, or its
+- Source: HDMI inputs go to the Philips entity, apps and Watch TV start through adb. While the TV is off, or its
   entity is not ready yet, the TV is turned on first and the source chosen when ready; the call
   returns at once.
 - The wrapper is a device of Gungor Customizations (Settings > Devices & services > gungors).
-  Its settings are in Configure > "TV: YouTube profilleri": a list of the profiles on YouTube's
-  "Who's watching?" screen in screen order (first row = first profile), each with its HA `person`,
-  and one row can be the default. Choosing the YouTube source from a dashboard picks the caller's
-  profile (the HA user -> `person` -> row); with no known user the default row is used, with no
-  default nothing is pressed. The screen is recognised from a screenshot (red YouTube logo, dark
-  corners), so nothing is pressed when YouTube opens straight on a profile.
+- YouTube opens on the profile it had last (it remembers it); the wrapper does not pick profiles: the
+  "Who's watching?" screen lists the current profile first, shows no text to read and the Google
+  account that is active is not visible from outside, so a profile cannot be picked reliably.
 
 ## Wrappers drive hidden originals
 

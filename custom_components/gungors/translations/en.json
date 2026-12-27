@@ -17,8 +17,7 @@
         "description": "Ne ayarlamak istiyorsun?",
         "menu_options": {
           "fields": "Ev konfigürasyonu: saatler ve evin seçimleri",
-          "services": "Servisler: Immich, kural ayarları ve Budget Thuis",
-          "tv": "TV: YouTube profilleri"
+          "services": "Servisler: Immich, kural ayarları ve Budget Thuis"
         }
       },
       "services": {
@@ -185,19 +184,11 @@
             "name": "Sync"
           }
         }
-      },
-      "tv": {
-        "title": "TV: YouTube profilleri",
-        "description": "YouTube'un \"Kim izliyor?\" ekranındaki profilleri, ekrandaki sırayla ekle (ilk satır = en soldaki). Her profile onun HA kişisini bağla: kaynak listesinden YouTube'u seçen HA kullanıcısının profili seçilir. Kimin seçtiği bilinmiyorsa (otomasyon, sesli komut) Varsayılan işaretli profil seçilir, hiçbiri işaretli değilse profil seçilmez.",
-        "data": {
-          "profiles": "YouTube profilleri"
-        }
       }
     },
     "error": {
       "invalid": "Geçersiz değer",
-      "budget_thuis": "Budget Thuis girişi olmadı",
-      "one_default": "Yalnızca bir profil varsayılan olabilir"
+      "budget_thuis": "Budget Thuis girişi olmadı"
     }
   },
   "selector": {

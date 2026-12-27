@@ -4,10 +4,9 @@ A TV is reached through several integrations, each good at something else. `link
 them by role; at least one of `remote`, `adb`, `tv` is needed::
 
     link:
-      remote: media_player.phys_salon_remote   # Android TV Remote: state, power, volume, mute, keys
-      keys: remote.phys_salon_remote           # its remote entity: D-pad keys (YouTube profile)
-      adb: media_player.phys_salon_adb         # apps, screenshot (profile screen), explicit sleep/wake
-      tv: media_player.phys_salon_philips      # sources (HDMI, Watch TV)
+      remote: media_player.phys_salon_remote   # Android TV Remote: state, power, volume, mute
+      adb: media_player.phys_salon_adb         # apps, explicit sleep/wake
+      tv: media_player.phys_salon_philips      # HDMI inputs
       cast: media_player.phys_salon_spotify    # Spotify / media URLs, volume level, now playing
       wake: "AA:BB:CC:DD:EE:FF"                # MAC for Wake-on-LAN
       wake_address: 192.168.0.93               # the TV's IP: the magic packet goes straight to it
@@ -44,11 +43,6 @@ What the wrapper does:
 - source: HDMI / Watch TV go to the Philips entity (ready ~25 s after the TV came on, the
   wrapper waits), apps are started by adb with their package. Choosing a source while the TV
   is off turns it on first.
-- YouTube asks "Who's watching?" at every cold start. When the source is the YouTube app and
-  the TV's options (Configure > TV) say which profile the caller is, the profile is picked
-  with the D-pad once the screen shows (recognised from a screenshot: the red YouTube logo
-  at the top, so nothing is pressed when the app opens on a profile already). The keys go
-  through `keys` when set, else adb.
 - The supported features follow the configured roles, not the originals' state.
 """
 from __future__ import annotations
@@ -72,7 +66,6 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 
-from ..const import DOMAIN
 from ..core import Feature, Request, register
 
 _LOGGER = logging.getLogger(__name__)
@@ -90,20 +83,11 @@ POWER_DEBOUNCE = 10.0  # s after a power command in which the same one is not se
 # toggle and the remote's state is 2-4 s late, so a second "off" would wake the TV it just put to sleep
 REMOTE_PORT, ADB_PORT = 6466, 5555
 
-YOUTUBE_PACKAGE = "com.google.android.youtube.tv"
 HOME_PACKAGE = "com.google.android.tvlauncher"
 HOME_APP = "Ana ekran"
-APP_NAMES = {HOME_PACKAGE: HOME_APP, "org.droidtv.playtv": "Watch TV"}
-# The "Who's watching?" screen: the red YouTube logo at the top centre on a dark screen. Pixels of
-# a 1920x1080 screenshot (raw RGBA after a 16 byte header); `adb_command` runs this on the TV.
-YOUTUBE_PROFILE_PROBE = (
-    "screencap > /sdcard/gungors.raw; for p in '880 160' '100 100' '1800 100'; do set -- $p; "
-    "dd if=/sdcard/gungors.raw bs=4 skip=$((4 + $2*1920 + $1)) count=1 2>/dev/null | od -An -tu1; done; "
-    "rm /sdcard/gungors.raw"
-)
-YOUTUBE_PROFILE_WAIT = 30.0  # s to wait for the screen after the app started
-YOUTUBE_PROFILE_POLL = 1.5  # s between two looks
-YOUTUBE_KEY_GAP = 0.5  # s between two key presses
+WATCH_TV_PACKAGE = "org.droidtv.playtv"  # the TV app (channels): started through adb like any app
+APP_NAMES = {HOME_PACKAGE: HOME_APP, WATCH_TV_PACKAGE: "Watch TV"}
+
 
 async def _tcp_open(host: str, port: int, timeout: float = 1.2) -> bool:
     """The TV's port answers (its state in Home Assistant lags by seconds)."""
@@ -142,7 +126,6 @@ class MediaPlayerLink(Feature):
     schema = vol.All(
         {
             **{vol.Optional(role): _PLAYER for role in ROLES},
-            vol.Optional("keys"): cv.entity_domain("remote"),
             vol.Optional("wake"): vol.All(cv.string, vol.Match(_MAC)),
             # the TV's IP: a sleeping Wi-Fi TV does not wake on a broadcast packet, one sent to it does
             vol.Optional("wake_address"): cv.string,
@@ -165,7 +148,7 @@ class MediaPlayerLink(Feature):
 
     @classmethod
     def gw_claims(cls, conf: Any) -> set[str]:
-        return {conf[role] for role in (*ROLES, "keys") if conf.get(role)}
+        return {conf[role] for role in ROLES if conf.get(role)}
 
     _link_app: str | None = None
     _link_wanted: tuple[bool, float] | None = None
@@ -380,7 +363,7 @@ class MediaPlayerLink(Feature):
         if "volume" in data:
             await self._link_call("volume", "media_player", "volume_set", volume_level=data["volume"])
         if "source" in data:
-            await self._link_source(data["source"], data.get("user_id"))
+            await self._link_source(data["source"])
         if "transport" in data:
             await self._link_transport(data["transport"])
         if "play_media" in data:
@@ -586,103 +569,40 @@ class MediaPlayerLink(Feature):
         HDMI / Watch TV input) or adb answers (an app)."""
         if not self._link_is_on():
             return False
-        return self._link_tv_ready() if source in self._link_tv_sources else self._link_up("adb") is not None
+        if self._link_package(source) and self._link_up("adb") is not None:
+            return True
+        return self._link_tv_ready() if source in self._link_tv_sources else False
 
-    async def _link_source(self, source: str, user_id: str | None = None) -> None:
+    async def _link_source(self, source: str) -> None:
         apps = (self.gw_conf(KEY) or {}).get("apps", {})
         if source not in self._link_tv_sources and source not in apps:
             raise HomeAssistantError(f"{self.gw_wrapper}: unknown source {source!r}")
         if self._link_ready_for(source):
-            await self._link_source_now(source, user_id)
+            await self._link_source_now(source)
             return
         # Not yet: the TV is off, or just came on and the original is not ready. The call returns at once.
         if not self._link_is_on():
             self._link_show_wanted(True, self._link_budget() + READY_WAIT)
-        self._link_bg(self._link_source_when_ready(source, user_id), "turn on and choose a source")
+        self._link_bg(self._link_source_when_ready(source), "turn on and choose a source")
 
-    async def _link_source_when_ready(self, source: str, user_id: str | None) -> None:
+    async def _link_source_when_ready(self, source: str) -> None:
         if not self._link_is_on():
             await self._link_power_flow()
         if not await self._link_wait(lambda: self._link_ready_for(source), READY_WAIT):
             raise HomeAssistantError(f"{self.gw_wrapper}: {source} is not ready on the TV")
-        await self._link_source_now(source, user_id)
+        await self._link_source_now(source)
 
-    async def _link_source_now(self, source: str, user_id: str | None = None) -> None:
-        apps: dict[str, str] = (self.gw_conf(KEY) or {}).get("apps", {})
+    def _link_package(self, source: str) -> str | None:
+        """The package adb starts for a source: an app, or the TV app for Watch TV (instant, where the
+        Philips entity only knows about the TV ~25 s after it came on). HDMI inputs have no package."""
+        apps = (self.gw_conf(KEY) or {}).get("apps", {})
         if source in apps:
-            package = apps[source]
+            return apps[source]
+        return WATCH_TV_PACKAGE if source == "Watch TV" else None
+
+    async def _link_source_now(self, source: str) -> None:
+        package = self._link_package(source)
+        if package and self._link_up("adb") is not None:
             await self._link_call("source", "media_player", "select_source", roles=("adb",), source=package)
-            if package == YOUTUBE_PACKAGE:
-                self._link_start_profile(user_id)
         else:
             await self._link_call("source", "media_player", "select_source", roles=("tv",), source=source)
-
-    # --- YouTube profile ("Who's watching?")
-
-    def _link_profile_for(self, user_id: str | None) -> int | None:
-        """The profile number (1 = first on the screen) of the caller, else the default, else None.
-
-        The options hold the profiles as a list in the screen's order:
-        [{"name", "person" (entity id), "default"}, ...]."""
-        entries = self.hass.config_entries.async_entries(DOMAIN)
-        youtube = ((entries[0].options.get("tv") or {}).get("youtube") or {}) if entries else {}
-        profiles = youtube.get("profiles") or []
-        if user_id:
-            for number, row in enumerate(profiles, start=1):
-                state = self.hass.states.get(row.get("person") or "")
-                if state is not None and state.attributes.get("user_id") == user_id:
-                    return number
-        return next((n for n, row in enumerate(profiles, start=1) if row.get("default")), None)
-
-    def _link_start_profile(self, user_id: str | None) -> None:
-        position = self._link_profile_for(user_id)
-        if position is None or self._link_up("adb") is None:
-            return
-        task = getattr(self, "_link_profile_task", None)
-        if task is not None and not task.done():
-            task.cancel()
-        self._link_profile_task = self.hass.async_create_background_task(
-            self._link_pick_profile(position), f"gungors youtube profile {self.entity_id}"
-        )
-
-    async def _link_on_profile_screen(self) -> bool:
-        """True while the screen is "Who's watching?": red logo at the top, dark corners."""
-        rows = [
-            [int(v) for v in line.split()]
-            for line in (await self._link_adb(YOUTUBE_PROFILE_PROBE)).splitlines()
-            if line.strip()
-        ]
-        if len(rows) != 3 or any(len(r) != 4 for r in rows):
-            return False
-        (r, g, b, _), *corners = rows
-        return r > 180 and g < 80 and b < 80 and all(max(c[:3]) < 60 for c in corners)
-
-    async def _link_press(self, key: str) -> None:
-        """A D-pad key: through the remote entity when `keys` is set, else adb."""
-        keys = self._link_entity("keys") if (self.gw_conf(KEY) or {}).get("keys") else None
-        if keys and self.hass.states.get(keys) is not None and self.hass.states.get(keys).state != STATE_UNAVAILABLE:
-            command = {"RIGHT": "DPAD_RIGHT", "ENTER": "DPAD_CENTER"}[key]
-            await self.hass.services.async_call(
-                "remote", "send_command", {"entity_id": keys, "command": command}, blocking=True
-            )
-        else:
-            await self._link_adb(f"input keyevent {'KEYCODE_DPAD_RIGHT' if key == 'RIGHT' else 'KEYCODE_ENTER'}")
-
-    async def _link_pick_profile(self, position: int) -> None:
-        """Wait for the profile screen after the app started, then press right (n-1) times and enter."""
-        loop = asyncio.get_running_loop()
-        start = loop.time()
-        try:
-            while loop.time() - start < YOUTUBE_PROFILE_WAIT:
-                await asyncio.sleep(YOUTUBE_PROFILE_POLL)
-                if await self._link_on_profile_screen():
-                    for _ in range(position - 1):
-                        await self._link_press("RIGHT")
-                        await asyncio.sleep(YOUTUBE_KEY_GAP)
-                    await self._link_press("ENTER")
-                    return
-            _LOGGER.debug("%s: no YouTube profile screen after %s s", self.gw_wrapper, YOUTUBE_PROFILE_WAIT)
-        except asyncio.CancelledError:
-            raise
-        except HomeAssistantError as err:
-            _LOGGER.warning("%s: YouTube profile not picked: %s", self.gw_wrapper, err)

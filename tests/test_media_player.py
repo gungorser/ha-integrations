@@ -221,6 +221,8 @@ async def test_commands_go_to_the_best_original(hass: HomeAssistant, calls) -> N
     assert sent(calls, CAST, service="volume_set")[-1]["volume_level"] == 0.4
     await call(hass, "select_source", source="HDMI 2")  # an input: only the Philips entity has them
     assert sent(calls, TV, service="select_source")[-1]["source"] == "HDMI 2"
+    await call(hass, "select_source", source="Watch TV")  # the TV app: adb starts it, no need to wait for Philips
+    assert sent(calls, ADB, service="select_source")[-1]["source"] == "org.droidtv.playtv"
     await call(hass, "select_source", source="Netflix")  # an app: adb, with the package
     assert sent(calls, ADB, service="select_source")[-1]["source"] == "com.netflix.ninja"
     await call(hass, "media_pause")
@@ -376,6 +378,14 @@ async def test_an_app_while_off_turns_the_tv_on_then_starts_it(hass: HomeAssista
     assert sent(calls, ADB, service="select_source")[-1]["source"] == "com.netflix.ninja"
 
 
+async def test_watch_tv_does_not_wait_for_the_philips_entity(hass: HomeAssistant, calls) -> None:
+    originals(hass, tv="off", remote="on", adb="idle")  # just on: the Philips entity says off for ~25 s
+    await setup(hass)
+    await call(hass, "select_source", source="Watch TV")
+    assert sent(calls, ADB, service="select_source")[-1]["source"] == "org.droidtv.playtv"
+    assert not sent(calls, TV, service="select_source")
+
+
 async def test_an_input_waits_for_the_philips_entity(hass: HomeAssistant, calls) -> None:
     originals(hass, tv="off", remote="on", adb="idle")  # on for 2 s: the Philips entity is not yet
     await setup(hass)
@@ -386,112 +396,6 @@ async def test_an_input_waits_for_the_philips_entity(hass: HomeAssistant, calls)
     hass.states.async_set(TV, "on", {"source_list": ["Watch TV", "HDMI 1"], "source": "Watch TV"})
     await settle(hass)
     assert sent(calls, TV, service="select_source")[-1]["source"] == "HDMI 1"
-
-
-# --- YouTube profile ---------------------------------------------------------------------------
-
-YT = "com.google.android.youtube.tv"
-USERS: dict[str, str] = {}
-CHOOSER = "255 0 0 255\n15 15 15 255\n15 15 15 255\n"
-HOME = "15 15 15 255\n2 136 209 255\n255 255 255 255\n"
-
-
-class Adb:
-    """The `androidtv.adb_command` service: screenshots answer from `screens`, keys are recorded."""
-
-    def __init__(self) -> None:
-        self.screens: list[str] = []
-        self.keys: list[str] = []
-
-    async def __call__(self, call: ServiceCall):
-        command = call.data["command"]
-        if command.startswith("input keyevent"):
-            self.keys.append(command.rsplit(" ", 1)[1])
-            return {call.data["entity_id"]: {"adb_response": ""}}
-        screen = self.screens.pop(0) if len(self.screens) > 1 else self.screens[0]
-        return {call.data["entity_id"]: {"adb_response": screen}}
-
-
-@pytest.fixture
-def adb(hass: HomeAssistant, monkeypatch) -> Adb:
-    from homeassistant.core import SupportsResponse  # noqa: PLC0415
-
-    monkeypatch.setattr(link_media_player, "YOUTUBE_PROFILE_POLL", 0.02)
-    monkeypatch.setattr(link_media_player, "YOUTUBE_KEY_GAP", 0.0)
-    monkeypatch.setattr(link_media_player, "YOUTUBE_PROFILE_WAIT", 0.5)
-    fake = Adb()
-
-    async def handler(call: ServiceCall):
-        return await fake(call)
-
-    hass.services.async_register("androidtv", "adb_command", handler, supports_response=SupportsResponse.OPTIONAL)
-    return fake
-
-
-async def youtube_setup(hass: HomeAssistant, profiles: dict, default: int | None = None) -> None:
-    from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: PLC0415
-
-    rows = [
-        {"name": f"profil {n}", "person": profiles.get(str(n)), "default": n == default}
-        for n in range(1, max(map(int, profiles), default=0) + 1)
-    ]
-    MockConfigEntry(domain="gungors", options={"tv": {"youtube": {"profiles": rows}}}).add_to_hass(hass)
-    for name in ("melike", "sercan"):
-        user = await hass.auth.async_create_user(name, group_ids=["system-admin"])
-        USERS[name] = user.id
-        hass.states.async_set(f"person.{name}", "home", {"user_id": user.id})
-    originals(hass, tv="on", remote="on", adb="idle")
-    await setup(hass, apps={"Netflix": "com.netflix.ninja", "YouTube": YT})
-
-
-async def pick(hass: HomeAssistant, user_id: str | None) -> None:
-    from homeassistant.core import Context  # noqa: PLC0415
-
-    await hass.services.async_call(
-        "media_player", "select_source", {"entity_id": WRAPPER, "source": "YouTube"},
-        blocking=True, context=Context(user_id=user_id),
-    )
-    await hass.async_block_till_done()
-    # the profile is picked by a background task: let it look at the screen and press the keys
-    task = getattr(hass.data["entity_components"]["media_player"].get_entity(WRAPPER), "_link_profile_task", None)
-    if task is not None:
-        await asyncio.wait({task}, timeout=2)
-
-
-async def test_youtube_profile_of_the_caller(hass: HomeAssistant, calls, adb: Adb) -> None:
-    await youtube_setup(hass, {"1": "person.melike", "2": "person.sercan"}, default=1)
-    adb.screens = [HOME, CHOOSER]
-    await pick(hass, USERS["sercan"])
-    assert calls.of("media_player", "select_source", ADB)[-1]["source"] == YT  # the package, not the name
-    assert adb.keys == ["KEYCODE_DPAD_RIGHT", "KEYCODE_ENTER"]  # second profile: right once, enter
-
-
-async def test_youtube_default_profile_without_a_known_user(hass: HomeAssistant, calls, adb: Adb) -> None:
-    await youtube_setup(hass, {"1": "person.melike", "2": "person.sercan"}, default=2)
-    adb.screens = [CHOOSER]
-    await pick(hass, None)  # an automation or a voice command
-    assert adb.keys == ["KEYCODE_DPAD_RIGHT", "KEYCODE_ENTER"]
-    adb.keys.clear()
-    stranger = await hass.auth.async_create_user("stranger", group_ids=["system-admin"])
-    await pick(hass, stranger.id)
-    assert adb.keys == ["KEYCODE_DPAD_RIGHT", "KEYCODE_ENTER"]
-
-
-async def test_youtube_nothing_pressed_when_the_screen_never_shows(hass: HomeAssistant, calls, adb: Adb) -> None:
-    await youtube_setup(hass, {"1": "person.melike"}, default=1)
-    adb.screens = [HOME]  # YouTube opened straight on a profile
-    await pick(hass, USERS["melike"])
-    await hass.async_block_till_done()
-    assert adb.keys == []
-
-
-async def test_youtube_no_default_no_keys(hass: HomeAssistant, calls, adb: Adb) -> None:
-    await youtube_setup(hass, {"1": "person.melike"})
-    adb.screens = [CHOOSER]
-    await pick(hass, None)
-    assert adb.keys == []
-    await pick(hass, USERS["melike"])  # first profile: no right presses, only enter
-    assert adb.keys == ["KEYCODE_ENTER"]
 
 
 async def test_the_tv_is_a_device_of_the_integration(hass: HomeAssistant) -> None:
@@ -509,15 +413,3 @@ async def test_the_tv_is_a_device_of_the_integration(hass: HomeAssistant) -> Non
     device = dr.async_get(hass).async_get(registry.async_get("media_player.tv").device_id)
     assert device is not None and device.name == "TV"
     assert entry.entry_id in device.config_entries
-
-
-async def test_youtube_profile_keys_through_the_remote_entity(hass: HomeAssistant, calls, adb: Adb) -> None:
-    await youtube_setup(hass, {"1": "person.melike", "2": "person.sercan"}, default=1)
-    hass.states.async_set(KEYS, "on")
-    # a wrapper whose link has `keys`: the D-pad goes through the remote entity, not adb
-    entity(hass)._gw_conf["link"] = {**entity(hass)._gw_conf["link"], "keys": KEYS}
-    adb.screens = [CHOOSER]
-    await pick(hass, USERS["sercan"])
-    await hass.async_block_till_done()
-    commands = [c["command"] for c in calls.of("remote", "send_command", KEYS)]
-    assert sorted(commands) == ["DPAD_CENTER", "DPAD_RIGHT"] and adb.keys == []  # (the recorder is not ordered)
