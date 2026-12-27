@@ -649,37 +649,39 @@ or two), `month_start`, `last_run`, `status` (`tamam` / `hata`), `error`.
 
 ## Media player (TV)
 
-One `media_player` wrapper for a TV that is reached through several integrations. It keeps
-no state of its own: it mirrors the originals and sends each command to the first available
-one that can do it. Roles in `link` (ha-configs `gungors/packages/media_player.yaml`):
+One `media_player` wrapper for a TV that is reached through several integrations. It keeps no
+state of its own: it mirrors the originals and sends each command to the first available one
+that can do it (ha-configs `gungors/packages/media_player.yaml`). The module docstring of
+`features/link_media_player.py` has the measurements behind the choices.
 
 | Role | Original (example) | Used for |
 | --- | --- | --- |
-| `tv` | Philips TV (`philips_js`) | state, source (HDMI), volume steps, turn off |
-| `remote` | Android TV Remote | power, mute, play/pause/stop, next/previous, play_media |
-| `adb` | Android TV (ADB) | apps (`apps`: name -> package), power, app shown, YouTube profile keys |
-| `cast` | Cast (Spotify) | volume level, play_media, now playing; play/pause while it plays |
-| `wake` | MAC address (+ `wake_address`, the TV's IP) | Wake-on-LAN for `turn_on` |
+| `remote` | Android TV Remote | on/off state (2 s), power, volume, mute, transport |
+| `keys` | its `remote.*` entity | D-pad keys of the YouTube profile pick (optional, else adb) |
+| `adb` | Android TV (ADB) | starting apps (`apps`: name -> package), screenshot, explicit sleep/wake keys |
+| `tv` | Philips TV (`philips_js`) | HDMI / Watch TV sources only (it says "on" ~25 s late) |
+| `cast` | Cast (Spotify) | volume level, play_media, now playing |
+| `wake`, `wake_address` | MAC, the TV's IP | Wake-on-LAN straight to the TV |
+| `foreground` | `sensor.tv_foreground_app` | the app in front (the adb entity reports the launcher whatever runs) |
 
-- The state is `off` when the first available of `tv`, `adb`, `remote` says off, or when none
-  is available (the Android originals are `unavailable` while the TV is off). The wrapper
-  itself is never `unavailable`.
-- `turn_on`: if `remote` or `adb` answer (the TV is only in standby) the power key goes through
-  them. A TV that has been off for half a minute leaves the network, then magic packets go to
-  `wake_address` (the TV's IP: a sleeping Wi-Fi TV only wakes on a packet sent straight to it)
-  and broadcast, and once `remote`/`adb` are back the power key turns the screen on. Needs the
-  `wake_on_lan` integration. The call returns at once and the wrapper shows the asked state
-  (`on`/`off`) until the TV agrees; a failure becomes a persistent notification. Choosing a source
-  or app while the TV is off turns it on first.
-- Supported features follow the configured roles, not the originals' state.
+- State: `on`/`off` from the remote (else adb, else the Philips entity if it is all there is);
+  originals that are `unavailable` (the TV is off the network) mean off. Never `unavailable`.
+- Off: the remote's `turn_off`, else adb `KEYCODE_SLEEP`. Nothing is sent to a TV that is off
+  (the Philips standby key and the remote's power key are toggles) and a running turn on is cancelled.
+- On: returns at once and shows `on`. The remote's `turn_on` (adb `KEYCODE_WAKEUP` without it);
+  a TV that left the network (about 20 s after it was turned off) first gets magic packets sent to
+  `wake_address` and broadcast. Needs the `wake_on_lan` integration. A failure is a persistent
+  notification.
+- Source: inputs go to the Philips entity, apps start through adb. While the TV is off, or its
+  entity is not ready yet, the TV is turned on first and the source chosen when ready; the call
+  returns at once.
 - The wrapper is a device of Gungor Customizations (Settings > Devices & services > gungors).
   Its settings are in Configure > "TV: YouTube profilleri": a list of the profiles on YouTube's
   "Who's watching?" screen in screen order (first row = first profile), each with its HA `person`,
   and one row can be the default. Choosing the YouTube source from a dashboard picks the caller's
   profile (the HA user -> `person` -> row); with no known user the default row is used, with no
   default nothing is pressed. The screen is recognised from a screenshot (red YouTube logo, dark
-  corners) and the keys go through `adb`, so nothing is pressed when YouTube opens straight on a
-  profile.
+  corners), so nothing is pressed when YouTube opens straight on a profile.
 
 ## Wrappers drive hidden originals
 
