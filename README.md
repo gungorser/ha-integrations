@@ -669,14 +669,13 @@ one that can do it. Roles in `link` (ha-configs `gungors/packages/media_player.y
   Needs the `wake_on_lan` integration set up in Home Assistant.
 - Supported features follow the configured roles, not the originals' state.
 - The wrapper is a device of Gungor Customizations (Settings > Devices & services > gungors).
-  Its settings are in Configure > "TV: YouTube profilleri": which `person` is which profile on
-  YouTube's "Who's watching?" screen (1 = first) and a default profile. Choosing the YouTube
-  source from a dashboard picks the caller's profile (the HA user -> `person` -> profile); with no
-  known user the default is used, with no default nothing is pressed. The screen is recognised
-  from a screenshot (red YouTube logo, dark corners) and the keys go through `adb`, so nothing is
-  pressed when YouTube opens straight on a profile.
-- `source_list` is the `tv` sources plus `apps`; an app is started through `adb`
-  (`remote` `play_media` with type `app` when `adb` is not available).
+  Its settings are in Configure > "TV: YouTube profilleri": a list of the profiles on YouTube's
+  "Who's watching?" screen in screen order (first row = first profile), each with its HA `person`,
+  and one row can be the default. Choosing the YouTube source from a dashboard picks the caller's
+  profile (the HA user -> `person` -> row); with no known user the default row is used, with no
+  default nothing is pressed. The screen is recognised from a screenshot (red YouTube logo, dark
+  corners) and the keys go through `adb`, so nothing is pressed when YouTube opens straight on a
+  profile.
 
 ## Wrappers drive hidden originals
 

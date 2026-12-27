@@ -438,12 +438,17 @@ async def test_tv_options_step(hass: HomeAssistant) -> None:
     assert "tv" in result["menu_options"]
     result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "tv"})
     assert result["step_id"] == "tv"
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"],
-        {"profile_1": "person.melike", "profile_2": "person.sercan", "default": "2"},
-    )
+    rows = [
+        {"name": "Melike", "person": "person.melike", "default": False},
+        {"name": "Sercan", "person": "person.sercan", "default": True},
+    ]
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"profiles": rows})
     assert result["type"] == FlowResultType.CREATE_ENTRY
-    assert entry.options["tv"]["youtube"] == {
-        "profiles": {"1": "person.melike", "2": "person.sercan"},
-        "default": 2,
-    }
+    assert entry.options["tv"]["youtube"] == {"profiles": rows}
+
+    # one default at most
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "tv"})
+    both = [{**r, "default": True} for r in rows]
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"profiles": both})
+    assert result["errors"] == {"base": "one_default"}

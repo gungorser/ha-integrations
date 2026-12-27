@@ -325,16 +325,19 @@ class MediaPlayerLink(Feature):
     # --- YouTube profile ("Who's watching?")
 
     def _link_profile_for(self, user_id: str | None) -> int | None:
-        """The profile number (1 = first on the screen) of the caller, else the default, else None."""
+        """The profile number (1 = first on the screen) of the caller, else the default, else None.
+
+        The options hold the profiles as a list in the screen's order:
+        [{"name", "person" (entity id), "default"}, ...]."""
         entries = self.hass.config_entries.async_entries(DOMAIN)
         youtube = ((entries[0].options.get("tv") or {}).get("youtube") or {}) if entries else {}
+        profiles = youtube.get("profiles") or []
         if user_id:
-            for number, person in (youtube.get("profiles") or {}).items():
-                state = self.hass.states.get(person)
+            for number, row in enumerate(profiles, start=1):
+                state = self.hass.states.get(row.get("person") or "")
                 if state is not None and state.attributes.get("user_id") == user_id:
-                    return int(number)
-        default = youtube.get("default")
-        return int(default) if default else None
+                    return number
+        return next((n for n, row in enumerate(profiles, start=1) if row.get("default")), None)
 
     def _link_start_profile(self, user_id: str | None) -> None:
         position = self._link_profile_for(user_id)

@@ -188,22 +188,16 @@
       },
       "tv": {
         "title": "TV: YouTube profilleri",
-        "description": "YouTube'da kim açarsa onun profili seçilsin. Numara, \"Kim izliyor?\" ekranındaki sıradır (1 = en soldaki). Seçimi Gungor TV'nin kaynak listesinden yapan HA kullanıcısı bu kişiye bağlı olmalı (Ayarlar > Kişiler).",
+        "description": "YouTube'un \"Kim izliyor?\" ekranındaki profilleri, ekrandaki sırayla ekle (ilk satır = en soldaki). Her profile onun HA kişisini bağla: kaynak listesinden YouTube'u seçen HA kullanıcısının profili seçilir. Kimin seçtiği bilinmiyorsa (otomasyon, sesli komut) Varsayılan işaretli profil seçilir, hiçbiri işaretli değilse profil seçilmez.",
         "data": {
-          "profile_1": "Profil 1 (soldaki)",
-          "profile_2": "Profil 2",
-          "profile_3": "Profil 3",
-          "profile_4": "Profil 4",
-          "default": "Varsayılan profil"
-        },
-        "data_description": {
-          "default": "Çağıran kullanıcı bilinmiyorsa (otomasyon, sesli komut) ya da eşleşmiyorsa bu profil seçilir. Boş bırakırsan profil seçilmez."
+          "profiles": "YouTube profilleri"
         }
       }
     },
     "error": {
       "invalid": "Geçersiz değer",
-      "budget_thuis": "Budget Thuis girişi olmadı"
+      "budget_thuis": "Budget Thuis girişi olmadı",
+      "one_default": "Yalnızca bir profil varsayılan olabilir"
     }
   },
   "selector": {

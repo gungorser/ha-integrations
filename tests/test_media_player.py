@@ -220,10 +220,11 @@ def adb(hass: HomeAssistant, monkeypatch) -> Adb:
 async def youtube_setup(hass: HomeAssistant, profiles: dict, default: int | None = None) -> None:
     from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: PLC0415
 
-    youtube: dict = {"profiles": profiles}
-    if default:
-        youtube["default"] = default
-    MockConfigEntry(domain="gungors", options={"tv": {"youtube": youtube}}).add_to_hass(hass)
+    rows = [
+        {"name": f"profil {n}", "person": profiles.get(str(n)), "default": n == default}
+        for n in range(1, max(map(int, profiles), default=0) + 1)
+    ]
+    MockConfigEntry(domain="gungors", options={"tv": {"youtube": {"profiles": rows}}}).add_to_hass(hass)
     for name in ("melike", "sercan"):
         user = await hass.auth.async_create_user(name, group_ids=["system-admin"])
         USERS[name] = user.id
@@ -280,3 +281,20 @@ async def test_youtube_no_default_no_keys(hass: HomeAssistant, calls, adb: Adb) 
     assert adb.keys == []
     await pick(hass, USERS["melike"])  # first profile: no right presses, only enter
     assert adb.keys == ["KEYCODE_ENTER"]
+
+
+async def test_the_tv_is_a_device_of_the_integration(hass: HomeAssistant) -> None:
+    from homeassistant.helpers import device_registry as dr, entity_registry as er  # noqa: PLC0415
+    from pytest_homeassistant_custom_component.common import MockConfigEntry  # noqa: PLC0415
+
+    entry = MockConfigEntry(domain="gungors", options={})
+    entry.add_to_hass(hass)
+    originals(hass, tv="off")
+    await setup_platform(
+        hass, "media_player",
+        {"name": "tv", "unique_id": "tv_media_player", "features": [{"link": {"tv": TV}}]},
+    )
+    registry = er.async_get(hass)
+    device = dr.async_get(hass).async_get(registry.async_get("media_player.tv").device_id)
+    assert device is not None and device.name == "TV"
+    assert entry.entry_id in device.config_entries

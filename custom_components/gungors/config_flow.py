@@ -45,7 +45,6 @@ _LOGGER = logging.getLogger(__name__)
 
 TITLE = "Gungor Customizations"
 DEFAULT_BT_INTERVAL = 3600  # Budget Thuis: hourly
-YOUTUBE_PROFILES = 4  # profile slots in the TV form (the app shows at most a handful)
 
 SECRET_FIELDS = ("password",)
 
@@ -507,34 +506,47 @@ class GungorsOptionsFlow(OptionsFlow):
     # --- TV
 
     async def async_step_tv(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
-        """YouTube profiles of the TV wrapper: which HA person is which profile on the
-        "Who's watching?" screen (1 = the first one), and the profile used when nobody is known."""
+        """YouTube profiles of the TV wrapper: a list in the order of YouTube's "Who's watching?"
+        screen (first row = the first profile), each with the HA person who is that profile; one
+        row can be the default, used when the caller is not known."""
         options = self._options()
         saved = (options.get("tv") or {}).get("youtube") or {}
-        slots = range(1, YOUTUBE_PROFILES + 1)
         if user_input is not None:
-            profiles = {
-                str(n): user_input[f"profile_{n}"] for n in slots if user_input.get(f"profile_{n}")
-            }
-            youtube: dict[str, Any] = {"profiles": profiles}
-            if user_input.get("default"):
-                youtube["default"] = int(user_input["default"])
-            options["tv"] = {**(options.get("tv") or {}), "youtube": youtube}
+            rows = [
+                {"name": r["name"], "person": r.get("person") or None, "default": bool(r.get("default"))}
+                for r in user_input.get("profiles") or []
+                if r.get("name")
+            ]
+            if sum(1 for r in rows if r["default"]) > 1:
+                return self._tv_form(rows, {"base": "one_default"})
+            options["tv"] = {**(options.get("tv") or {}), "youtube": {"profiles": rows}}
             return self.async_create_entry(data=options)
-        schema: dict[Any, Any] = {}
-        for n in slots:
-            current = (saved.get("profiles") or {}).get(str(n))
-            key = vol.Optional(f"profile_{n}", description={"suggested_value": current})
-            schema[key] = selector.EntitySelector(selector.EntitySelectorConfig(domain="person"))
-        default = saved.get("default")
-        schema[vol.Optional("default", description={"suggested_value": str(default) if default else None})] = (
-            selector.SelectSelector(
-                selector.SelectSelectorConfig(
-                    options=[str(n) for n in slots], mode=selector.SelectSelectorMode.DROPDOWN
+        return self._tv_form(saved.get("profiles") or [], {})
+
+    def _tv_form(self, rows: list[dict[str, Any]], errors: dict[str, str]) -> ConfigFlowResult:
+        schema = vol.Schema(
+            {
+                vol.Optional("profiles", description={"suggested_value": rows}): selector.ObjectSelector(
+                    selector.ObjectSelectorConfig(
+                        multiple=True,
+                        label_field="name",
+                        description_field="person",
+                        fields={
+                            "name": selector.ObjectSelectorField(
+                                label="Profil adı", required=True, selector={"text": {}}
+                            ),
+                            "person": selector.ObjectSelectorField(
+                                label="HA kişisi", required=False, selector={"entity": {"domain": "person"}}
+                            ),
+                            "default": selector.ObjectSelectorField(
+                                label="Varsayılan", required=False, selector={"boolean": {}}
+                            ),
+                        },
+                    )
                 )
-            )
+            }
         )
-        return self.async_show_form(step_id="tv", data_schema=vol.Schema(schema))
+        return self.async_show_form(step_id="tv", data_schema=schema, errors=errors)
 
     async def async_step_services(
         self, user_input: dict[str, Any] | None = None
