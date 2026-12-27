@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from typing import Any
 
 import voluptuous as vol
@@ -52,7 +53,8 @@ from homeassistant.const import STATE_OFF, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.core import State
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 
 from ..const import DOMAIN
 
@@ -63,7 +65,10 @@ _LOGGER = logging.getLogger(__name__)
 KEY = "link"
 ROLES = ("tv", "remote", "adb", "cast")
 WAKE_POLL = 1.0  # s between checks while waiting for the TV
-WAKE_RESEND = (0.0, 2.0, 4.0)  # s after the first magic packet at which one is sent
+WAKE_RESEND = 5.0  # s between two bursts of magic packets while waiting for the TV's network
+POWER_KEY_WAIT = 20.0  # s to wait for the TV after a power key through remote/adb
+UP_WAIT = 25.0  # s to wait for remote/adb to connect after the TV came on (before an app is started)
+OFF_HOLD = 30.0  # s the wrapper shows "off" after turn_off while the originals catch up
 POWER_ROLES = ("tv", "adb", "remote")  # the roles whose state is the TV's own
 CAST_PLAYING = ("playing", "paused", "buffering")
 
@@ -108,6 +113,9 @@ class MediaPlayerLink(Feature):
         {
             **{vol.Optional(role): _PLAYER for role in ROLES},
             vol.Optional("wake"): vol.All(cv.string, vol.Match(_MAC)),
+            # the TV's IP: the magic packet is sent to it directly (a sleeping Wi-Fi TV does not wake
+            # on a broadcast), besides the broadcast one
+            vol.Optional("wake_address"): cv.string,
             # a list of names (started by name) or a mapping name -> package
             vol.Optional("apps", default=dict): vol.All(
                 vol.Any(
@@ -205,10 +213,21 @@ class MediaPlayerLink(Feature):
             )
             self._attr_state = MediaPlayerState(local) if local else MediaPlayerState.ON
 
+        # A power command just given: show what was asked until the TV agrees (or the time is up).
+        if self._link_wanted is not None:
+            want_on, until = self._link_wanted
+            if (self._attr_state != MediaPlayerState.OFF) == want_on or time.monotonic() > until:
+                self._link_wanted = None
+            else:
+                self._attr_state = MediaPlayerState.ON if want_on else MediaPlayerState.OFF
+
         tv = self._link_up("tv")
         adb = self._link_up("adb")
         on = self._attr_state != MediaPlayerState.OFF
         tv_sources = list(tv.attributes.get(ATTR_INPUT_SOURCE_LIST) or []) if tv is not None else []
+        if tv_sources:
+            self._link_tv_sources = tv_sources  # kept for while the TV is off: the Philips entity lists none then
+        tv_sources = tv_sources or self._link_tv_sources
         self._attr_source_list = [*tv_sources, *[a for a in conf.get("apps", []) if a not in tv_sources]] or None
         # The TV's own source wins; with none the app `adb` sees.
         app = (adb.attributes.get("source") or adb.attributes.get("app_name")) if adb is not None else None
@@ -237,6 +256,15 @@ class MediaPlayerLink(Feature):
             setattr(self, attr, playing.attributes.get(key) if playing is not None else None)
 
     _link_app: str | None = None
+    _link_wanted: tuple[bool, float] | None = None
+    _link_tv_sources: list[str] = []
+    _link_bg_tasks: set | None = None
+
+    def gw_restore(self, last: State | None, extra: dict[str, Any]) -> None:
+        super().gw_restore(last, extra)
+        if last is not None:
+            apps = (self.gw_conf(KEY) or {}).get("apps", {})
+            self._link_tv_sources = [s for s in last.attributes.get("source_list") or [] if s not in apps]
 
     @property
     def available(self) -> bool:
@@ -259,7 +287,7 @@ class MediaPlayerLink(Feature):
         # originals report, not when it is commanded.
         data = request.data
         if "power" in data:
-            await (self._link_power_on() if data["power"] else self._link_call("turn_off", "media_player", "turn_off"))
+            await self._link_power(bool(data["power"]))
         if "volume_step" in data:
             service = "volume_up" if data["volume_step"] > 0 else "volume_down"
             await self._link_call("volume_step", "media_player", service)
@@ -303,13 +331,27 @@ class MediaPlayerLink(Feature):
 
     async def _link_source(self, source: str, user_id: str | None = None) -> None:
         conf = self.gw_conf(KEY) or {}
-        tv = self._link_up("tv")
-        tv_sources = list(tv.attributes.get(ATTR_INPUT_SOURCE_LIST) or []) if tv is not None else []
+        if source not in self._link_tv_sources and source not in conf.get("apps", {}):
+            tv = self._link_up("tv")
+            if tv is None or source not in (tv.attributes.get(ATTR_INPUT_SOURCE_LIST) or []):
+                raise HomeAssistantError(f"{self.gw_wrapper}: unknown source {source!r}")
+        if self._link_is_on():
+            await self._link_source_now(source, user_id)
+            return
+        # Off: the TV is turned on first, then the source is chosen; the call returns at once.
+        self._link_show_wanted(True, self._link_power_budget())
+        self._link_bg(self._link_power_then(source, user_id), "turn on and choose a source")
+
+    async def _link_power_then(self, source: str, user_id: str | None) -> None:
+        await self._link_power_flow()
+        await self._link_source_now(source, user_id)
+
+    async def _link_source_now(self, source: str, user_id: str | None = None) -> None:
+        conf = self.gw_conf(KEY) or {}
         apps: dict[str, str] = conf.get("apps", {})
-        if source in tv_sources:
-            await self._link_call("source", "media_player", "select_source", roles=("tv",), source=source)
-        elif source in apps:
+        if source in apps:
             package = apps[source]
+            await self._link_wait_up(("adb", "remote"), UP_WAIT)  # they reconnect a moment after the TV came on
             if self._link_up("adb") is not None:
                 await self._link_call("source", "media_player", "select_source", roles=("adb",), source=package)
             else:
@@ -320,7 +362,16 @@ class MediaPlayerLink(Feature):
             if package == YOUTUBE_PACKAGE:
                 self._link_start_profile(user_id)
         else:
-            raise HomeAssistantError(f"{self.gw_wrapper}: unknown source {source!r}")
+            await self._link_call("source", "media_player", "select_source", roles=("tv",), source=source)
+
+    async def _link_wait_up(self, roles: tuple[str, ...], timeout: float) -> bool:
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        while loop.time() - start < timeout:
+            if self._link_first(roles) is not None:
+                return True
+            await asyncio.sleep(WAKE_POLL)
+        return self._link_first(roles) is not None
 
     # --- YouTube profile ("Who's watching?")
 
@@ -391,47 +442,120 @@ class MediaPlayerLink(Feature):
 
     # --- power ---------------------------------------------------------------------
 
-    async def _link_power_on(self) -> None:
+    def _link_power_budget(self) -> float:
+        return float((self.gw_conf(KEY) or {}).get("wake_timeout", 60)) + POWER_KEY_WAIT + 10
+
+    @callback
+    def _link_show_wanted(self, on: bool, seconds: float) -> None:
+        """Show the asked state at once; it ends when the TV agrees or the time is up."""
+        self._link_wanted = (on, time.monotonic() + seconds)
+        self._link_refresh()
+        self.async_write_ha_state()
+        self.async_on_remove(async_call_later(self.hass, seconds + 1, self._link_wanted_over))
+
+    @callback
+    def _link_wanted_over(self, _now: Any = None) -> None:
+        if self._link_wanted is not None and time.monotonic() >= self._link_wanted[1]:
+            self._link_wanted = None
+        self._link_refresh()
+        self.async_write_ha_state()
+
+    def _link_bg(self, coro, what: str) -> None:
+        """Run a slow step in the background: the service call returns at once; a failure is reported."""
+        if self._link_bg_tasks is None:
+            self._link_bg_tasks = set()
+
+        async def run() -> None:
+            try:
+                await coro
+            except HomeAssistantError as err:
+                _LOGGER.warning("%s: %s failed: %s", self.gw_wrapper, what, err)
+                await self.hass.services.async_call(
+                    "persistent_notification", "create",
+                    {"title": f"TV: {what}", "message": str(err), "notification_id": f"gungors_tv_{self.gw_wrapper}"},
+                )
+            finally:
+                self._link_wanted = None
+                self._link_refresh()
+                self.async_write_ha_state()
+
+        task = self.hass.async_create_background_task(run(), f"gungors tv {what}")
+        self._link_bg_tasks.add(task)
+        task.add_done_callback(self._link_bg_tasks.discard)
+
+    async def _link_power(self, on: bool) -> None:
+        if not on:
+            self._link_show_wanted(False, OFF_HOLD)
+            try:
+                await self._link_call("turn_off", "media_player", "turn_off")
+            except HomeAssistantError:
+                self._link_wanted = None
+                self._link_refresh()
+                self.async_write_ha_state()
+                raise
+            return
         if self._link_is_on():
             return
-        conf = self.gw_conf(KEY) or {}
-        mac = conf.get("wake")
-        if mac:
-            if await self._link_wake(mac, float(conf["wake_timeout"])):
-                return
+        self._link_show_wanted(True, self._link_power_budget())
+        self._link_bg(self._link_power_flow(), "turn on")
+
+    async def _link_power_key(self, wait: float) -> bool:
+        """The power key through `remote`, else `adb`, when one answers; True when the TV came on."""
         for role in ("remote", "adb"):
             if self._link_up(role) is None:
                 continue
             await self.hass.services.async_call(
                 "media_player", "turn_on", {"entity_id": self._link_entity(role)}, blocking=True
             )
-            if await self._link_wait_on(10.0):
+            if await self._link_wait_on(wait):
+                return True
+        return False
+
+    async def _link_power_flow(self) -> None:
+        """Turn the TV on: the power key when remote/adb answer (the TV is only in standby), else
+        wake its network with magic packets first. A TV off for a minute or two leaves the network."""
+        if self._link_is_on():
+            return
+        conf = self.gw_conf(KEY) or {}
+        if await self._link_power_key(POWER_KEY_WAIT):
+            return
+        mac = conf.get("wake")
+        if mac:
+            loop = asyncio.get_running_loop()
+            start = loop.time()
+            last_burst = -WAKE_RESEND
+            pressed = -POWER_KEY_WAIT
+            while loop.time() - start < float(conf["wake_timeout"]) + POWER_KEY_WAIT:
+                now = loop.time() - start
+                if self._link_is_on():
+                    return
+                if self._link_first(("remote", "adb")) is not None:
+                    # the network is back: the packet only woke it, the power key turns the screen on
+                    if now - pressed >= POWER_KEY_WAIT:
+                        pressed = now
+                        if await self._link_power_key(POWER_KEY_WAIT):
+                            return
+                elif now - last_burst >= WAKE_RESEND and now < float(conf["wake_timeout"]):
+                    last_burst = now
+                    await self._link_magic(mac, conf.get("wake_address"))
+                await asyncio.sleep(WAKE_POLL)
+            if self._link_is_on():
                 return
         raise HomeAssistantError(
             f"{self.gw_wrapper}: the TV did not turn on"
             + (" (Wake-on-LAN sent, no answer)" if mac else " (no available entity can turn it on)")
         )
 
-    async def _link_wake(self, mac: str, timeout: float) -> bool:
-        """Send magic packets while waiting for the TV; True when it came on."""
-        loop = asyncio.get_running_loop()
-        start = loop.time()
-        pending = list(WAKE_RESEND)
-        while loop.time() - start < timeout:
-            elapsed = loop.time() - start
-            while pending and elapsed >= pending[0]:
-                pending.pop(0)
-                try:
-                    await self.hass.services.async_call(
-                        "wake_on_lan", "send_magic_packet", {"mac": mac}, blocking=True
-                    )
-                except HomeAssistantError as err:
-                    _LOGGER.warning("%s: Wake-on-LAN failed: %s", self.gw_wrapper, err)
-                    return False
-            if self._link_is_on():
-                return True
-            await asyncio.sleep(WAKE_POLL)
-        return self._link_is_on()
+    async def _link_magic(self, mac: str, address: str | None) -> None:
+        """Magic packets: straight to the TV's address (what wakes a Wi-Fi TV), and broadcast."""
+        targets = ([{"broadcast_address": address}] if address else []) + [{}]
+        for target in targets:
+            try:
+                await self.hass.services.async_call(
+                    "wake_on_lan", "send_magic_packet", {"mac": mac, **target}, blocking=True
+                )
+            except HomeAssistantError as err:
+                _LOGGER.warning("%s: Wake-on-LAN failed: %s", self.gw_wrapper, err)
 
     async def _link_wait_on(self, timeout: float) -> bool:
         loop = asyncio.get_running_loop()

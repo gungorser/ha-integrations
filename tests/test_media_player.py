@@ -19,14 +19,16 @@ CAST = "media_player.phys_salon_spotify"
 WRAPPER = "media_player.salon_tv"
 MAC = "AA:BB:CC:DD:EE:FF"
 
-LINK = {"tv": TV, "remote": REMOTE, "adb": ADB, "cast": CAST, "wake": MAC, "apps": ["Netflix", "YouTube"],
-        "wake_timeout": 1}
+LINK = {"tv": TV, "remote": REMOTE, "adb": ADB, "cast": CAST, "wake": MAC, "wake_address": "192.168.0.93",
+        "apps": {"Netflix": "com.netflix.ninja", "YouTube": "com.google.android.youtube.tv"}, "wake_timeout": 1}
 
 
 @pytest.fixture(autouse=True)
 def fast_poll(monkeypatch) -> None:
     monkeypatch.setattr(link_media_player, "WAKE_POLL", 0.02)
-    monkeypatch.setattr(link_media_player, "WAKE_RESEND", (0.0, 0.05, 0.1))
+    monkeypatch.setattr(link_media_player, "WAKE_RESEND", 0.05)
+    monkeypatch.setattr(link_media_player, "POWER_KEY_WAIT", 0.3)
+    monkeypatch.setattr(link_media_player, "UP_WAIT", 0.3)
 
 
 @pytest.fixture(autouse=True)
@@ -40,6 +42,7 @@ def services(hass: HomeAssistant, calls) -> None:
         if not hass.services.has_service("media_player", service):
             hass.services.async_register("media_player", service, noop)
     hass.services.async_register("wake_on_lan", "send_magic_packet", noop)
+    hass.services.async_register("persistent_notification", "create", noop)
 
 
 def originals(hass: HomeAssistant, tv="off", remote="unavailable", adb="unavailable", cast="unavailable",
@@ -56,9 +59,33 @@ async def setup(hass: HomeAssistant, **link) -> None:
     await setup_platform(hass, "media_player", {"name": "salon_tv", "features": [{"link": {**LINK, **link}}]})
 
 
+def screen_on_with_the_power_key(hass: HomeAssistant) -> None:
+    """The power key (turn_on of the remote) turns the TV on: the Philips entity says so afterwards."""
+    from homeassistant.const import EVENT_CALL_SERVICE  # noqa: PLC0415
+
+    def listener(event) -> None:
+        data = event.data
+        if data["domain"] == "media_player" and data["service"] == "turn_on" and (
+            data["service_data"].get("entity_id") == REMOTE
+        ):
+            hass.states.async_set(TV, "on", {"source_list": ["Watch TV", "HDMI 1"], "source": "Watch TV"})
+            hass.states.async_set(ADB, "idle")
+
+    hass.bus.async_listen(EVENT_CALL_SERVICE, listener)
+
+
+async def settle(hass: HomeAssistant) -> None:
+    """Wait for the wrapper's background work (turning on, choosing a source after it)."""
+    entity = hass.data["entity_components"]["media_player"].get_entity(WRAPPER)
+    while entity._link_bg_tasks:
+        await asyncio.wait(set(entity._link_bg_tasks), timeout=5)
+    await hass.async_block_till_done()
+
+
 async def call(hass: HomeAssistant, service: str, **data) -> None:
     await hass.services.async_call("media_player", service, {"entity_id": WRAPPER, **data}, blocking=True)
     await hass.async_block_till_done()
+    await settle(hass)
 
 
 async def test_off_when_android_entities_unavailable(hass: HomeAssistant, calls) -> None:
@@ -105,7 +132,7 @@ async def test_commands_route_to_roles(hass: HomeAssistant, calls) -> None:
     await call(hass, "select_source", source="HDMI 2")
     assert calls.of("media_player", "select_source", TV)[-1]["source"] == "HDMI 2"
     await call(hass, "select_source", source="Netflix")
-    assert calls.of("media_player", "select_source", ADB)[-1]["source"] == "Netflix"
+    assert calls.of("media_player", "select_source", ADB)[-1]["source"] == "com.netflix.ninja"
     await call(hass, "volume_mute", is_volume_muted=True)
     assert calls.of("media_player", "volume_mute", REMOTE)
     await call(hass, "volume_set", volume_level=0.4)
@@ -128,45 +155,57 @@ async def test_commands_route_to_roles(hass: HomeAssistant, calls) -> None:
         await call(hass, "select_source", source="Nothing")
 
 
-async def test_turn_on_sends_wake_on_lan_and_waits(hass: HomeAssistant, calls) -> None:
-    originals(hass, tv="off")
+async def test_turn_on_wakes_the_network_then_presses_power(hass: HomeAssistant, calls) -> None:
+    originals(hass, tv="off")  # remote/adb unavailable: the TV is asleep, off the network
     await setup(hass)
 
-    async def tv_comes_on() -> None:
-        import asyncio  # noqa: PLC0415
+    async def network_comes_back() -> None:
+        await asyncio.sleep(0.15)
+        hass.states.async_set(REMOTE, "off")
+        hass.states.async_set(ADB, "off")
 
-        await asyncio.sleep(0.2)
-        hass.states.async_set(TV, "on", {"source_list": ["Watch TV"], "source": "Watch TV"})
-
-    task = hass.async_create_task(tv_comes_on())
-    await call(hass, "turn_on")
-    await task
-    assert calls.of("wake_on_lan", "send_magic_packet")[0]["mac"] == MAC
+    task = hass.async_create_task(network_comes_back())
+    screen_on_with_the_power_key(hass)
+    await hass.services.async_call("media_player", "turn_on", {"entity_id": WRAPPER}, blocking=True)
+    # the call returns at once and shows the asked state, before anything happened
     assert hass.states.get(WRAPPER).state == "on"
-    assert not any(calls.of("media_player", "turn_on", e) for e in (TV, REMOTE, ADB))
+    await settle(hass)
+    await task
+    magic = calls.of("wake_on_lan", "send_magic_packet")
+    assert {"mac": MAC, "broadcast_address": "192.168.0.93"} in magic  # straight to the TV
+    assert {"mac": MAC} in magic  # and broadcast
+    assert calls.of("media_player", "turn_on", REMOTE)  # the packet only wakes the network: the power key
+    assert hass.states.get(WRAPPER).state in ("on", "idle")
 
 
-async def test_turn_on_falls_back_and_fails_clearly(hass: HomeAssistant, calls) -> None:
-    originals(hass, tv="off", remote="on")
-    hass.states.async_set(REMOTE, "unavailable")
-    await setup(hass, wake_timeout=1)
-    # No answer to Wake-on-LAN and no Android entity to try: a clear error.
-    with pytest.raises(HomeAssistantError, match="did not turn on"):
-        await call(hass, "turn_on")
-    assert calls.of("wake_on_lan", "send_magic_packet")
+async def test_turn_on_uses_remote_at_once_when_it_answers(hass: HomeAssistant, calls) -> None:
+    originals(hass, tv="off", remote="off")  # standby, still on the network
+    await setup(hass)
 
-
-
-async def test_turn_on_without_mac_uses_the_remote(hass: HomeAssistant, calls) -> None:
-    originals(hass, tv="off", remote="off")
-    await setup_platform(
-        hass, "media_player",
-        {"name": "salon_tv", "features": [{"link": {"tv": TV, "remote": REMOTE}}]},
-    )
-    with pytest.raises(HomeAssistantError):  # the remote stays off in this test
-        await call(hass, "turn_on")
-    assert calls.of("media_player", "turn_on", REMOTE)
+    screen_on_with_the_power_key(hass)
+    await call(hass, "turn_on")
     assert not calls.of("wake_on_lan", "send_magic_packet")
+    assert calls.of("media_player", "turn_on", REMOTE)
+    assert hass.states.get(WRAPPER).state in ("on", "idle")
+
+
+async def test_turn_on_that_fails_is_shown_and_reported(hass: HomeAssistant, calls) -> None:
+    originals(hass, tv="off")
+    await setup(hass, wake_timeout=1)
+    await call(hass, "turn_on")  # nothing answers, the packets go out, in the end it gives up
+    assert calls.of("wake_on_lan", "send_magic_packet")
+    note = calls.of("persistent_notification", "create")
+    assert note and "did not turn on" in note[0]["message"]
+    assert hass.states.get(WRAPPER).state == "off"  # the asked "on" is not kept
+
+
+async def test_turn_off_shows_off_at_once(hass: HomeAssistant, calls) -> None:
+    originals(hass, tv="on", remote="on")
+    await setup(hass)
+    await hass.services.async_call("media_player", "turn_off", {"entity_id": WRAPPER}, blocking=True)
+    await hass.async_block_till_done()
+    assert calls.of("media_player", "turn_off", TV)
+    assert hass.states.get(WRAPPER).state == "off"  # the Philips entity still says on
 
 
 async def test_turn_on_when_already_on_does_nothing(hass: HomeAssistant, calls) -> None:
@@ -175,6 +214,25 @@ async def test_turn_on_when_already_on_does_nothing(hass: HomeAssistant, calls) 
     await call(hass, "turn_on")
     assert not calls.of("wake_on_lan", "send_magic_packet")
     assert not any(calls.of("media_player", "turn_on", e) for e in (TV, REMOTE, ADB))
+
+
+async def test_choosing_a_source_while_off_turns_the_tv_on_first(hass: HomeAssistant, calls) -> None:
+    originals(hass, tv="off", remote="off", adb="off")
+    await setup(hass)
+
+    screen_on_with_the_power_key(hass)
+    await call(hass, "select_source", source="YouTube")
+    assert calls.of("media_player", "turn_on", REMOTE)
+    assert calls.of("media_player", "select_source", ADB)[-1]["source"] == "com.google.android.youtube.tv"
+
+
+async def test_the_tv_sources_are_known_while_it_is_off(hass: HomeAssistant, calls) -> None:
+    originals(hass, tv="on")
+    await setup(hass)
+    assert "HDMI 2" in hass.states.get(WRAPPER).attributes["source_list"]
+    hass.states.async_set(TV, "off")  # the Philips entity lists no sources while off
+    await hass.async_block_till_done()
+    assert "HDMI 2" in hass.states.get(WRAPPER).attributes["source_list"]
 
 
 # --- YouTube profile ---------------------------------------------------------------------------
