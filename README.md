@@ -659,14 +659,18 @@ one that can do it. Roles in `link` (ha-configs `gungors/packages/media_player.y
 | `remote` | Android TV Remote | power, mute, play/pause/stop, next/previous, play_media |
 | `adb` | Android TV (ADB) | apps (`apps`: name -> package), power, app shown, YouTube profile keys |
 | `cast` | Cast (Spotify) | volume level, play_media, now playing; play/pause while it plays |
-| `wake` | MAC address | Wake-on-LAN for `turn_on` |
+| `wake` | MAC address (+ `wake_address`, the TV's IP) | Wake-on-LAN for `turn_on` |
 
 - The state is `off` when the first available of `tv`, `adb`, `remote` says off, or when none
   is available (the Android originals are `unavailable` while the TV is off). The wrapper
   itself is never `unavailable`.
-- `turn_on`: magic packets while waiting up to `wake_timeout` s (default 60) for the TV, then
-  `remote`, then `adb` `turn_on`. A TV that does not come on fails the service call with the reason.
-  Needs the `wake_on_lan` integration set up in Home Assistant.
+- `turn_on`: if `remote` or `adb` answer (the TV is only in standby) the power key goes through
+  them. A TV that has been off for half a minute leaves the network, then magic packets go to
+  `wake_address` (the TV's IP: a sleeping Wi-Fi TV only wakes on a packet sent straight to it)
+  and broadcast, and once `remote`/`adb` are back the power key turns the screen on. Needs the
+  `wake_on_lan` integration. The call returns at once and the wrapper shows the asked state
+  (`on`/`off`) until the TV agrees; a failure becomes a persistent notification. Choosing a source
+  or app while the TV is off turns it on first.
 - Supported features follow the configured roles, not the originals' state.
 - The wrapper is a device of Gungor Customizations (Settings > Devices & services > gungors).
   Its settings are in Configure > "TV: YouTube profilleri": a list of the profiles on YouTube's
