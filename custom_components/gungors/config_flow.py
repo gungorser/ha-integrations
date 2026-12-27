@@ -45,6 +45,7 @@ _LOGGER = logging.getLogger(__name__)
 
 TITLE = "Gungor Customizations"
 DEFAULT_BT_INTERVAL = 3600  # Budget Thuis: hourly
+YOUTUBE_PROFILES = 4  # profile slots in the TV form (the app shows at most a handful)
 
 SECRET_FIELDS = ("password",)
 
@@ -463,7 +464,7 @@ class GungorsOptionsFlow(OptionsFlow):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         return self.async_show_menu(
-            step_id="init", menu_options=["fields", "services"]
+            step_id="init", menu_options=["fields", "services", "tv"]
         )
 
     # --- fields
@@ -502,6 +503,38 @@ class GungorsOptionsFlow(OptionsFlow):
                 inner[key] = selector.selector(item["selector"])
             schema[vol.Required(group or "house")] = section(vol.Schema(inner), {"collapsed": False})
         return self.async_show_form(step_id="fields", data_schema=vol.Schema(schema))
+
+    # --- TV
+
+    async def async_step_tv(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """YouTube profiles of the TV wrapper: which HA person is which profile on the
+        "Who's watching?" screen (1 = the first one), and the profile used when nobody is known."""
+        options = self._options()
+        saved = (options.get("tv") or {}).get("youtube") or {}
+        slots = range(1, YOUTUBE_PROFILES + 1)
+        if user_input is not None:
+            profiles = {
+                str(n): user_input[f"profile_{n}"] for n in slots if user_input.get(f"profile_{n}")
+            }
+            youtube: dict[str, Any] = {"profiles": profiles}
+            if user_input.get("default"):
+                youtube["default"] = int(user_input["default"])
+            options["tv"] = {**(options.get("tv") or {}), "youtube": youtube}
+            return self.async_create_entry(data=options)
+        schema: dict[Any, Any] = {}
+        for n in slots:
+            current = (saved.get("profiles") or {}).get(str(n))
+            key = vol.Optional(f"profile_{n}", description={"suggested_value": current})
+            schema[key] = selector.EntitySelector(selector.EntitySelectorConfig(domain="person"))
+        default = saved.get("default")
+        schema[vol.Optional("default", description={"suggested_value": str(default) if default else None})] = (
+            selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[str(n) for n in slots], mode=selector.SelectSelectorMode.DROPDOWN
+                )
+            )
+        )
+        return self.async_show_form(step_id="tv", data_schema=vol.Schema(schema))
 
     async def async_step_services(
         self, user_input: dict[str, Any] | None = None

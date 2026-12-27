@@ -17,7 +17,8 @@
         "description": "Ne ayarlamak istiyorsun?",
         "menu_options": {
           "fields": "Ev konfigürasyonu: saatler ve evin seçimleri",
-          "services": "Servisler: Immich, kural ayarları ve Budget Thuis"
+          "services": "Servisler: Immich, kural ayarları ve Budget Thuis",
+          "tv": "TV: YouTube profilleri"
         }
       },
       "services": {
@@ -183,6 +184,20 @@
           "sync": {
             "name": "Sync"
           }
+        }
+      },
+      "tv": {
+        "title": "TV: YouTube profilleri",
+        "description": "YouTube'da kim açarsa onun profili seçilsin. Numara, \"Kim izliyor?\" ekranındaki sıradır (1 = en soldaki). Seçimi Gungor TV'nin kaynak listesinden yapan HA kullanıcısı bu kişiye bağlı olmalı (Ayarlar > Kişiler).",
+        "data": {
+          "profile_1": "Profil 1 (soldaki)",
+          "profile_2": "Profil 2",
+          "profile_3": "Profil 3",
+          "profile_4": "Profil 4",
+          "default": "Varsayılan profil"
+        },
+        "data_description": {
+          "default": "Çağıran kullanıcı bilinmiyorsa (otomasyon, sesli komut) ya da eşleşmiyorsa bu profil seçilir. Boş bırakırsan profil seçilmez."
         }
       }
     },

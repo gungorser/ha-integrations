@@ -146,7 +146,7 @@ async def _open(hass: HomeAssistant, entry: MockConfigEntry, *path: str) -> dict
     """Configure: menu Ev konfigürasyonu / Services, Services: menu Immich / Budget Thuis."""
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.MENU
-    assert result["menu_options"] == ["fields", "services"]
+    assert result["menu_options"] == ["fields", "services", "tv"]
     for step in path:
         result = await hass.config_entries.options.async_configure(
             result["flow_id"], {"next_step_id": step}
@@ -428,3 +428,22 @@ rules:
     await hass.async_block_till_done()
     assert started == [1]
     assert entry.options["immich"]["url"] == "http://immich"  # the rest is kept
+
+
+async def test_tv_options_step(hass: HomeAssistant) -> None:
+    """Configure > TV: the YouTube profiles are saved as options["tv"]["youtube"]."""
+    entry = MockConfigEntry(domain=DOMAIN, options={})
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert "tv" in result["menu_options"]
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {"next_step_id": "tv"})
+    assert result["step_id"] == "tv"
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {"profile_1": "person.melike", "profile_2": "person.sercan", "default": "2"},
+    )
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    assert entry.options["tv"]["youtube"] == {
+        "profiles": {"1": "person.melike", "2": "person.sercan"},
+        "default": 2,
+    }
