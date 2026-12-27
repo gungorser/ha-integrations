@@ -248,6 +248,22 @@ async def test_a_second_turn_off_is_not_sent(hass: HomeAssistant, calls) -> None
     assert len(sent(calls, REMOTE, service="turn_off")) == 1
 
 
+async def test_turn_on_right_after_turn_off_is_not_lost(hass: HomeAssistant, calls) -> None:
+    """The remote still says on for a few seconds after the TV went to sleep: an on pressed then waits for
+    the off to show, then presses the key."""
+    originals(hass, tv="on", remote="on", adb="idle")
+    await setup(hass)
+    on_when_the_power_key_is_pressed(hass)
+    await hass.services.async_call("media_player", "turn_off", {"entity_id": WRAPPER}, blocking=True)
+    await hass.services.async_call("media_player", "turn_on", {"entity_id": WRAPPER}, blocking=True)
+    await asyncio.sleep(0.15)
+    assert not sent(calls, REMOTE)  # the remote still says on: nothing pressed yet
+    hass.states.async_set(REMOTE, "off")  # now the TV is really off
+    await settle(hass)
+    assert sent(calls, REMOTE)  # and the key came
+    assert hass.states.get(WRAPPER).state in ("on", "idle")
+
+
 async def test_turn_off_without_the_remote_uses_the_adb_sleep_key(hass: HomeAssistant, calls) -> None:
     originals(hass, tv="on", remote="unavailable", adb="idle")
     await setup(hass)

@@ -174,6 +174,7 @@ class MediaPlayerLink(Feature):
     _link_gone_at: float | None = None  # since when remote and adb are both unavailable
     _link_was_on = False
     _link_last_power: dict[bool, float] = {}
+    _link_off_sent_at: float | None = None
 
     # --- originals -------------------------------------------------------------
 
@@ -485,6 +486,7 @@ class MediaPlayerLink(Feature):
                 self.async_write_ha_state()
                 return
             self._link_show_wanted(False, OFF_HOLD)
+            self._link_off_sent_at = time.monotonic()
             try:
                 await self.hass.services.async_call(*command, blocking=True)
             except HomeAssistantError:
@@ -493,10 +495,14 @@ class MediaPlayerLink(Feature):
                 self.async_write_ha_state()
                 raise
             return
-        if self._link_is_on():
+        if self._link_is_on() and not self._link_off_recent():
             return
         self._link_show_wanted(True, self._link_budget())
         self._link_bg(self._link_power_flow(), "turn on")
+
+    def _link_off_recent(self) -> bool:
+        """An off was sent a moment ago: the remote may still say on (its state is 2-4 s late)."""
+        return self._link_off_sent_at is not None and time.monotonic() - self._link_off_sent_at < 12.0
 
     async def _link_key_on(self) -> None:
         """One power-on key: the remote's turn_on, else adb's explicit wake-up key."""
@@ -516,6 +522,12 @@ class MediaPlayerLink(Feature):
         loop = asyncio.get_running_loop()
         start = loop.time()
         last_key = last_wake = -1e9
+        # Asked on right after an off: first let the TV really go off (the remote still says on for a few
+        # seconds), else the key would find a TV that is "on" and the press would be lost.
+        while self._link_off_recent() and self._link_is_on() and loop.time() - start < 10.0:
+            await asyncio.sleep(WAKE_POLL)
+        self._link_off_sent_at = None
+        start = loop.time()
         while loop.time() - start < timeout + 3 * KEY_RETRY:
             now = loop.time() - start
             if self._link_is_on():
