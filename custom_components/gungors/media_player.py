@@ -26,7 +26,8 @@ from homeassistant.components.media_player import (
     MediaPlayerEntityFeature,
 )
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
+from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers.device_registry import DeviceEntryType
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 
@@ -56,18 +57,29 @@ class GungorsMediaPlayer(GungorsEntity, MediaPlayerEntity):
     _attr_device_class = MediaPlayerDeviceClass.TV
     _attr_state = None
 
-    @property
-    def device_info(self) -> DeviceInfo | None:
-        """The TV is a device of Gungor Customizations, so its settings sit on the device page."""
-        entries = self.hass.config_entries.async_entries(DOMAIN) if self.hass else []
-        if not entries:
-            return None
-        return DeviceInfo(
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._gw_attach_device()
+
+    def _gw_attach_device(self) -> None:
+        """The TV is a device of Gungor Customizations, so its settings sit on the device page.
+
+        Entities of a YAML platform have no config entry, so Home Assistant ignores their
+        `device_info`: the device is made here, under the integration's entry, and the
+        entity is put on it.
+        """
+        entries = self.hass.config_entries.async_entries(DOMAIN)
+        if not entries or self.registry_entry is None:
+            return
+        device = dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=entries[0].entry_id,
             identifiers={(DOMAIN, f"{entries[0].entry_id}_tv_{self.gw_wrapper}")},
             name=" ".join(w.upper() if len(w) <= 2 else w.title() for w in self.gw_wrapper.split("_")),
             entry_type=DeviceEntryType.SERVICE,
             via_device=(DOMAIN, entries[0].entry_id),
         )
+        if self.registry_entry.device_id != device.id:
+            er.async_get(self.hass).async_update_entity(self.entity_id, device_id=device.id)
 
     # --- HA media_player API -> requests -------------------------------------
 
