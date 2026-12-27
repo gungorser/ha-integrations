@@ -7,6 +7,7 @@ from . import (  # noqa: F401
     link_cover,
     link_event,
     link_light,
+    link_media_player,
     occupancy,
     pid,
     program,

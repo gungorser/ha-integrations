@@ -647,6 +647,30 @@ Sensors (from the config entry, unavailable while not configured), the month so 
 Attributes: `last_day` and `last_day_value` (the newest day with a reading; readings lag a day
 or two), `month_start`, `last_run`, `status` (`tamam` / `hata`), `error`.
 
+## Media player (TV)
+
+One `media_player` wrapper for a TV that is reached through several integrations. It keeps
+no state of its own: it mirrors the originals and sends each command to the first available
+one that can do it. Roles in `link` (ha-configs `gungors/packages/media_player.yaml`):
+
+| Role | Original (example) | Used for |
+| --- | --- | --- |
+| `tv` | Philips TV (`philips_js`) | state, source (HDMI), volume steps, turn off |
+| `remote` | Android TV Remote | power, mute, play/pause/stop, next/previous, play_media |
+| `adb` | Android TV (ADB) | apps (source list `apps`), power, app shown |
+| `cast` | Cast (Spotify) | volume level, play_media, now playing; play/pause while it plays |
+| `wake` | MAC address | Wake-on-LAN for `turn_on` |
+
+- The state is `off` when the first available of `tv`, `adb`, `remote` says off, or when none
+  is available (the Android originals are `unavailable` while the TV is off). The wrapper
+  itself is never `unavailable`.
+- `turn_on`: magic packets while waiting up to `wake_timeout` s (default 60) for the TV, then
+  `remote`, then `adb` `turn_on`. A TV that does not come on fails the service call with the reason.
+  Needs the `wake_on_lan` integration set up in Home Assistant.
+- Supported features follow the configured roles, not the originals' state.
+- `source_list` is the `tv` sources plus `apps`; an app is started through `adb`
+  (`remote` `play_media` with type `app` when `adb` is not available).
+
 ## Wrappers drive hidden originals
 
 Every gungors entity drives an original device entity, which is hidden in Home Assistant:
