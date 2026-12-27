@@ -189,6 +189,16 @@ async def test_the_app_in_front_comes_from_the_foreground_sensor(hass: HomeAssis
     await hass.async_block_till_done()
     state = hass.states.get(WRAPPER)
     assert state.attributes["app"] == "Ana ekran" and state.attributes["source"] == "HDMI 1"
+    hass.states.async_set("sensor.tv_foreground_app", "unknown")  # its adb read timed out: keep the last app
+    await hass.async_block_till_done()
+    state = hass.states.get(WRAPPER)
+    assert state.attributes["app"] == "Ana ekran" and state.attributes["source"] == "HDMI 1"
+    hass.states.async_set("sensor.tv_foreground_app", "com.netflix.ninja")
+    await hass.async_block_till_done()
+    hass.states.async_set("sensor.tv_foreground_app", "unknown")
+    await hass.async_block_till_done()
+    state = hass.states.get(WRAPPER)
+    assert state.attributes["app"] == "Netflix" and state.attributes["source"] == "Netflix"  # not "Android TV Launcher"
     hass.states.async_set("sensor.tv_foreground_app", "org.droidtv.playtv")
     await hass.async_block_till_done()
     assert hass.states.get(WRAPPER).attributes["app"] == "Watch TV"

@@ -175,6 +175,7 @@ class MediaPlayerLink(Feature):
     _link_was_on = False
     _link_last_power: dict[bool, float] = {}
     _link_off_sent_at: float | None = None
+    _link_seen_app: tuple[str, float] | None = None
 
     # --- originals -------------------------------------------------------------
 
@@ -315,7 +316,14 @@ class MediaPlayerLink(Feature):
             names = {package: name for name, package in conf.get("apps", {}).items()}
             app = names.get(sensor.state) or APP_NAMES.get(sensor.state) or sensor.state
             trusted = True
-        elif adb is not None:
+            self._link_seen_app = (app, time.monotonic())
+        elif conf.get("foreground") and self._link_seen_app is not None and on:
+            # The sensor reads the app over adb and gives "unknown" when that times out: the app is the one seen
+            # last (for a minute), not whatever the adb entity reports (the launcher).
+            app, seen_at = self._link_seen_app
+            trusted = time.monotonic() - seen_at < 60.0
+            app = app if trusted else None
+        elif adb is not None and not conf.get("foreground"):
             app = adb.attributes.get("source") or adb.attributes.get("app_name")
         self._link_app = app if on else None
         tv_source = tv.attributes.get("source") if tv is not None and on else None
